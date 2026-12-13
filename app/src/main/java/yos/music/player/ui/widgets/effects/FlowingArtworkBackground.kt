@@ -54,7 +54,9 @@ float4 artworkLayer(float2 p, float2 center, float extent, float angle) {
     float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
     float coverage = 1.0 - smoothstep(0.40, 0.5, edge);
     float2 tex = clamp(uv * textureSize, float2(0.5), textureSize - 0.5);
-    float3 color = mix(float3(previous.eval(tex).rgb), float3(next.eval(tex).rgb), blend);
+    float3 color = (blend >= 0.999)
+        ? float3(next.eval(tex).rgb)
+        : mix(float3(previous.eval(tex).rgb), float3(next.eval(tex).rgb), blend);
     return float4(color, coverage);
 }
 
@@ -62,8 +64,9 @@ half4 main(float2 p) {
     // One unit has the same physical length on both axes. A square cover stays
     // square in portrait, landscape and split-screen instead of stretching.
     float2 q = (p - resolution * 0.5) / max(resolution.x, resolution.y);
-    // 整体运动节奏（时间轴倍率）；0.80 偏慢，1.00 为当前调校值
-    float t = phase * 1.00;
+    // 整体运动节奏（时间轴倍率）：1.00 时完整旋转周期长达 70~114s 几乎看不出流动，
+    // 2.50 将主视觉周期拉回 19~45s，既明显可感又保持柔缓不抢歌词注意力
+    float t = phase * 2.50;
     q = twistPoint(q, float2(-0.18, -0.12), 0.85, 1.8 + 0.35 * sin(t * 0.07));
     q = twistPoint(q, float2(0.22, 0.25), 0.65, -1.4 + 0.30 * cos(t * 0.09));
 
@@ -145,7 +148,7 @@ internal fun FlowingArtworkBackground(
             speed.snapTo(0f)
             return@LaunchedEffect
         }
-        launch { speed.animateTo(1f, tween(900)) }
+        launch { speed.animateTo(1f, tween(500)) }
         var previous = 0L
         var elapsed = phase.floatValue
         while (isActive) {
