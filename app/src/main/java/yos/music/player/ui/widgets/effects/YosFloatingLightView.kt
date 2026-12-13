@@ -45,7 +45,7 @@ import yos.music.player.data.objects.NowPlayingBackgroundState
 /**
  * 播放页背景组件。
  * 静态模式：保留相同柔化色场与曝光，停止形变帧循环。
- * 动态模式：切歌预模糊 96px 色场纹理 + 60fps 单 Pass AGSL 扭曲融合与去色带（零实时模糊与离屏 FBO）。
+ * 动态模式：切歌后台提取 5 色多层次调色板 + 60fps 单 Pass Apple Music 风格流体网格 AGSL Shader（0 实时模糊、0 离屏 FBO）。
  */
 @Composable
 fun YosFloatingLight(
@@ -97,8 +97,14 @@ fun YosFloatingLight(
                     eraseColor(android.graphics.Color.rgb(28, 30, 38))
                 }
             }
-            FlowingArtworkBackground(displayFrame.flow ?: fallbackTexture, isPlaying, showMiniPlayer,
-                motionEnabled = dynamicEnabled, expansionProgress = expansionProgress)
+            FlowingArtworkBackground(
+                texture = displayFrame.flow ?: fallbackTexture,
+                isPlaying = isPlaying,
+                showMiniPlayer = showMiniPlayer,
+                motionEnabled = dynamicEnabled,
+                expansionProgress = expansionProgress,
+                palette = displayFrame.palette
+            )
         } else {
             val fallbackTexture = remember {
                 Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply {
@@ -171,7 +177,8 @@ private fun FallbackLayer() {
 
 private data class BackgroundAssets(
     val key: String? = null,
-    val flow: Bitmap
+    val flow: Bitmap,
+    val palette: ArtworkFluidPalette = ArtworkFluidPalette.Default
 )
 
 // Reopening the player reuses unmodified F16 artwork. Evicted textures can still
@@ -204,18 +211,21 @@ internal fun preloadNowPlayingBackground(context: Context, trackKey: String?, ar
 private data class BackgroundRenderFrame(
     val frameKey: String,
     val trackKey: String?,
-    val flow: Bitmap? = null
+    val flow: Bitmap? = null,
+    val palette: ArtworkFluidPalette = ArtworkFluidPalette.Default
 ) {
     companion object {
         fun fallback(trackKey: String?) = BackgroundRenderFrame(
             frameKey = "fallback:${trackKey ?: "none"}",
-            trackKey = trackKey
+            trackKey = trackKey,
+            palette = ArtworkFluidPalette.Default
         )
 
         fun asset(trackKey: String?, requestKey: String, assets: BackgroundAssets) = BackgroundRenderFrame(
             frameKey = "asset:$requestKey",
             trackKey = trackKey,
-            flow = assets.flow
+            flow = assets.flow,
+            palette = assets.palette
         )
     }
 }
@@ -239,10 +249,13 @@ private suspend fun loadBackgroundAssets(
         val source = toSoftware(drawable.toBitmap())
         currentCoroutineContext().ensureActive()
 
+        // 从清晰原图直接提取 5 个层次分明的流体背景色（避免先模糊平均成纯色）
+        val palette = extractArtworkFluidPalette(source)
+        currentCoroutineContext().ensureActive()
         val texture = if (Build.VERSION.SDK_INT >= 33) prepareSinglePassFlowTexture(source)
             else prepareFlowTexture(source)
         texture.prepareToDraw()
-        BackgroundAssets(key = key, flow = texture)
+        BackgroundAssets(key = key, flow = texture, palette = palette)
     }
 }
 

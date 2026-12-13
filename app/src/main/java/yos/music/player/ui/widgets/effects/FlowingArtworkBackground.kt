@@ -1,10 +1,8 @@
 package yos.music.player.ui.widgets.effects
 
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Paint
 import android.graphics.RuntimeShader
-import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -20,90 +18,81 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * 极速单 Pass 预模糊 AGSL 动态背景：
- * 切歌时后台一次性预模糊为 64x64 柔和色云纹理（16KB 常驻 GPU L1 纹理缓存），
- * 播放期间每帧仅执行 1 次 Canvas 单 Pass Shader（无剪切柔波扭曲 + 四层宽半径高斯云团
- * 旋转公转融合 + S 曲线高光保真 + 色彩增益 + 暗角 + 全分辨率 IGN 抖动去色带），
- * 0 实时模糊、0 RenderEffect、0 全屏离屏 FBO，稳跑 60fps 且无漩涡拉扯导致的纵向条纹。
+ * Apple Music iOS 18 MeshGradient 风格单 Pass 流体多色云团 AGSL Shader：
+ * - 0 纹理采样（纯 GPU 数学场），彻底杜绝预模糊过轻产生的纵向条纹与过重糊成的纯色；
+ * - 切歌时从清晰封面 K-Means 提取 5 个拉开明暗与色差的主/副/高光/深底色；
+ * - 6 个大色云控制点沿互质频率李萨如轨道漂移，叠加双倍频柔和无剪切液态域扭曲，
+ *   以归一化高斯权重融合成深邃流动的极光色场；
+ * - 末端叠加柔和底部压暗（衬托白色歌词可读性）与屏幕锚定 IGN 抖动（消除 OLED 8-bit 色带），
+ *   0 实时模糊、0 离屏 FBO、0 RenderEffect，极低功耗稳跑 60fps。
  */
 internal const val FLOWING_ARTWORK_SHADER = """
-uniform shader previous;
-uniform shader next;
 uniform float2 resolution;
-uniform float2 prevTextureSize;
-uniform float2 nextTextureSize;
-uniform float blend;
-uniform float2 warpPhase;
-uniform float2 rot0;
-uniform float2 rot1;
-uniform float2 rot2;
-uniform float2 rot3;
-uniform float2 orbit1;
-uniform float2 orbit2;
-uniform float2 orbit3;
+uniform float3 colorBase;
+uniform float3 colorPrimary;
+uniform float3 colorSecondary;
+uniform float3 colorHighlight;
+uniform float3 colorAccent;
+uniform float2 warp;
+uniform float2 pos0;
+uniform float2 pos1;
+uniform float2 pos2;
+uniform float2 pos3;
+uniform float2 pos4;
+uniform float2 pos5;
 
-float2 rotateByCS(float2 p, float2 cs) {
-    return float2(cs.x * p.x - cs.y * p.y, cs.y * p.x + cs.x * p.y);
+float2 fluidWarp(float2 q) {
+    // 一阶大尺度液态涌动：宽波长柔波，彻底避免双漩涡剪切拉出条纹
+    float2 p = q + float2(
+        0.15 * sin(q.y * 2.35 + warp.x) + 0.10 * cos(q.x * 2.15 - warp.y),
+        0.15 * cos(q.x * 2.45 + warp.y) + 0.10 * sin(q.y * 2.05 + warp.x)
+    );
+    // 二阶轻柔丝绸折皱：增加有机流动层次
+    p += float2(
+        0.055 * sin(p.y * 3.85 - warp.y * 1.25),
+        0.055 * cos(p.x * 3.65 + warp.x * 1.15)
+    );
+    return p;
 }
 
-// 低频无剪切液态柔波：避免强双漩涡在竖屏中轴产生剧烈剪切把色块拉成纵向条纹
-float2 liquidDrift(float2 p) {
-    float wx = 0.055 * sin(p.y * 3.1 + warpPhase.x) + 0.032 * cos(p.x * 2.6 - warpPhase.y);
-    float wy = 0.055 * cos(p.x * 2.9 + warpPhase.y) + 0.032 * sin(p.y * 2.4 + warpPhase.x);
-    float2 q = p + float2(wx, wy);
-    // 叠加轻微单中心软旋（最大 ~0.48 rad），既有呼吸流动感又不挤压出条带
-    float falloff = max(0.0, 1.0 - length(q) / 1.15);
-    float a = (0.34 + 0.14 * sin(warpPhase.x * 0.7)) * falloff * falloff;
-    float s = sin(a);
-    float c = cos(a);
-    return float2(c * q.x - s * q.y, s * q.x + c * q.y);
+float blobWeight(float2 p, float2 center, float2 invSpread, float sharpness) {
+    float2 d = (p - center) * invSpread;
+    return exp(-sharpness * dot(d, d));
 }
 
-float3 sampleCover(float2 uv) {
-    float2 nextTex = clamp(uv * nextTextureSize, float2(0.5), nextTextureSize - 0.5);
-    if (blend >= 0.999) {
-        return float3(next.eval(nextTex).rgb);
-    }
-    float2 prevTex = clamp(uv * prevTextureSize, float2(0.5), prevTextureSize - 0.5);
-    return mix(float3(previous.eval(prevTex).rgb), float3(next.eval(nextTex).rgb), blend);
-}
+half4 main(float2 fragCoord) {
+    // 归一化到 [-0.5, 0.5] 的比例无关空间，竖屏稍拉宽横向让色云在窄屏上也有明显左右层次
+    float2 uv = (fragCoord - resolution * 0.5) / resolution;
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 q = float2(uv.x * max(aspect, 0.68), uv.y);
+    float2 p = fluidWarp(q);
 
-float4 softBlobLayer(float2 p, float2 center, float extent, float2 cs) {
-    float2 uv = rotateByCS(p - center, cs) / extent + 0.5;
-    float2 d = uv - 0.5;
-    float r2 = dot(d, d) * 4.0;
-    // 更宽更平滑的径向高斯羽化，让多团云雾像 Mesh Gradient 一样完全融化无边界
-    float coverage = exp(-2.0 * r2) * (1.0 - smoothstep(0.32, 1.0, r2));
-    return float4(sampleCover(uv), coverage);
-}
+    // 6 个漂移网格节点：2 个深底色谷底 + 4 个鲜明色云（主/副/高光/点缀），
+    // 清晰的高斯权重确保各区域呈现鲜明色彩归属与明暗反差，彻底告别平淡纯色
+    float w0 = blobWeight(p, pos0, float2(1.05, 0.92), 4.6);
+    float w1 = blobWeight(p, pos1, float2(0.98, 1.08), 5.0);
+    float w2 = blobWeight(p, pos2, float2(1.06, 0.96), 5.2);
+    float w3 = blobWeight(p, pos3, float2(1.16, 1.10), 6.2);
+    float w4 = blobWeight(p, pos4, float2(1.04, 1.02), 5.4);
+    float w5 = blobWeight(p, pos5, float2(1.08, 0.94), 4.8);
 
-half4 main(float2 p) {
-    // 等比归一化坐标，竖屏/横屏/分屏下封面色块均不拉伸变形
-    float2 q = (p - resolution * 0.5) / max(resolution.x, resolution.y);
-    q = liquidDrift(q);
+    float wSum = w0 + w1 + w2 + w3 + w4 + w5 + 0.0001;
+    float3 c = (
+        colorBase * (w0 + w5) +
+        colorPrimary * w1 +
+        colorSecondary * w2 +
+        colorHighlight * w3 +
+        colorAccent * w4
+    ) / wSum;
 
-    // 底层宽幅缓慢旋转铺满画布；上三层大半径高斯云团公转交织，绝不把预模糊纹理缩紧成锐边
-    float2 baseUv = rotateByCS(q, rot0) / 1.75 + 0.5;
-    float3 c = sampleCover(baseUv);
-
-    float4 layer = softBlobLayer(q, orbit1, 1.45, rot1);
-    c = mix(c, layer.rgb, layer.a * 0.68);
-
-    layer = softBlobLayer(q, orbit2, 1.25, rot2);
-    c = mix(c, layer.rgb, layer.a * 0.66);
-
-    layer = softBlobLayer(q, orbit3, 1.05, rot3);
-    c = mix(c, layer.rgb, layer.a * 0.56);
-
-    // 轻柔 S 曲线恢复重度预模糊压缩的高光/明暗层次（零暗部死黑、零亮部裁切）
-    float3 sCurve = c * c * (3.0 - 2.0 * c);
-    c = clamp(mix(c, sCurve, 0.22) * 1.06, 0.0, 1.0);
-    // 饱和度微提 + 底部压暗（衬托歌词可读性）+ 屏幕锚定 IGN 抖动（彻底消除暗部 8-bit 色带且暂停不闪烁）
+    // 轻微饱和度润色 + 轻柔底部压暗（保留顶部/中部的通透流光，同时保障底部歌词与控件对比度）
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-    c = clamp(mix(float3(luma), c, 1.42), 0.0, 1.0);
-    float shade = (0.80 - 0.14 * smoothstep(0.25, 1.0, p.y / resolution.y)) * 0.86;
+    c = clamp(mix(float3(luma), c, 1.12), 0.0, 1.0);
+    float shade = 0.90 - 0.16 * smoothstep(0.20, 1.0, fragCoord.y / max(resolution.y, 1.0));
     c *= shade;
-    float noise = fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715)))) - 0.5;
+
+    // 屏幕锚定 IGN 抖动：彻底消除 OLED 暗部 8-bit 色带，暂停时静态不闪烁
+    float noise = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715)))) - 0.5;
     c = clamp(c + noise * (1.3 / 255.0), 0.0, 1.0);
     return half4(half3(c), 1.0);
 }
@@ -125,8 +114,8 @@ half4 main(float2 p) {
 }
 """
 
-/** 整体运动节奏倍率：主视觉旋转/公转周期落在 19~45s，既明显可感又柔缓不抢歌词注意力。 */
-private const val FLOW_TIME_SCALE = 2.50f
+/** 流动节奏倍率：1.5~2s 内肉眼可见柔和流光，完整轨道周期 ~16~28s，柔缓鲜活不抢歌词视线。 */
+private const val FLOW_TIME_SCALE = 1.15f
 
 /** Freeze colour mixing, not the deformation phase, when another cover arrives. */
 internal fun freezeArtworkBlend(previous: Bitmap, next: Bitmap, progress: Float): Bitmap {
@@ -146,13 +135,18 @@ internal fun FlowingArtworkBackground(
     showMiniPlayer: () -> Boolean,
     modifier: Modifier = Modifier,
     motionEnabled: Boolean = true,
-    // 保留参数签名兼容既有测试；单 Pass 管线已消除离屏模糊表面，直接原生分辨率单次绘制。
+    // 保留参数签名兼容既有测试；单 Pass 流体网格 Shader 原生分辨率单次绘制。
     @Suppress("UNUSED_PARAMETER") maxRenderDimension: Int = ARTWORK_RENDER_LONG_EDGE,
     // 0 = collapsed, 1 = fully expanded. Keep the same field throughout the transition.
-    expansionProgress: (() -> Float)? = null
+    expansionProgress: (() -> Float)? = null,
+    // 由后台加载管线提前从清晰封面提取好的 5 色调色板；直接传入 texture 的测试场景自动兜底提取。
+    palette: ArtworkFluidPalette? = null
 ) {
+    val resolvedPalette = remember(texture, palette) {
+        palette ?: extractArtworkFluidPalette(texture)
+    }
     val transitionMode = rememberArtworkTransitionMode(isPlaying, showMiniPlayer, expansionProgress)
-    val layers = rememberArtworkLayers(texture, transitionMode, 800)
+    val paletteLayers = rememberArtworkPaletteLayers(resolvedPalette, transitionMode, 800)
     val phase = remember { mutableFloatStateOf(0f) }
     // Keep this renderer and its phase alive across the preference toggle. Static
     // mode freezes the exact same field instead of switching to a blurred photo.
@@ -174,48 +168,37 @@ internal fun FlowingArtworkBackground(
                 previous = now
                 phase.floatValue = elapsed
             }
-            // 单 Pass 无模糊极轻开销，锁 60fps 丝滑节奏（120Hz 屏稳定每 2 帧对齐一次 vsync，
-            // 60Hz 屏逐帧对齐），消除 30fps 的微顿挫感
+            // 单 Pass 纯数学极轻开销，稳跑 60fps（120Hz 屏每 2 帧对齐 vsync，60Hz 屏逐帧对齐）
             delay(13)
         }
     }
-    val current = layers
     val shader = remember { RuntimeShader(FLOWING_ARTWORK_SHADER) }
-    val brush = remember(shader, current) {
-        shader.apply {
-            setFloatUniform("prevTextureSize", current.previous.width.toFloat(), current.previous.height.toFloat())
-            setFloatUniform("nextTextureSize", current.next.width.toFloat(), current.next.height.toFloat())
-            setInputShader("previous", BitmapShader(current.previous, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-                setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
-            })
-            setInputShader("next", BitmapShader(current.next, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-                setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
-            })
-        }
-        ShaderBrush(shader)
-    }
+    val brush = remember(shader) { ShaderBrush(shader) }
 
-    // 纯绘制相位更新：每帧仅更新标量 uniform 并单次 drawRect 直出主帧缓冲，零重组、零重排、零离屏 FBO
+    // 纯绘制相位更新：每帧仅更新标量 uniform 并单次 drawRect 直出主帧缓冲，0 纹理读取、0 重组、0 离屏 FBO
     Canvas(modifier = modifier.fillMaxSize()) {
+        val blend = paletteLayers.progress.value
+        val activePalette = if (blend >= 0.999f) paletteLayers.next
+            else paletteLayers.previous.lerp(paletteLayers.next, blend)
+
         val t = phase.floatValue * FLOW_TIME_SCALE
-        val a0 = t * 0.055f + 0.4f
-        val a1 = -t * 0.075f + 2.1f
-        val a2 = t * 0.10f + 4.2f
-        val a3 = -t * 0.13f + 1.3f
-        val o1Angle = -t * 0.05f + 1.6f
-        val o2Angle = t * 0.065f + 0.8f
-        val o3Angle = -t * 0.085f + 3.0f
 
         shader.setFloatUniform("resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-        shader.setFloatUniform("blend", current.progress.value)
-        shader.setFloatUniform("warpPhase", t * 0.11f, t * 0.085f + 1.2f)
-        shader.setFloatUniform("rot0", cos(a0), sin(a0))
-        shader.setFloatUniform("rot1", cos(a1), sin(a1))
-        shader.setFloatUniform("rot2", cos(a2), sin(a2))
-        shader.setFloatUniform("rot3", cos(a3), sin(a3))
-        shader.setFloatUniform("orbit1", 0.14f * cos(o1Angle), 0.18f * sin(o1Angle))
-        shader.setFloatUniform("orbit2", 0.26f * cos(o2Angle), 0.32f * sin(o2Angle))
-        shader.setFloatUniform("orbit3", 0.30f * cos(o3Angle), 0.36f * sin(o3Angle))
+        shader.setFloatUniform("colorBase", activePalette.base.r, activePalette.base.g, activePalette.base.b)
+        shader.setFloatUniform("colorPrimary", activePalette.primary.r, activePalette.primary.g, activePalette.primary.b)
+        shader.setFloatUniform("colorSecondary", activePalette.secondary.r, activePalette.secondary.g, activePalette.secondary.b)
+        shader.setFloatUniform("colorHighlight", activePalette.highlight.r, activePalette.highlight.g, activePalette.highlight.b)
+        shader.setFloatUniform("colorAccent", activePalette.accent.r, activePalette.accent.g, activePalette.accent.b)
+
+        // 互质角频率的有机液态域波与 6 节点漂移轨道：首帧即呈对角明暗四象限布局，运动中永不呆板循环
+        shader.setFloatUniform("warp", t * 0.34f + 0.6f, t * 0.27f + 2.1f)
+        shader.setFloatUniform("pos0", -0.32f * cos(t * 0.21f + 0.3f), -0.38f * cos(t * 0.17f + 0.4f))
+        shader.setFloatUniform("pos1", 0.34f * cos(t * 0.29f + 0.5f), -0.34f * cos(t * 0.23f + 0.7f))
+        shader.setFloatUniform("pos2", -0.34f * cos(t * 0.25f + 0.4f), 0.36f * cos(t * 0.31f + 0.6f))
+        shader.setFloatUniform("pos3", 0.30f * sin(t * 0.37f - 0.35f), -0.32f * sin(t * 0.28f + 0.45f))
+        shader.setFloatUniform("pos4", 0.30f * cos(t * 0.33f + 0.9f), 0.34f * sin(t * 0.19f + 0.65f))
+        shader.setFloatUniform("pos5", 0.32f * cos(t * 0.18f + 0.35f), 0.38f * cos(t * 0.24f + 0.3f))
+
         drawRect(brush)
     }
 }
