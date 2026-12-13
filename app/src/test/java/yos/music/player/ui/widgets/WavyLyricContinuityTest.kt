@@ -164,6 +164,60 @@ class WavyLyricContinuityTest {
         ), 0f)
     }
 
+    @Test
+    fun manualScrollReturnAfterAccumulatedWavesProducesZeroSameFrameFlickerDisplacement() {
+        val state = column()
+        val motion = NativeLyricScrollMotion()
+        val params = WavySpringParams(0.9f, 24f, 170f)
+        motion.settle(state.waveCumulativeTravelPx, state.waveResetGeneration, 3)
+        motion.register("row", 7, params, state.waveCumulativeTravelPx, state.waveResetGeneration)
+
+        // Simulate ordinary auto-follow advancing several lines so waveCumulativeTravelPx != 0.
+        for (line in 4..7) {
+            state.jumpTo(line, animateRows = true)
+            motion.retarget(state.waveCumulativeTravelPx, state.waveResetGeneration, line, line * 1_000_000_000L)
+        }
+        motion.settle(state.waveCumulativeTravelPx, state.waveResetGeneration, 7)
+        val accumulatedTravel = state.waveCumulativeTravelPx
+        val previousReset = state.waveResetGeneration
+        assertTrue(accumulatedTravel > 100f)
+
+        // Case A: user scrolls away and idle-resumes (abs(travel) >= 0.5f).
+        state.offsetRowBy(-300f)
+        state.finishUserScroll()
+        state.resumeFollowing()
+        state.jumpTo(7, animateRows = true)
+
+        // Even BEFORE motion.settle() runs in the next recomposition's LaunchedEffect,
+        // same-frame draw displacement must stay 0 (never -accumulatedTravel).
+        assertEquals(0f, resolveWaveOffset(0f, accumulatedTravel, previousReset,
+            state.waveCumulativeTravelPx, state.waveResetGeneration), 0f)
+        assertEquals(0f, motion.displacement("row", state.waveCumulativeTravelPx, state.waveResetGeneration), 0f)
+        assertTrue(state.isSeekScrollActive)
+        assertTrue(state.isManualReturnScrolling)
+
+        // Finish the 260ms return tween.
+        state.settleSeekPreviewTo(7, 0L)
+        state.settleSeekPreviewTo(7, 300L)
+        assertFalse(state.isSeekScrollActive)
+        assertFalse(state.isManualReturnScrolling)
+
+        // Case B: accumulate wave travel again, touch/scroll back to zero net travel (abs(travel) < 0.5f).
+        state.jumpTo(8, animateRows = true)
+        state.jumpTo(9, animateRows = true)
+        motion.settle(state.waveCumulativeTravelPx, state.waveResetGeneration, 9)
+        assertTrue(state.waveCumulativeTravelPx > 100f)
+
+        state.startUserScroll()
+        state.finishUserScroll()
+        state.resumeFollowing()
+        state.jumpTo(9, animateRows = true)
+
+        assertFalse(state.isSeekScrollActive)
+        assertFalse(state.isManualReturnScrolling)
+        assertEquals(0f, motion.displacement("row", state.waveCumulativeTravelPx, state.waveResetGeneration), 0f)
+    }
+
     private fun column() = WavyLyricsColumnState().apply {
         updateItemCount(20)
         updateViewport(1000)

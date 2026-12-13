@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
@@ -59,6 +60,9 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
     var isUserScrolling by mutableStateOf(false)
         private set
     var isSeekScrollActive by mutableStateOf(false)
+        private set
+    /** 仅手动浏览歌词后 260ms 平行回弹期间为 true，区分于拖动进度条松手回弹。 */
+    var isManualReturnScrolling by mutableStateOf(false)
         private set
     /** 手势收尾对账代数：仅用于让合成窗口在滚动结束后强制重估一次。 */
     var layoutReconcileGeneration by mutableIntStateOf(0)
@@ -130,6 +134,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
             waveAnchorIndex = -1
             seekScrollTarget = null
             isSeekScrollActive = false
+            isManualReturnScrolling = false
             resetRowAnimations()
         }
         scrollOffsetPx = scrollOffsetPx.coerceIn(minOffset(), maxOffset())
@@ -181,6 +186,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
     fun startUserScroll() {
         if (isUserScrolling) return
         isSeekScrollActive = false
+        isManualReturnScrolling = false
         seekScrollTarget = null
         countdownWaveHeights = emptyMap()
         isUserScrolling = true
@@ -235,13 +241,16 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
             // 错开、带回弹感的滚动，视觉上不是整体一致的滚动。这里复用 seek 松手回弹
             // 用的同一套连续补间（整条列表统一offset、不分行、不回弹），即「平行滚动」。
             returnFromUserScroll = false
-            // 平行滚动不需要重启每行的 wave 动画，所以只清累计状态，不自增
-            // waveGeneration（那是专门留给「取消进行中的 wave、通知各行重启」用的）。
-            countdownWaveHeights = emptyMap()
-            waveTravelPx = 0f
-            waveCumulativeTravelPx = 0f
+            // 必须通过 resetRowAnimations() 同步递增 waveResetGeneration：
+            // 仅把 waveCumulativeTravelPx 清零而不递增 waveResetGeneration 时，
+            // 尚未结算的旧行会按 resolveWaveOffset 算出 (0 - oldCumulativeTravel)
+            // 的反向位移，在当帧绘制（或 abs(travel) < 0.5f 时）瞬间跳偏造成闪烁。
+            // resetRowAnimations() 把 waveTravelPx/waveCumulativeTravelPx 归零并推进
+            // waveResetGeneration == waveGeneration，不会触发任何弹簧位移，且当帧位移恒为 0。
+            resetRowAnimations()
             waveAnchorIndex = index
             isSeekScrollActive = abs(travel) >= 0.5f
+            isManualReturnScrolling = isSeekScrollActive
             // 跨行距离通常比「松手归位」大得多，复用默认 90ms 会显得一瞬间跳过去，
             // 这里用更长的时长，让平行滚动肉眼可见地平滑移动过去。
             if (isSeekScrollActive) seekScrollMotion = LyricSeekScrollMotion(durationMs = 260f)
@@ -252,6 +261,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         }
 
         isSeekScrollActive = false
+        isManualReturnScrolling = false
         if (index == waveAnchorIndex && abs(travel) < 0.5f) {
             // Taking over at the current line must also remove an unfinished wave.
             if (!animateRows && (waveTravelPx != 0f || waveCumulativeTravelPx != 0f || countdownWaveHeights.isNotEmpty())) {
@@ -290,6 +300,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         waveAnchorIndex = target.fromIndex
         returnFromUserScroll = false
         isSeekScrollActive = true
+        isManualReturnScrolling = false
     }
 
     private fun seekTargetOffset(target: LyricSeekScrollTarget): Float {
@@ -310,6 +321,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         waveAnchorIndex = index
         returnFromUserScroll = false
         isSeekScrollActive = !seekScrollMotion.finished
+        if (!isSeekScrollActive) isManualReturnScrolling = false
     }
 
     fun rowTop(index: Int): Float = rowOffsets[index.coerceIn(0, itemCount)] +
@@ -475,7 +487,8 @@ internal fun WavyLyricsColumn(
     // Fractional motion invalidates drawing each frame, but should only
     // invalidate measurement when virtualization actually needs different rows.
     val fullRenderList = remember(itemCount) { (0 until itemCount).toList() }
-    val requestedIndexes = remember(state, motion, itemCount, animationsEnabled, coverage) {
+    val animationsEnabledState = rememberUpdatedState(animationsEnabled)
+    val requestedIndexes = remember(state, motion, itemCount, coverage) {
         derivedStateOf(structuralEqualityPolicy()) {
             // 手势收尾对账：估高→实测的收敛迭代在极端落位下可能停在旧窗口，
             // finishUserScroll 递增该代数强制重估一次，保证视口行全部合成。
@@ -489,7 +502,7 @@ internal fun WavyLyricsColumn(
             buildSet {
                 val (leadTop, leadBottom) = state.compositionLeadPx()
                 addAll(state.visibleIndexes(OVERSCAN_PX, leadTopPx = leadTop, leadBottomPx = leadBottom))
-                if (animationsEnabled) motion.visibleDisplacements(state.waveCumulativeTravelPx, state.waveResetGeneration).forEach { displacement ->
+                if (animationsEnabledState.value) motion.visibleDisplacements(state.waveCumulativeTravelPx, state.waveResetGeneration).forEach { displacement ->
                     addAll(state.visibleIndexes(OVERSCAN_PX,
                         state.scrollOffsetPx - state.boundedDisplacement(displacement)))
                 }

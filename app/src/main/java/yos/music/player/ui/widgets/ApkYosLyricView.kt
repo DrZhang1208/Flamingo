@@ -3,6 +3,7 @@ package yos.music.player.ui.widgets
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -338,6 +339,9 @@ fun YosLyricView(
         val blur = if (browsing || !blurLambda() || !supportsBlur || active) 0f
         else (abs(row.sourceIndex - followIndex) * 2.5f).coerceAtMost(8f)
 
+        val rowAnimationsEnabled = !isSeekPreview &&
+            (!columnState.isSeekScrollActive || columnState.isManualReturnScrolling)
+
         key(lyricState.trackKey, index) {
             Column {
                 RenderNativeLyricRow(
@@ -352,7 +356,7 @@ fun YosLyricView(
                     displayEnd = displayEnd,
                     blur = blur,
                     browsing = browsing,
-                    animationsEnabled = !isSeekPreview && !columnState.isSeekScrollActive,
+                    animationsEnabled = rowAnimationsEnabled,
                     seekPreview = isSeekPreview,
                     liveTime = { visualPosition.floatValue },
                     showTranslation = showTranslation,
@@ -390,7 +394,7 @@ fun YosLyricView(
                         displayEnd = maxOf(background.endMs, displayEnd),
                         blur = blur,
                         browsing = browsing,
-                        animationsEnabled = !isSeekPreview && !columnState.isSeekScrollActive,
+                        animationsEnabled = rowAnimationsEnabled,
                         seekPreview = isSeekPreview,
                         liveTime = { visualPosition.floatValue },
                         showTranslation = showTranslation,
@@ -442,7 +446,7 @@ private fun RenderNativeLyricRow(
 ) {
     val committedBlur by animateFloatAsState(
         targetValue = blur,
-        animationSpec = TweenSpec(durationMillis = 180),
+        animationSpec = if (browsing) snap() else TweenSpec(durationMillis = 180),
         label = "LyricRowBlur"
     )
     val displayTokens = remember(line, staticText, SettingsLibrary.EnableWordByWordLyric) {

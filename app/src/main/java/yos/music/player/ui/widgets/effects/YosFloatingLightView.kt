@@ -247,7 +247,7 @@ private suspend fun loadBackgroundAssets(
 }
 
 internal const val ARTWORK_TEXTURE_SIZE = 256
-internal const val FLOW_SINGLE_PASS_TEXTURE_SIZE = 96
+internal const val FLOW_SINGLE_PASS_TEXTURE_SIZE = 64
 
 /** 封面纹理缩到 24px 双重模糊的色场：小控件（翻译/人声按钮）的磨砂底。
  *  复用背景资源缓存（getOrLoad 命中即零额外 IO），加载与模糊均在后台线程。 */
@@ -262,7 +262,7 @@ internal fun rememberFrostedBackdrop(backgroundState: () -> NowPlayingBackground
         frosted.value = null
         if (requestKey == null || artworkUri == null) return@LaunchedEffect
         val assets = loadBackgroundAssets(context, artworkUri, requestKey) ?: return@LaunchedEffect
-        val texture = assets.flow ?: return@LaunchedEffect
+        val texture = assets.flow
         frosted.value = withContext(Dispatchers.Default) {
             runCatching {
                 // 纹理可能是 F16 配置（API 26+），Toolkit 模糊需要 8888
@@ -297,9 +297,10 @@ internal fun prepareArtworkTexture(source: Bitmap): Bitmap {
 }
 
 /**
- * 单 Pass AGSL 专用预模糊纹理（96×96 ARGB_8888，仅 36KB 常驻 GPU L1 纹理缓存）：
- * 中心裁剪不拉伸、自然饱和度（增益留给 Shader 融合后再做避免过饱和裁切）、
- * 单次 Toolkit.blur(13) 化开封面细节同时保留高光色块与区域色彩对比，避免双重模糊把亮部平均成暗灰。
+ * 单 Pass AGSL 专用预模糊纹理（64×64 ARGB_8888，仅 16KB 常驻 GPU L1 纹理缓存）：
+ * 中心裁剪不拉伸、自然饱和度（增益与高光对比留给 Shader 融合后再做避免裁切），
+ * 两段柔和模糊（18 + 12，等效 σ ≈ 15% 边长）彻底化开封面中的竖条、边框与文字轮廓，
+ * 只保留平滑的大面积主色云团，从源头消除单 Pass 无后置模糊下的条纹感。
  */
 internal fun prepareSinglePassFlowTexture(source: Bitmap): Bitmap {
     val size = FLOW_SINGLE_PASS_TEXTURE_SIZE.toFloat()
@@ -320,7 +321,9 @@ internal fun prepareSinglePassFlowTexture(source: Bitmap): Bitmap {
             Paint(Paint.FILTER_BITMAP_FLAG)
         )
     }
-    return Toolkit.blur(opaque, 13).also { opaque.recycle() }
+    val firstPass = Toolkit.blur(opaque, 18)
+    opaque.recycle()
+    return Toolkit.blur(firstPass, 12).also { firstPass.recycle() }
 }
 
 /** Legacy soft colour field also used by the separately tuned lyric share card. */

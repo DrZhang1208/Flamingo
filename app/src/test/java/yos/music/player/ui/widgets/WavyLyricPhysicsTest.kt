@@ -123,14 +123,15 @@ class WavyLyricPhysicsTest {
         state.offsetRowBy(40f)
         state.finishUserScroll()
         state.resumeFollowing()
-        val generation = state.waveGeneration
 
         val travel = state.jumpTo(index = 3, animateRows = true)
 
         assertEquals(-40f, travel, 0.0001f)
         assertEquals(0f, state.waveTravelPx, 0.0001f)
-        assertEquals(generation, state.waveGeneration)
+        assertEquals(0f, state.waveCumulativeTravelPx, 0.0001f)
+        assertEquals(state.waveGeneration, state.waveResetGeneration)
         assertTrue(state.isSeekScrollActive)
+        assertTrue(state.isManualReturnScrolling)
         assertEquals(3, state.waveAnchorIndex)
     }
 
