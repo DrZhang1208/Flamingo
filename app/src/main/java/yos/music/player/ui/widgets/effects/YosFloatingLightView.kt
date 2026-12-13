@@ -45,7 +45,7 @@ import yos.music.player.data.objects.NowPlayingBackgroundState
 /**
  * 播放页背景组件。
  * 静态模式：保留相同柔化色场与曝光，停止形变帧循环。
- * 动态模式：四层等比封面 + AGSL 扭曲 + GPU 模糊，最后调整曝光并消除色阶。
+ * 动态模式：切歌预模糊 96px 色场纹理 + 60fps 单 Pass AGSL 扭曲融合与去色带（零实时模糊与离屏 FBO）。
  */
 @Composable
 fun YosFloatingLight(
@@ -93,7 +93,7 @@ fun YosFloatingLight(
         if (Build.VERSION.SDK_INT >= 33) {
             // Keep one renderer across track/page changes so its motion never restarts.
             val fallbackTexture = remember {
-                Bitmap.createBitmap(ARTWORK_TEXTURE_SIZE, ARTWORK_TEXTURE_SIZE, Bitmap.Config.RGBA_F16).apply {
+                Bitmap.createBitmap(FLOW_SINGLE_PASS_TEXTURE_SIZE, FLOW_SINGLE_PASS_TEXTURE_SIZE, Bitmap.Config.ARGB_8888).apply {
                     eraseColor(android.graphics.Color.rgb(28, 30, 38))
                 }
             }
@@ -239,7 +239,7 @@ private suspend fun loadBackgroundAssets(
         val source = toSoftware(drawable.toBitmap())
         currentCoroutineContext().ensureActive()
 
-        val texture = if (Build.VERSION.SDK_INT >= 33) prepareArtworkTexture(source)
+        val texture = if (Build.VERSION.SDK_INT >= 33) prepareSinglePassFlowTexture(source)
             else prepareFlowTexture(source)
         texture.prepareToDraw()
         BackgroundAssets(key = key, flow = texture)
@@ -247,6 +247,7 @@ private suspend fun loadBackgroundAssets(
 }
 
 internal const val ARTWORK_TEXTURE_SIZE = 256
+internal const val FLOW_SINGLE_PASS_TEXTURE_SIZE = 96
 
 /** 封面纹理缩到 24px 双重模糊的色场：小控件（翻译/人声按钮）的磨砂底。
  *  复用背景资源缓存（getOrLoad 命中即零额外 IO），加载与模糊均在后台线程。 */
@@ -293,6 +294,35 @@ internal fun prepareArtworkTexture(source: Bitmap): Bitmap {
                 (size + width) * 0.5f, (size + height) * 0.5f), Paint(Paint.FILTER_BITMAP_FLAG))
         }
     }
+}
+
+/**
+ * 单 Pass AGSL 专用预模糊纹理（96×96 ARGB_8888，仅 36KB 常驻 GPU L1 纹理缓存）：
+ * 中心裁剪不拉伸、自然饱和度（增益留给 Shader 融合后再做避免过饱和裁切）、
+ * 双重 Toolkit.blur(16) 一次性化开封面细节，消除运行时每帧高斯模糊开销。
+ */
+internal fun prepareSinglePassFlowTexture(source: Bitmap): Bitmap {
+    val size = FLOW_SINGLE_PASS_TEXTURE_SIZE.toFloat()
+    val scale = size / minOf(source.width, source.height).coerceAtLeast(1)
+    val width = source.width * scale
+    val height = source.height * scale
+    val opaque = Bitmap.createBitmap(
+        FLOW_SINGLE_PASS_TEXTURE_SIZE,
+        FLOW_SINGLE_PASS_TEXTURE_SIZE,
+        Bitmap.Config.ARGB_8888
+    )
+    Canvas(opaque).apply {
+        drawColor(android.graphics.Color.rgb(28, 28, 32))
+        drawBitmap(
+            source,
+            null,
+            RectF((size - width) * 0.5f, (size - height) * 0.5f, (size + width) * 0.5f, (size + height) * 0.5f),
+            Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+    }
+    val firstPass = Toolkit.blur(opaque, 16)
+    opaque.recycle()
+    return Toolkit.blur(firstPass, 16).also { firstPass.recycle() }
 }
 
 /** Legacy soft colour field also used by the separately tuned lyric share card. */
