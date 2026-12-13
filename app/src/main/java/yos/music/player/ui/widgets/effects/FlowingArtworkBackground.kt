@@ -1,8 +1,10 @@
 package yos.music.player.ui.widgets.effects
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Paint
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -14,87 +16,100 @@ import androidx.compose.ui.graphics.ShaderBrush
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * Apple Music iOS 18 MeshGradient 风格单 Pass 流体多色云团 AGSL Shader：
- * - 0 纹理采样（纯 GPU 数学场），彻底杜绝预模糊过轻产生的纵向条纹与过重糊成的纯色；
- * - 切歌时从清晰封面 K-Means 提取 5 个拉开明暗与色差的主/副/高光/深底色；
- * - 6 个大色云控制点沿互质频率李萨如轨道漂移，叠加双倍频柔和无剪切液态域扭曲，
- *   以归一化高斯权重融合成深邃流动的极光色场；
- * - 末端叠加柔和底部压暗（衬托白色歌词可读性）与屏幕锚定 IGN 抖动（消除 OLED 8-bit 色带），
- *   0 实时模糊、0 离屏 FBO、0 RenderEffect，极低功耗稳跑 60fps。
+ * 业界成熟的 Kawarp（Kawase 预模糊 + 2-Octave Simplex Noise 域扭曲）单 Pass AGSL 动态背景：
+ * - 切歌时后台一次性将清晰封面做 128×128 6 轮可分离 Kawase 模糊（等效 σ ≈ 8.5px）：
+ *   既彻底化开封面文字与锐边（无纵向线条），又完整保留原图多区域色块与明暗对比（不猜色、不糊成纯色）；
+ * - 播放期间每帧仅执行 1 次 Canvas 单 Pass Shader（等比各向同性 Simplex 噪声域扭曲 +
+ *   边缘柔缓阻尼防拉伸 + 先自适应压亮再 1.70x 饱和度防高光裁切 + 1.18x 对比度 + 屏幕锚定 IGN 去色带），
+ *   稳态每像素仅 1 次纹理采样、0 实时模糊、0 离屏 FBO、0 RenderEffect，稳跑 60fps。
  */
 internal const val FLOWING_ARTWORK_SHADER = """
+uniform shader previous;
+uniform shader next;
 uniform float2 resolution;
-uniform float3 colorBase;
-uniform float3 colorPrimary;
-uniform float3 colorSecondary;
-uniform float3 colorHighlight;
-uniform float3 colorAccent;
-uniform float2 warp;
-uniform float2 pos0;
-uniform float2 pos1;
-uniform float2 pos2;
-uniform float2 pos3;
-uniform float2 pos4;
-uniform float2 pos5;
+uniform float2 prevTextureSize;
+uniform float2 nextTextureSize;
+uniform float time;
+uniform float blend;
+uniform float brightness;
 
-float2 fluidWarp(float2 q) {
-    // 一阶大尺度液态涌动：宽波长柔波，彻底避免双漩涡剪切拉出条纹
-    float2 p = q + float2(
-        0.15 * sin(q.y * 2.35 + warp.x) + 0.10 * cos(q.x * 2.15 - warp.y),
-        0.15 * cos(q.x * 2.45 + warp.y) + 0.10 * sin(q.y * 2.05 + warp.x)
-    );
-    // 二阶轻柔丝绸折皱：增加有机流动层次
-    p += float2(
-        0.055 * sin(p.y * 3.85 - warp.y * 1.25),
-        0.055 * cos(p.x * 3.65 + warp.x * 1.15)
-    );
-    return p;
-}
+float3 mod289_3(float3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+float2 mod289_2(float2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+float3 permute(float3 x) { return mod289_3(((x * 34.0) + 1.0) * x); }
 
-float blobWeight(float2 p, float2 center, float2 invSpread, float sharpness) {
-    float2 d = (p - center) * invSpread;
-    return exp(-sharpness * dot(d, d));
+float snoise(float2 v) {
+    float4 C = float4(
+        0.211324865405187,
+        0.366025403784439,
+        -0.577350269189626,
+        0.024390243902439
+    );
+    float2 i = floor(v + dot(v, C.yy));
+    float2 x0 = v - i + dot(i, C.xx);
+    float2 i1 = (x0.x > x0.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float4 x12 = x0.xyxy + C.xxzz;
+    x12.xy -= i1;
+    i = mod289_2(i);
+    float3 p = permute(permute(i.y + float3(0.0, i1.y, 1.0)) + i.x + float3(0.0, i1.x, 1.0));
+    float3 m = max(0.5 - float3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+    m = m * m;
+    m = m * m;
+    float3 x = 2.0 * fract(p * C.www) - 1.0;
+    float3 h = abs(x) - 0.5;
+    float3 ox = floor(x + 0.5);
+    float3 a0 = x - ox;
+    m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+    float3 g;
+    g.x = a0.x * x0.x + h.x * x0.y;
+    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+    return 130.0 * dot(m, g);
 }
 
 half4 main(float2 fragCoord) {
-    // 归一化到 [-0.5, 0.5] 的比例无关空间，竖屏稍拉宽横向让色云在窄屏上也有明显左右层次
-    float2 uv = (fragCoord - resolution * 0.5) / resolution;
+    float2 uv0 = fragCoord / max(resolution, float2(1.0));
+    // 居中适度放大（1.22x），裁掉极简封面外圈大面积纯白留白，让主体色块更充盈
+    float2 uv = clamp((uv0 - 0.5) / 1.22 + 0.5, 0.0, 1.0);
+
+    // 等比噪声坐标：竖屏下各向同性涌动，绝不产生纵向拉丝条纹
     float aspect = resolution.x / max(resolution.y, 1.0);
-    float2 q = float2(uv.x * max(aspect, 0.68), uv.y);
-    float2 p = fluidWarp(q);
+    float2 nc = (uv - 0.5) * float2(max(aspect, 0.58), 1.0) + 0.5;
 
-    // 6 个漂移网格节点：2 个深底色谷底 + 4 个鲜明色云（主/副/高光/点缀），
-    // 清晰的高斯权重确保各区域呈现鲜明色彩归属与明暗反差，彻底告别平淡纯色
-    float w0 = blobWeight(p, pos0, float2(1.05, 0.92), 4.6);
-    float w1 = blobWeight(p, pos1, float2(0.98, 1.08), 5.0);
-    float w2 = blobWeight(p, pos2, float2(1.06, 0.96), 5.2);
-    float w3 = blobWeight(p, pos3, float2(1.16, 1.10), 6.2);
-    float w4 = blobWeight(p, pos4, float2(1.04, 1.02), 5.4);
-    float w5 = blobWeight(p, pos5, float2(1.08, 0.94), 4.8);
+    float t = time * 0.22;
+    float2 c = uv - 0.5;
+    // 边缘平滑阻尼至 0，防止 UV 撞边 clamp 形成任何边缘拖线
+    float centerWeight = 1.0 - smoothstep(0.0, 0.72, length(c));
+    float n1 = snoise(nc * 0.55 + float2(t, t * 0.72));
+    float n2 = snoise(nc * 0.55 + float2(-t * 0.82, t * 0.54) + float2(37.0, 53.0));
+    float n3 = snoise(nc * 1.35 + float2(t * 1.18, -t * 0.95) + float2(91.0, 13.0));
+    float n4 = snoise(nc * 1.35 + float2(-t * 0.96, t * 1.12) + float2(17.0, 89.0));
+    float2 warp = float2(n1 * 0.68 + n3 * 0.32, n2 * 0.68 + n4 * 0.32) * centerWeight;
+    float2 wuv = clamp(uv + warp * 0.68, 0.0, 1.0);
 
-    float wSum = w0 + w1 + w2 + w3 + w4 + w5 + 0.0001;
-    float3 c = (
-        colorBase * (w0 + w5) +
-        colorPrimary * w1 +
-        colorSecondary * w2 +
-        colorHighlight * w3 +
-        colorAccent * w4
-    ) / wSum;
+    float2 nextTex = clamp(wuv * nextTextureSize, float2(0.5), nextTextureSize - 0.5);
+    float3 col;
+    if (blend >= 0.999) {
+        col = float3(next.eval(nextTex).rgb);
+    } else {
+        float2 prevTex = clamp(wuv * prevTextureSize, float2(0.5), prevTextureSize - 0.5);
+        col = mix(float3(previous.eval(prevTex).rgb), float3(next.eval(nextTex).rgb), blend);
+    }
 
-    // 轻微饱和度润色 + 轻柔底部压暗（保留顶部/中部的通透流光，同时保障底部歌词与控件对比度）
-    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-    c = clamp(mix(float3(luma), c, 1.12), 0.0, 1.0);
-    float shade = 0.90 - 0.16 * smoothstep(0.20, 1.0, fragCoord.y / max(resolution.y, 1.0));
-    c *= shade;
-
-    // 屏幕锚定 IGN 抖动：彻底消除 OLED 暗部 8-bit 色带，暂停时静态不闪烁
-    float noise = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715)))) - 0.5;
-    c = clamp(c + noise * (1.3 / 255.0), 0.0, 1.0);
-    return half4(half3(c), 1.0);
+    // 1) 先按封面整体亮度自适应调曝（护航白底封面歌词可读性，同时给后续增饱和留出高光余量不裁切）
+    col *= brightness;
+    // 2) 鲜明饱和度（1.70x）：在压暗之后放大色差，白底红图可保留鲜活朱红云团与洁净银白的强烈对比
+    float gray = dot(col, float3(0.2126, 0.7152, 0.0722));
+    col = clamp(mix(float3(gray), col, 1.70), 0.0, 1.0);
+    // 3) 柔和对比度恢复（补回多轮 Kawase 略微收窄的明暗层次）
+    col = clamp((col - 0.5) * 1.18 + 0.5, 0.0, 1.0);
+    // 4) 柔和纵向底部压暗（衬托底部歌词与控件，保持水平方向均匀无暗角条带）
+    float shade = 1.0 - 0.14 * smoothstep(0.25, 1.0, uv0.y);
+    col *= shade;
+    // 5) 屏幕锚定 IGN 抖动（彻底消除 OLED 8-bit 色带，暂停时完全静止不闪烁）
+    float dither = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715)))) - 0.5;
+    col = clamp(col + dither * (1.3 / 255.0), 0.0, 1.0);
+    return half4(half3(col), 1.0);
 }
 """
 
@@ -114,9 +129,6 @@ half4 main(float2 p) {
 }
 """
 
-/** 流动节奏倍率：1.5~2s 内肉眼可见柔和流光，完整轨道周期 ~16~28s，柔缓鲜活不抢歌词视线。 */
-private const val FLOW_TIME_SCALE = 1.15f
-
 /** Freeze colour mixing, not the deformation phase, when another cover arrives. */
 internal fun freezeArtworkBlend(previous: Bitmap, next: Bitmap, progress: Float): Bitmap {
     // Preserve texture precision when a rapid track change interrupts a fade.
@@ -127,6 +139,30 @@ internal fun freezeArtworkBlend(previous: Bitmap, next: Bitmap, progress: Float)
     return result
 }
 
+private fun sampleMeanLuma(bitmap: Bitmap): Float {
+    val w = bitmap.width.coerceAtLeast(1)
+    val h = bitmap.height.coerceAtLeast(1)
+    val stepX = (w / 8).coerceAtLeast(1)
+    val stepY = (h / 8).coerceAtLeast(1)
+    var sum = 0f
+    var count = 0
+    var y = stepY / 2
+    while (y < h) {
+        var x = stepX / 2
+        while (x < w) {
+            val p = bitmap.getPixel(x, y)
+            val r = ((p ushr 16) and 0xFF) / 255f
+            val g = ((p ushr 8) and 0xFF) / 255f
+            val b = (p and 0xFF) / 255f
+            sum += 0.2126f * r + 0.7152f * g + 0.0722f * b
+            count++
+            x += stepX
+        }
+        y += stepY
+    }
+    return if (count > 0) sum / count else 0.4f
+}
+
 @RequiresApi(33)
 @Composable
 internal fun FlowingArtworkBackground(
@@ -135,18 +171,22 @@ internal fun FlowingArtworkBackground(
     showMiniPlayer: () -> Boolean,
     modifier: Modifier = Modifier,
     motionEnabled: Boolean = true,
-    // 保留参数签名兼容既有测试；单 Pass 流体网格 Shader 原生分辨率单次绘制。
+    // 保留参数签名兼容既有测试；单 Pass 管线直接原生分辨率单次绘制。
     @Suppress("UNUSED_PARAMETER") maxRenderDimension: Int = ARTWORK_RENDER_LONG_EDGE,
     // 0 = collapsed, 1 = fully expanded. Keep the same field throughout the transition.
     expansionProgress: (() -> Float)? = null,
-    // 由后台加载管线提前从清晰封面提取好的 5 色调色板；直接传入 texture 的测试场景自动兜底提取。
-    palette: ArtworkFluidPalette? = null
+    // 后台预处理阶段算好的自适应亮度系数；直接传入 texture 的测试场景自动按采样亮度兜底。
+    brightnessGain: Float? = null
 ) {
-    val resolvedPalette = remember(texture, palette) {
-        palette ?: extractArtworkFluidPalette(texture)
-    }
     val transitionMode = rememberArtworkTransitionMode(isPlaying, showMiniPlayer, expansionProgress)
-    val paletteLayers = rememberArtworkPaletteLayers(resolvedPalette, transitionMode, 800)
+    val layers = rememberArtworkLayers(texture, transitionMode, 800)
+    val prevBrightness = remember(layers.previous) {
+        kawarpBrightnessForMeanLuma(sampleMeanLuma(layers.previous))
+    }
+    val nextBrightness = remember(layers.next, brightnessGain) {
+        if (layers.next === texture && brightnessGain != null) brightnessGain
+        else kawarpBrightnessForMeanLuma(sampleMeanLuma(layers.next))
+    }
     val phase = remember { mutableFloatStateOf(0f) }
     // Keep this renderer and its phase alive across the preference toggle. Static
     // mode freezes the exact same field instead of switching to a blurred photo.
@@ -168,37 +208,35 @@ internal fun FlowingArtworkBackground(
                 previous = now
                 phase.floatValue = elapsed
             }
-            // 单 Pass 纯数学极轻开销，稳跑 60fps（120Hz 屏每 2 帧对齐 vsync，60Hz 屏逐帧对齐）
+            // 单 Pass 每像素仅 1 次采样极轻开销，稳跑 60fps（120Hz 屏每 2 帧对齐 vsync，60Hz 屏逐帧对齐）
             delay(13)
         }
     }
+    val current = layers
     val shader = remember { RuntimeShader(FLOWING_ARTWORK_SHADER) }
-    val brush = remember(shader) { ShaderBrush(shader) }
+    val brush = remember(shader, current) {
+        shader.apply {
+            setFloatUniform("prevTextureSize", current.previous.width.toFloat(), current.previous.height.toFloat())
+            setFloatUniform("nextTextureSize", current.next.width.toFloat(), current.next.height.toFloat())
+            setInputShader("previous", BitmapShader(current.previous, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+            })
+            setInputShader("next", BitmapShader(current.next, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+            })
+        }
+        ShaderBrush(shader)
+    }
 
-    // 纯绘制相位更新：每帧仅更新标量 uniform 并单次 drawRect 直出主帧缓冲，0 纹理读取、0 重组、0 离屏 FBO
+    // 纯绘制相位更新：每帧仅更新标量 uniform 并单次 drawRect 直出主帧缓冲，零重组、零重排、零离屏 FBO
     Canvas(modifier = modifier.fillMaxSize()) {
-        val blend = paletteLayers.progress.value
-        val activePalette = if (blend >= 0.999f) paletteLayers.next
-            else paletteLayers.previous.lerp(paletteLayers.next, blend)
-
-        val t = phase.floatValue * FLOW_TIME_SCALE
+        val blend = current.progress.value
+        val activeBrightness = prevBrightness + (nextBrightness - prevBrightness) * blend
 
         shader.setFloatUniform("resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-        shader.setFloatUniform("colorBase", activePalette.base.r, activePalette.base.g, activePalette.base.b)
-        shader.setFloatUniform("colorPrimary", activePalette.primary.r, activePalette.primary.g, activePalette.primary.b)
-        shader.setFloatUniform("colorSecondary", activePalette.secondary.r, activePalette.secondary.g, activePalette.secondary.b)
-        shader.setFloatUniform("colorHighlight", activePalette.highlight.r, activePalette.highlight.g, activePalette.highlight.b)
-        shader.setFloatUniform("colorAccent", activePalette.accent.r, activePalette.accent.g, activePalette.accent.b)
-
-        // 互质角频率的有机液态域波与 6 节点漂移轨道：首帧即呈对角明暗四象限布局，运动中永不呆板循环
-        shader.setFloatUniform("warp", t * 0.34f + 0.6f, t * 0.27f + 2.1f)
-        shader.setFloatUniform("pos0", -0.32f * cos(t * 0.21f + 0.3f), -0.38f * cos(t * 0.17f + 0.4f))
-        shader.setFloatUniform("pos1", 0.34f * cos(t * 0.29f + 0.5f), -0.34f * cos(t * 0.23f + 0.7f))
-        shader.setFloatUniform("pos2", -0.34f * cos(t * 0.25f + 0.4f), 0.36f * cos(t * 0.31f + 0.6f))
-        shader.setFloatUniform("pos3", 0.30f * sin(t * 0.37f - 0.35f), -0.32f * sin(t * 0.28f + 0.45f))
-        shader.setFloatUniform("pos4", 0.30f * cos(t * 0.33f + 0.9f), 0.34f * sin(t * 0.19f + 0.65f))
-        shader.setFloatUniform("pos5", 0.32f * cos(t * 0.18f + 0.35f), 0.38f * cos(t * 0.24f + 0.3f))
-
+        shader.setFloatUniform("time", phase.floatValue)
+        shader.setFloatUniform("blend", blend)
+        shader.setFloatUniform("brightness", activeBrightness)
         drawRect(brush)
     }
 }

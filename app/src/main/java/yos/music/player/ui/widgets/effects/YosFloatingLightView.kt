@@ -45,7 +45,7 @@ import yos.music.player.data.objects.NowPlayingBackgroundState
 /**
  * 播放页背景组件。
  * 静态模式：保留相同柔化色场与曝光，停止形变帧循环。
- * 动态模式：切歌后台提取 5 色多层次调色板 + 60fps 单 Pass Apple Music 风格流体网格 AGSL Shader（0 实时模糊、0 离屏 FBO）。
+ * 动态模式：切歌后台 128×128 6 轮 Kawase 模糊 + 60fps 单 Pass Simplex Noise 域扭曲 AGSL Shader（0 实时模糊、0 离屏 FBO）。
  */
 @Composable
 fun YosFloatingLight(
@@ -93,7 +93,7 @@ fun YosFloatingLight(
         if (Build.VERSION.SDK_INT >= 33) {
             // Keep one renderer across track/page changes so its motion never restarts.
             val fallbackTexture = remember {
-                Bitmap.createBitmap(FLOW_SINGLE_PASS_TEXTURE_SIZE, FLOW_SINGLE_PASS_TEXTURE_SIZE, Bitmap.Config.ARGB_8888).apply {
+                Bitmap.createBitmap(KAWARP_TEXTURE_SIZE, KAWARP_TEXTURE_SIZE, Bitmap.Config.ARGB_8888).apply {
                     eraseColor(android.graphics.Color.rgb(28, 30, 38))
                 }
             }
@@ -103,7 +103,7 @@ fun YosFloatingLight(
                 showMiniPlayer = showMiniPlayer,
                 motionEnabled = dynamicEnabled,
                 expansionProgress = expansionProgress,
-                palette = displayFrame.palette
+                brightnessGain = displayFrame.brightnessGain
             )
         } else {
             val fallbackTexture = remember {
@@ -178,7 +178,7 @@ private fun FallbackLayer() {
 private data class BackgroundAssets(
     val key: String? = null,
     val flow: Bitmap,
-    val palette: ArtworkFluidPalette = ArtworkFluidPalette.Default
+    val brightnessGain: Float = 0.88f
 )
 
 // Reopening the player reuses unmodified F16 artwork. Evicted textures can still
@@ -212,20 +212,20 @@ private data class BackgroundRenderFrame(
     val frameKey: String,
     val trackKey: String?,
     val flow: Bitmap? = null,
-    val palette: ArtworkFluidPalette = ArtworkFluidPalette.Default
+    val brightnessGain: Float = 0.88f
 ) {
     companion object {
         fun fallback(trackKey: String?) = BackgroundRenderFrame(
             frameKey = "fallback:${trackKey ?: "none"}",
             trackKey = trackKey,
-            palette = ArtworkFluidPalette.Default
+            brightnessGain = 0.88f
         )
 
         fun asset(trackKey: String?, requestKey: String, assets: BackgroundAssets) = BackgroundRenderFrame(
             frameKey = "asset:$requestKey",
             trackKey = trackKey,
             flow = assets.flow,
-            palette = assets.palette
+            brightnessGain = assets.brightnessGain
         )
     }
 }
@@ -249,18 +249,19 @@ private suspend fun loadBackgroundAssets(
         val source = toSoftware(drawable.toBitmap())
         currentCoroutineContext().ensureActive()
 
-        // 从清晰原图直接提取 5 个层次分明的流体背景色（避免先模糊平均成纯色）
-        val palette = extractArtworkFluidPalette(source)
-        currentCoroutineContext().ensureActive()
-        val texture = if (Build.VERSION.SDK_INT >= 33) prepareSinglePassFlowTexture(source)
-            else prepareFlowTexture(source)
-        texture.prepareToDraw()
-        BackgroundAssets(key = key, flow = texture, palette = palette)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val prepared = prepareKawarpTexture(source)
+            prepared.bitmap.prepareToDraw()
+            BackgroundAssets(key = key, flow = prepared.bitmap, brightnessGain = prepared.brightnessGain)
+        } else {
+            val texture = prepareFlowTexture(source)
+            texture.prepareToDraw()
+            BackgroundAssets(key = key, flow = texture)
+        }
     }
 }
 
 internal const val ARTWORK_TEXTURE_SIZE = 256
-internal const val FLOW_SINGLE_PASS_TEXTURE_SIZE = 64
 
 /** 封面纹理缩到 24px 双重模糊的色场：小控件（翻译/人声按钮）的磨砂底。
  *  复用背景资源缓存（getOrLoad 命中即零额外 IO），加载与模糊均在后台线程。 */
@@ -307,36 +308,6 @@ internal fun prepareArtworkTexture(source: Bitmap): Bitmap {
                 (size + width) * 0.5f, (size + height) * 0.5f), Paint(Paint.FILTER_BITMAP_FLAG))
         }
     }
-}
-
-/**
- * 单 Pass AGSL 专用预模糊纹理（64×64 ARGB_8888，仅 16KB 常驻 GPU L1 纹理缓存）：
- * 中心裁剪不拉伸、自然饱和度（增益与高光对比留给 Shader 融合后再做避免裁切），
- * 两段柔和模糊（18 + 12，等效 σ ≈ 15% 边长）彻底化开封面中的竖条、边框与文字轮廓，
- * 只保留平滑的大面积主色云团，从源头消除单 Pass 无后置模糊下的条纹感。
- */
-internal fun prepareSinglePassFlowTexture(source: Bitmap): Bitmap {
-    val size = FLOW_SINGLE_PASS_TEXTURE_SIZE.toFloat()
-    val scale = size / minOf(source.width, source.height).coerceAtLeast(1)
-    val width = source.width * scale
-    val height = source.height * scale
-    val opaque = Bitmap.createBitmap(
-        FLOW_SINGLE_PASS_TEXTURE_SIZE,
-        FLOW_SINGLE_PASS_TEXTURE_SIZE,
-        Bitmap.Config.ARGB_8888
-    )
-    Canvas(opaque).apply {
-        drawColor(android.graphics.Color.rgb(28, 28, 32))
-        drawBitmap(
-            source,
-            null,
-            RectF((size - width) * 0.5f, (size - height) * 0.5f, (size + width) * 0.5f, (size + height) * 0.5f),
-            Paint(Paint.FILTER_BITMAP_FLAG)
-        )
-    }
-    val firstPass = Toolkit.blur(opaque, 18)
-    opaque.recycle()
-    return Toolkit.blur(firstPass, 12).also { firstPass.recycle() }
 }
 
 /** Legacy soft colour field also used by the separately tuned lyric share card. */
