@@ -18,12 +18,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * 业界成熟的 Kawarp（Kawase 预模糊 + 2-Octave Simplex Noise 域扭曲）单 Pass AGSL 动态背景：
- * - 切歌时后台一次性将清晰封面做 128×128 6 轮可分离 Kawase 模糊（等效 σ ≈ 8.5px）：
- *   既彻底化开封面文字与锐边（无纵向线条），又完整保留原图多区域色块与明暗对比（不猜色、不糊成纯色）；
- * - 播放期间每帧仅执行 1 次 Canvas 单 Pass Shader（等比各向同性 Simplex 噪声域扭曲 +
- *   边缘柔缓阻尼防拉伸 + 先自适应压亮再 1.70x 饱和度防高光裁切 + 1.18x 对比度 + 屏幕锚定 IGN 去色带），
- *   稳态每像素仅 1 次纹理采样、0 实时模糊、0 离屏 FBO、0 RenderEffect，稳跑 60fps。
+ * Apple Music 风格等比多云团 + Kawarp 域扭曲单 Pass AGSL 动态背景：
+ * - 切歌时后台一次性将清晰封面做 128×128 8 轮可分离 Kawase 模糊（等效 σ ≈ 13.1px），
+ *   把封面中的文字、边框及相邻人物剪影彻底融成圆润柔和色云，同时保留原图多区域鲜明色块；
+ * - Shader 全程采用 1:1 等比像素坐标（绝不将正方形封面在 9:20 竖屏上纵向拉长成垂直长条），
+ *   以 3 层不同旋角、偏心慢转的镜像平铺色云配合各向同性 Simplex 噪声域扭曲与 Softmax 空间融合，
+ *   实现无垂直长条、无边缘拖线、层次饱满的流动极光感；
+ * - 单 Pass 直出（稳态每像素仅 3 次 L1 缓存 128×128 采样、0 实时模糊、0 离屏 FBO），稳跑 60fps。
  */
 internal const val FLOWING_ARTWORK_SHADER = """
 uniform shader previous;
@@ -67,42 +68,72 @@ float snoise(float2 v) {
     return 130.0 * dot(m, g);
 }
 
+float2 rot2d(float2 p, float a) {
+    float s = sin(a);
+    float c = cos(a);
+    return float2(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+
 half4 main(float2 fragCoord) {
-    float2 uv0 = fragCoord / max(resolution, float2(1.0));
-    // 居中适度放大（1.22x），裁掉极简封面外圈大面积纯白留白，让主体色块更充盈
-    float2 uv = clamp((uv0 - 0.5) / 1.22 + 0.5, 0.0, 1.0);
+    float2 res = max(resolution, float2(1.0));
+    float2 uv0 = fragCoord / res;
 
-    // 等比噪声坐标：竖屏下各向同性涌动，绝不产生纵向拉丝条纹
-    float aspect = resolution.x / max(resolution.y, 1.0);
-    float2 nc = (uv - 0.5) * float2(max(aspect, 0.58), 1.0) + 0.5;
+    // 1:1 严格等比坐标系（以短边为基准）：正方形封面在任意竖屏/横屏下绝不被纵向拉长
+    float minDim = min(res.x, res.y);
+    float2 p = (fragCoord - 0.5 * res) / minDim;
 
-    float t = time * 0.22;
-    float2 c = uv - 0.5;
-    // 边缘平滑阻尼至 0，防止 UV 撞边 clamp 形成任何边缘拖线
-    float centerWeight = 1.0 - smoothstep(0.0, 0.72, length(c));
-    float n1 = snoise(nc * 0.55 + float2(t, t * 0.72));
-    float n2 = snoise(nc * 0.55 + float2(-t * 0.82, t * 0.54) + float2(37.0, 53.0));
-    float n3 = snoise(nc * 1.35 + float2(t * 1.18, -t * 0.95) + float2(91.0, 13.0));
-    float n4 = snoise(nc * 1.35 + float2(-t * 0.96, t * 1.12) + float2(17.0, 89.0));
-    float2 warp = float2(n1 * 0.68 + n3 * 0.32, n2 * 0.68 + n4 * 0.32) * centerWeight;
-    float2 wuv = clamp(uv + warp * 0.68, 0.0, 1.0);
+    float t = time * 0.42;
 
-    float2 nextTex = clamp(wuv * nextTextureSize, float2(0.5), nextTextureSize - 0.5);
+    // 各向同性低频 + 中频 Simplex 噪声流场（驱动云团涌动与空间融合边界）
+    float n1 = snoise(p * 0.62 + float2(t * 0.36, -t * 0.28));
+    float n2 = snoise(p * 0.62 + float2(-t * 0.31, t * 0.34) + float2(31.7, 47.3));
+    float n3 = snoise(p * 1.18 + float2(t * 0.44, t * 0.38) + float2(73.1, 19.4));
+    float n4 = snoise(p * 1.18 + float2(-t * 0.40, -t * 0.33) + float2(13.9, 89.2));
+    float2 flowA = float2(n1 * 0.72 + n3 * 0.28, n2 * 0.72 + n4 * 0.28);
+    float2 flowB = float2(-n2 * 0.72 + n4 * 0.28, n1 * 0.72 - n3 * 0.28);
+
+    // 3 层偏心慢转的等比色云（镜像平铺采样，永不产生贴图边缘拉伸线）
+    float2 c1 = float2(-0.18 + 0.14 * sin(t * 0.31), -0.44 + 0.16 * cos(t * 0.27));
+    float2 c2 = float2( 0.20 + 0.14 * cos(t * 0.29),  0.42 + 0.16 * sin(t * 0.23));
+    float2 c3 = float2( 0.16 * sin(t * 0.21 + 1.4),   0.18 * cos(t * 0.19 + 0.7));
+
+    float2 uv1 = rot2d((p - c1) * 0.68,  t * 0.24 + 0.6) + 0.5 + flowA * 0.16;
+    float2 uv2 = rot2d((p - c2) * 0.62, -t * 0.20 + 2.5) + 0.5 + flowB * 0.16;
+    float2 uv3 = rot2d((p - c3) * 0.52,  t * 0.15 + 4.4) + 0.5 + (flowA - flowB) * 0.11;
+
+    // 空间噪声 Softmax 权重：每块区域由对应色云主导，既平滑过渡又不把多色平均洗成灰糊
+    float s1 = -0.78 * length(p - c1) + 0.55 * n1;
+    float s2 = -0.78 * length(p - c2) + 0.55 * n2;
+    float s3 = -0.58 * length(p - c3) - 0.38 * (n1 + n2);
+    float mMax = max(s1, max(s2, s3));
+    float e1 = exp((s1 - mMax) * 2.6);
+    float e2 = exp((s2 - mMax) * 2.6);
+    float e3 = exp((s3 - mMax) * 2.6);
+    float3 w = float3(e1, e2, e3) / (e1 + e2 + e3);
+
+    float3 nextCol =
+        float3(next.eval(uv1 * nextTextureSize).rgb) * w.x +
+        float3(next.eval(uv2 * nextTextureSize).rgb) * w.y +
+        float3(next.eval(uv3 * nextTextureSize).rgb) * w.z;
+
     float3 col;
     if (blend >= 0.999) {
-        col = float3(next.eval(nextTex).rgb);
+        col = nextCol;
     } else {
-        float2 prevTex = clamp(wuv * prevTextureSize, float2(0.5), prevTextureSize - 0.5);
-        col = mix(float3(previous.eval(prevTex).rgb), float3(next.eval(nextTex).rgb), blend);
+        float3 prevCol =
+            float3(previous.eval(uv1 * prevTextureSize).rgb) * w.x +
+            float3(previous.eval(uv2 * prevTextureSize).rgb) * w.y +
+            float3(previous.eval(uv3 * prevTextureSize).rgb) * w.z;
+        col = mix(prevCol, nextCol, blend);
     }
 
     // 1) 先按封面整体亮度自适应调曝（护航白底封面歌词可读性，同时给后续增饱和留出高光余量不裁切）
     col *= brightness;
-    // 2) 鲜明饱和度（1.70x）：在压暗之后放大色差，白底红图可保留鲜活朱红云团与洁净银白的强烈对比
+    // 2) 鲜明饱和度（1.80x）：在压暗之后放大色差，让极简白底封面也能浮现鲜活流动色云
     float gray = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col = clamp(mix(float3(gray), col, 1.70), 0.0, 1.0);
-    // 3) 柔和对比度恢复（补回多轮 Kawase 略微收窄的明暗层次）
-    col = clamp((col - 0.5) * 1.18 + 0.5, 0.0, 1.0);
+    col = clamp(mix(float3(gray), col, 1.80), 0.0, 1.0);
+    // 3) 柔和对比度恢复（补回 8 轮 Kawase 收窄的明暗层次）
+    col = clamp((col - 0.5) * 1.20 + 0.5, 0.0, 1.0);
     // 4) 柔和纵向底部压暗（衬托底部歌词与控件，保持水平方向均匀无暗角条带）
     float shade = 1.0 - 0.14 * smoothstep(0.25, 1.0, uv0.y);
     col *= shade;
@@ -218,10 +249,10 @@ internal fun FlowingArtworkBackground(
         shader.apply {
             setFloatUniform("prevTextureSize", current.previous.width.toFloat(), current.previous.height.toFloat())
             setFloatUniform("nextTextureSize", current.next.width.toFloat(), current.next.height.toFloat())
-            setInputShader("previous", BitmapShader(current.previous, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setInputShader("previous", BitmapShader(current.previous, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR).apply {
                 setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
             })
-            setInputShader("next", BitmapShader(current.next, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setInputShader("next", BitmapShader(current.next, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR).apply {
                 setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
             })
         }

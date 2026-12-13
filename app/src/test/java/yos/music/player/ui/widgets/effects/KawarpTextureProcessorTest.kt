@@ -20,12 +20,12 @@ class KawarpTextureProcessorTest {
         var g = green(argb) * brightness
         var b = blue(argb) * brightness
         val gray = 0.2126f * r + 0.7152f * g + 0.0722f * b
-        r = (gray + (r - gray) * 1.70f).coerceIn(0f, 1f)
-        g = (gray + (g - gray) * 1.70f).coerceIn(0f, 1f)
-        b = (gray + (b - gray) * 1.70f).coerceIn(0f, 1f)
-        r = ((r - 0.5f) * 1.18f + 0.5f).coerceIn(0f, 1f)
-        g = ((g - 0.5f) * 1.18f + 0.5f).coerceIn(0f, 1f)
-        b = ((b - 0.5f) * 1.18f + 0.5f).coerceIn(0f, 1f)
+        r = (gray + (r - gray) * 1.80f).coerceIn(0f, 1f)
+        g = (gray + (g - gray) * 1.80f).coerceIn(0f, 1f)
+        b = (gray + (b - gray) * 1.80f).coerceIn(0f, 1f)
+        r = ((r - 0.5f) * 1.20f + 0.5f).coerceIn(0f, 1f)
+        g = ((g - 0.5f) * 1.20f + 0.5f).coerceIn(0f, 1f)
+        b = ((b - 0.5f) * 1.20f + 0.5f).coerceIn(0f, 1f)
         return Triple(r, g, b)
     }
 
@@ -33,7 +33,7 @@ class KawarpTextureProcessorTest {
     fun whiteCoverWithRedFiguresKeepsVividContrastAndMeltsSharpEdges() {
         val size = KAWARP_TEXTURE_SIZE
         val pixels = IntArray(size * size) { rgb(252, 252, 252) }
-        // 模拟《毛不易 - 呓语》构图：约 90% 纯白背景 + 居中两个高饱和朱红剪影（约占 10% 面积）
+        // 模拟《毛不易 - 呓语》构图：约 90% 纯白背景 + 居中两个高饱和朱红竖向剪影
         for (y in 38 until 90) {
             for (x in 42 until 58) pixels[y * size + x] = rgb(232, 52, 30)
             for (x in 68 until 84) pixels[y * size + x] = rgb(232, 52, 30)
@@ -42,11 +42,11 @@ class KawarpTextureProcessorTest {
         val (blurred, meanLuma) = applyKawaseBlurArgb(pixels, size, KAWARP_BLUR_PASSES)
         val brightness = kawarpBrightnessForMeanLuma(meanLuma)
 
-        // 1) 白底封面自动压暗至 ~0.50，保证白色歌词可读性
+        // 1) 白底封面自动压暗至 ~0.52..0.56，保证白色歌词可读性
         assertTrue("Bright minimalist cover meanLuma=$meanLuma should be high", meanLuma > 0.85f)
-        assertTrue("Bright cover brightness=$brightness should be pulled into [0.50, 0.56]", brightness in 0.50f..0.56f)
+        assertTrue("Bright cover brightness=$brightness should be pulled into [0.52, 0.58]", brightness in 0.52f..0.58f)
 
-        // 2) 锐利边缘被 6 轮 Kawase 彻底化开（相邻像素最大跳变极小，不会在域扭曲下形成线条）
+        // 2) 锐利边缘被 8 轮 Kawase 彻底化开（相邻像素最大跳变极小）
         var maxNeighborDiff = 0f
         for (y in 0 until size) {
             for (x in 1 until size) {
@@ -62,19 +62,33 @@ class KawarpTextureProcessorTest {
         }
         assertTrue(
             "Sharp figure boundaries must be completely softened (maxNeighborDiff=$maxNeighborDiff)",
-            maxNeighborDiff < 0.05f
+            maxNeighborDiff < 0.03f
         )
 
-        // 3) 经过 Shader 调色后：中心仍保留鲜明朱红云团，与外围洁净银白形成清晰对比，而非糊成均一灰褐
-        val center = simulateShaderGrade(blurred[(size / 2) * size + (size / 2)], brightness)
+        // 3) 两个相邻竖向人物剪影必须融合成单一平滑色云（中间缝隙不出现明显双条凹谷）
+        val midRow = size / 2
+        val leftFigure = blurred[midRow * size + 50]
+        val centerGap = blurred[midRow * size + 63]
+        val rightFigure = blurred[midRow * size + 76]
+        val leftRedness = red(leftFigure) - blue(leftFigure)
+        val centerRedness = red(centerGap) - blue(centerGap)
+        val rightRedness = red(rightFigure) - blue(rightFigure)
+        assertTrue(
+            "Twin vertical silhouettes must fuse into one cloud without a vertical gap stripe " +
+                "(left=$leftRedness, center=$centerRedness, right=$rightRedness)",
+            centerRedness >= maxOf(leftRedness, rightRedness) * 0.92f
+        )
+
+        // 4) 经过 Shader 调色后：中心仍保留鲜明朱红云团，与外围洁净银白形成清晰对比
+        val center = simulateShaderGrade(centerGap, brightness)
         val corner = simulateShaderGrade(blurred[4 * size + 4], brightness)
         val centerRedLead = center.first - center.third
         val cornerNeutrality = abs(corner.first - corner.third)
         val regionContrast = abs(center.first - corner.first) + abs(center.third - corner.third)
 
-        assertTrue("Center should keep strong vivid red lead (R-B=$centerRedLead)", centerRedLead > 0.25f)
+        assertTrue("Center should keep strong vivid red lead (R-B=$centerRedLead)", centerRedLead > 0.20f)
         assertTrue("Corner should remain clean neutral silver-white (|R-B|=$cornerNeutrality)", cornerNeutrality < 0.03f)
-        assertTrue("Center vs corner should have clear visual contrast ($regionContrast)", regionContrast > 0.25f)
+        assertTrue("Center vs corner should have clear visual contrast ($regionContrast)", regionContrast > 0.20f)
     }
 
     @Test

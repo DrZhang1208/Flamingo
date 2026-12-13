@@ -7,7 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 
 internal const val KAWARP_TEXTURE_SIZE = 128
-internal const val KAWARP_BLUR_PASSES = 6
+internal const val KAWARP_BLUR_PASSES = 8
 
 internal data class KawarpPreparedTexture(
     val bitmap: Bitmap,
@@ -15,9 +15,9 @@ internal data class KawarpPreparedTexture(
 )
 
 /**
- * 参考业界广受好评的 Kawarp / OpenDiffuse 管线（MIT）：
- * 在后台线程一次性将封面中心裁剪到 128×128，经 6 轮可分离 Kawase 模糊（等效 σ ≈ 8.5px，
- * 彻底化开文字与硬边同时完整保留原图多区域色块与明暗反差，不靠猜色也不糊成纯色），
+ * 参考业界广受好评的 Kawarp / Apple Music 管线：
+ * 在后台线程一次性将封面中心裁剪到 128×128，经 8 轮可分离 Kawase 模糊（等效 σ ≈ 13.1px，
+ * 既能把相邻竖向人物/文字剪影彻底融合为柔和圆润色云，又完整保留原图不同象限的鲜明色块反差），
  * 并按原图平均亮度计算自适应压暗系数（仅拉低纯白/极亮封面以护航白色歌词可读性，正常与暗色封面保持通透）。
  */
 internal fun prepareKawarpTexture(source: Bitmap, passes: Int = KAWARP_BLUR_PASSES): KawarpPreparedTexture {

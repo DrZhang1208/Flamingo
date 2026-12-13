@@ -45,7 +45,7 @@ import yos.music.player.data.objects.NowPlayingBackgroundState
 /**
  * 播放页背景组件。
  * 静态模式：保留相同柔化色场与曝光，停止形变帧循环。
- * 动态模式：切歌后台 128×128 6 轮 Kawase 模糊 + 60fps 单 Pass Simplex Noise 域扭曲 AGSL Shader（0 实时模糊、0 离屏 FBO）。
+ * 动态模式：切歌后台 128×128 8 轮 Kawase 模糊 + 60fps 等比多云团 Simplex Noise 域扭曲单 Pass AGSL Shader（0 实时模糊、0 离屏 FBO）。
  */
 @Composable
 fun YosFloatingLight(
