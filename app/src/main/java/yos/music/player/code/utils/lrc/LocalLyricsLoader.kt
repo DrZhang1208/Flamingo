@@ -111,22 +111,38 @@ class LocalLyricsLoader(
     }
 
     private fun loadSidecar(audioPath: String): String? {
-        val basePath = audioPath.substringBeforeLast('.', audioPath)
-        for (extension in SIDECAR_EXTENSIONS) {
-            val file = File("$basePath.$extension")
+        val audioFile = File(audioPath)
+        val baseName = audioFile.name.substringBeforeLast('.', audioFile.name)
+        val desiredNames = SIDECAR_EXTENSIONS.map { "$baseName.$it" }
+        return readLocalNamedSibling(audioFile.parentFile, desiredNames)
+    }
+
+    private fun loadTranslationSidecar(audioPath: String): String? {
+        val audioFile = File(audioPath)
+        val baseName = audioFile.name.substringBeforeLast('.', audioFile.name)
+        val desiredNames = buildTranslationFileNames(baseName)
+        return readLocalNamedSibling(audioFile.parentFile, desiredNames)
+    }
+
+    private fun readLocalNamedSibling(parentDir: File?, desiredNames: List<String>): String? {
+        if (parentDir == null || !parentDir.isDirectory) return null
+        // 先按优先级直接精确匹配（微秒级 stat）
+        for (name in desiredNames) {
+            val file = File(parentDir, name)
             if (!file.isFile) continue
             val content = readText(file)?.takeIf(String::isNotBlank) ?: continue
             return content
         }
-        return null
-    }
-
-    private fun loadTranslationSidecar(audioPath: String): String? {
-        val basePath = audioPath.substringBeforeLast('.', audioPath)
-        for (suffix in TRANSLATION_SUFFIXES) {
-            val file = File("$basePath.$suffix")
-            if (!file.isFile) continue
-            val content = readText(file)?.takeIf(String::isNotBlank) ?: continue
+        // 大小写不敏感兜底（兼容 .LRC / .TTML / .SRT 等大写后缀）
+        val siblings = parentDir.listFiles()?.filter { it.isFile } ?: return null
+        if (siblings.isEmpty()) return null
+        val byLowerName = HashMap<String, File>(siblings.size)
+        for (sibling in siblings) {
+            byLowerName.putIfAbsent(sibling.name.lowercase(), sibling)
+        }
+        for (name in desiredNames) {
+            val matched = byLowerName[name.lowercase()] ?: continue
+            val content = readText(matched)?.takeIf(String::isNotBlank) ?: continue
             return content
         }
         return null
@@ -136,7 +152,10 @@ class LocalLyricsLoader(
         safReadNamedSibling(trackKey) { base -> SIDECAR_EXTENSIONS.map { "$base.$it" } }
 
     private fun loadSafTranslationSidecar(trackKey: String): String? =
-        safReadNamedSibling(trackKey) { base -> TRANSLATION_SUFFIXES.map { "$base.$it" } }
+        safReadNamedSibling(trackKey) { base -> buildTranslationFileNames(base) }
+
+    private fun buildTranslationFileNames(base: String): List<String> =
+        TRANSLATION_SUFFIXES.map { "$base.$it" } + TRANSLATION_DASH_SUFFIXES.map { "$base-$it" }
 
     /** content:// 曲目：按文件名在同目录/同相对路径下查找兄弟文档并读取 */
     private fun safReadNamedSibling(
@@ -197,11 +216,16 @@ class LocalLyricsLoader(
             null,
             null
         )?.use { cursor ->
+            val matches = HashMap<String, String>()
             while (cursor.moveToNext()) {
-                if (cursor.getString(1) in desiredNames) {
-                    val sibling = DocumentsContract.buildDocumentUri(uri.authority, cursor.getString(0))
-                    return@use readText(sibling)
-                }
+                val docId = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                matches.putIfAbsent(name.lowercase(), docId)
+            }
+            for (desired in desiredNames) {
+                val docId = matches[desired.lowercase()] ?: continue
+                val sibling = DocumentsContract.buildDocumentUri(uri.authority, docId)
+                readText(sibling)?.takeIf(String::isNotBlank)?.let { return@use it }
             }
             null
         }
@@ -209,13 +233,40 @@ class LocalLyricsLoader(
 
     private fun readText(uri: Uri?): String? {
         if (uri == null) return null
-        return context.contentResolver.openInputStream(uri)?.use { LyricsTextDecoder.decode(it.readBytes()) }
+        return context.contentResolver.openInputStream(uri)?.use { input ->
+            readBoundedBytes(input)?.let { LyricsTextDecoder.decode(it) }
+        }
     }
 
-    private fun readText(file: File): String? = LyricsTextDecoder.decode(file.readBytes())
+    private fun readText(file: File): String? {
+        if (file.length() > MAX_LYRIC_FILE_BYTES) return null
+        return file.inputStream().use { input ->
+            readBoundedBytes(input)?.let { LyricsTextDecoder.decode(it) }
+        }
+    }
+
+    private fun readBoundedBytes(input: java.io.InputStream): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_LYRIC_FILE_BYTES) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     private companion object {
-        val SIDECAR_EXTENSIONS = listOf("ttml", "lrc")
-        val TRANSLATION_SUFFIXES = listOf("zh.lrc", "trc")
+        const val MAX_LYRIC_FILE_BYTES = 2L * 1024 * 1024
+        val SIDECAR_EXTENSIONS = listOf(
+            "ttml", "yrc", "qrc", "krc", "lys", "elrc", "eslrc", "spl", "lrc", "vtt", "ass", "ssa", "srt"
+        )
+        val TRANSLATION_SUFFIXES = listOf(
+            "zh.lrc", "zh-cn.lrc", "zh-hans.lrc", "zh-hant.lrc", "chs.lrc", "cht.lrc", "trans.lrc", "trc"
+        )
+        val TRANSLATION_DASH_SUFFIXES = listOf("zh.lrc", "trans.lrc")
     }
 }

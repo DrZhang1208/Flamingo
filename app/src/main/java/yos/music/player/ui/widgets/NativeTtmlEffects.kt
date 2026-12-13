@@ -12,6 +12,8 @@ private val emphasisOut = CubicBezierEasing(0.3f, 0f, 0.58f, 1f)
 // 回落截止：辉光在窗口的比例位置处归零。普通词 0.85（音符结束前收干净）；
 // 行尾词窗口放宽 1.2 倍是为长尾音保留更久的峰值，但截止提前到 0.7，
 // 绝对结束点 0.84×时长，同样落在音符结束之前。
+// 注意这是单字口径：多字词内第 i 个字还要延后 i×步长（nativeTtmlGlyphDelayMs），
+// 末字约在 1.05～1.25×时长才熄灭（字越多越晚），会略拖过音符结尾；稳定时刻以 nativeTtmlEmphasisEndMs 为准。
 private const val GLOW_FALL_END = 0.85f
 private const val TERMINAL_GLOW_FALL_END = 0.7f
 

@@ -1,6 +1,7 @@
 package yos.music.player.ui.widgets
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import yos.music.player.code.utils.lrc.YosLyricLine
 import yos.music.player.code.utils.lrc.YosLyricToken
@@ -111,7 +112,10 @@ class WavyLyricPhysicsTest {
     }
 
     @Test
-    fun releasingManualScrollCreatesReturnWaveForSameAnchor() {
+    fun releasingManualScrollReturnsWithParallelMotionNotARowWave() {
+        // Returning from a manual browse must not use the per-row staggered spring
+        // (that effect is for advancing to a new line): the whole list glides back
+        // with one shared, non-bouncing tween instead.
         val state = WavyLyricsColumnState()
         state.updateItemCount(10)
         state.updateViewport(1_000)
@@ -119,11 +123,15 @@ class WavyLyricPhysicsTest {
         state.offsetRowBy(40f)
         state.finishUserScroll()
         state.resumeFollowing()
+        val generation = state.waveGeneration
 
         val travel = state.jumpTo(index = 3, animateRows = true)
 
         assertEquals(-40f, travel, 0.0001f)
-        assertEquals(-40f, state.waveTravelPx, 0.0001f)
+        assertEquals(0f, state.waveTravelPx, 0.0001f)
+        assertEquals(generation, state.waveGeneration)
+        assertTrue(state.isSeekScrollActive)
+        assertEquals(3, state.waveAnchorIndex)
     }
 
     private fun line(startMs: Float, text: String): YosLyricLine = YosLyricLine(

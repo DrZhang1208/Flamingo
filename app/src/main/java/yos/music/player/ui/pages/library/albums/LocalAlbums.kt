@@ -137,7 +137,9 @@ fun LocalAlbums(
                             searchText.value = it
                         },
                         modifier = Modifier
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            // 横屏挖孔让位
+                            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
                         onSearch = {
                             if (searchText.value.isNotEmpty()) {
                                 keyboardController?.hide()
@@ -180,6 +182,8 @@ private fun LazyGridItemScope.AlbumItems(
     Column(
         Modifier
             .fillMaxWidth()
+            // 横屏挖孔让位
+            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },

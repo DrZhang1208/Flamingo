@@ -26,6 +26,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -165,12 +166,21 @@ internal class NativeLyricWarmupHandle internal constructor(
             awaitLyricIdle()
             currentCoroutineContext().ensureActive()
             val staticText = row.staticText && line === row.line
-            val tokens = if (staticText) listOf(YosLyricToken(line.startMs, line.startMs, line.text))
+            val tokens = if (staticText) nativeStaticDisplayTokens(line)
                 else nativeDisplayTokens(line, wordByWord)
-            val side = line.otherSide || line.agent == "bg"
-            val rowStyle = baseStyle.copy(textAlign = if (side) TextAlign.End else TextAlign.Start)
+            val side = line.otherSide
+            val sizedStyle = if (line.isBackground) {
+                val bgSize = baseStyle.fontSize.value * BACKGROUND_VOCAL_FONT_SCALE
+                baseStyle.copy(
+                    fontSize = androidx.compose.ui.unit.TextUnit(bgSize, baseStyle.fontSize.type),
+                    lineHeight = androidx.compose.ui.unit.TextUnit(bgSize + 8.5f, baseStyle.lineHeight.type),
+                    textAlign = if (side) TextAlign.End else TextAlign.Start
+                )
+            } else {
+                baseStyle.copy(textAlign = if (side) TextAlign.End else TextAlign.Start)
+            }
             val independent = if (line.hasWordTiming && !staticText && wordByWord)
-                nativeIndependentGlyphStyle(rowStyle) else rowStyle
+                nativeIndependentGlyphStyle(sizedStyle) else sizedStyle
             val inset = with(density) { 29.dp.toPx() }
             val trailing = if (staticText) inset else nativeLyricFocusTrailingInset(widthPx.toFloat(), inset)
             val textWidth = (widthPx - inset.roundToInt() - trailing.roundToInt()).coerceAtLeast(1)
@@ -231,8 +241,9 @@ internal fun PrepareNativeLyrics(
             // Publish the warmer only while resumed; exiting the block cancels
             // its scope so in-flight idle work cannot outlive the page.
             coroutineScope {
+                val warmupScope = CoroutineScope(coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job]))
                 val handle = NativeLyricWarmupHandle(
-                    CoroutineScope(coroutineContext + kotlinx.coroutines.SupervisorJob()),
+                    warmupScope,
                     document, cache, measurer, style, density, direction, widthPx, wordByWord
                 )
                 warmupState?.value = handle
@@ -244,6 +255,8 @@ internal fun PrepareNativeLyrics(
                     }
                 } finally {
                     warmupState?.value = null
+                    handle.cancelRequests()
+                    warmupScope.cancel()
                 }
             }
         }

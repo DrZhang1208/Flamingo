@@ -27,6 +27,7 @@ interface UI {
 
         const val AlbumInfo = "AlbumInfo"
         const val ArtistInfo = "ArtistInfo"
+        const val EditMetadata = "EditMetadata"
     }
 
     @Stable
@@ -51,6 +52,9 @@ interface UI {
 
 
 fun NavController.toUI(route: String, data: String? = null) {
+    // 已在该路由时不再入栈：每次 navigate 都会新建目的地实例并重播进入动画
+    // （如多次点击设置按钮，设置页反复滑入）。带参数的路由不适用此判断。
+    if (data.isNullOrEmpty() && currentDestination?.route == route) return
     if (data.isNullOrEmpty()) {
         this.navigate(route)
     } else {

@@ -17,6 +17,10 @@ val settingBackDark = Color(0xFF000002)
 val settingContainerBack = Color.White
 val settingContainerBackDark = Color(0xFF1c1c1e)
 
+// 弹窗中性底色：浅色柔和中性灰衬托白色选项卡片，深色中性炭灰避免被 primary 染粉
+val dialogBack = Color(0xFFF2F2F7)
+val dialogBackDark = Color(0xFF121214)
+
 @Composable
 infix fun Color.withNight(nightColor: Color): Color {
     return if (isFlamingoInDarkMode()) nightColor else this

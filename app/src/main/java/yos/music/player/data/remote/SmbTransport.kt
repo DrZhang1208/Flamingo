@@ -23,6 +23,26 @@ internal class SmbTransport : RemoteTransport {
     /** 供 SmbDataSource 复用已建立的会话与连接池 */
     fun contextFor(serverId: String): CIFSContext? = contexts[serverId]
 
+    /** 播放时按需获取会话：兼容 API 23，竞争失败时关闭多余会话防止泄漏 */
+    fun getOrCreateContext(config: ServerConfig): CIFSContext {
+        contexts[config.id]?.let { return it }
+        val created = buildContext(config, null)
+        val existing = contexts.putIfAbsent(config.id, created)
+        if (existing != null) {
+            runCatching { created.close() }
+            return existing
+        }
+        return created
+    }
+
+    /** 网络切换/恢复时清理陈旧 SMB 会话，避免继续复用已断开的底层连接 */
+    fun resetContexts() {
+        val snapshot = contexts.keys.toList()
+        snapshot.forEach { id ->
+            contexts.remove(id)?.let { ctx -> runCatching { ctx.close() } }
+        }
+    }
+
     /**
      * 只用 DNS 解析（NetBIOS 广播解析在无 WINS 的家庭网络会阻塞数十秒）；
      * 下限 SMB202：现代 NAS 默认禁用 SMB1，主动协商 SMB1 反而容易被直接拒绝。
@@ -56,11 +76,18 @@ internal class SmbTransport : RemoteTransport {
 
     override fun connect(config: ServerConfig, password: String?) {
         val ctx = buildContext(config, password)
-        // 验证方式：枚举服务器根的共享列表（后续浏览也依赖这一步）
-        SmbFile(buildUrl(config, ""), ctx).use { root ->
-            root.listFiles()
+        try {
+            // 验证方式：枚举服务器根的共享列表（后续浏览也依赖这一步）
+            SmbFile(buildUrl(config, ""), ctx).use { root ->
+                root.listFiles()
+            }
+        } catch (t: Throwable) {
+            runCatching { ctx.close() }
+            throw t
         }
-        contexts[config.id] = ctx
+        contexts.put(config.id, ctx)?.let { old ->
+            if (old !== ctx) runCatching { old.close() }
+        }
     }
 
     override fun disconnect(serverId: String) {
@@ -71,14 +98,18 @@ internal class SmbTransport : RemoteTransport {
 
     override fun testConnection(config: ServerConfig, password: String?): String {
         val ctx = buildContext(config, password)
-        SmbFile(buildUrl(config, ""), ctx).use { root ->
-            root.listFiles()
+        return try {
+            SmbFile(buildUrl(config, ""), ctx).use { root ->
+                root.listFiles()
+            }
+            "连接成功，可访问共享列表"
+        } finally {
+            runCatching { ctx.close() }
         }
-        return "连接成功，可访问共享列表"
     }
 
     override fun listFolder(config: ServerConfig, remotePath: String): List<RemoteFile> {
-        val ctx = contexts[config.id] ?: buildContext(config, null)
+        val ctx = getOrCreateContext(config)
         // jcifs 目录 URL 必须带尾部斜杠，否则子项 URL 会与父路径直接拼接（music + a.wav = musica.wav）
         val rawUrl = buildUrl(config, remotePath.trimEnd('/'))
         val url = if (rawUrl.endsWith("/")) rawUrl else "$rawUrl/"
@@ -105,7 +136,7 @@ internal class SmbTransport : RemoteTransport {
     }
 
     override fun readFileBytes(config: ServerConfig, remotePath: String, offset: Long, length: Int): ByteArray {
-        val ctx = contexts[config.id] ?: buildContext(config, null)
+        val ctx = getOrCreateContext(config)
         SmbFile(buildUrl(config, remotePath), ctx).use { file ->
             SmbRandomAccessFile(file, "r").use { raf ->
                 raf.seek(offset)
@@ -122,16 +153,92 @@ internal class SmbTransport : RemoteTransport {
     }
 
     override fun openFileStream(config: ServerConfig, remotePath: String): InputStream {
-        val ctx = contexts[config.id] ?: buildContext(config, null)
+        val ctx = getOrCreateContext(config)
         val file = SmbFile(buildUrl(config, remotePath), ctx)
-        return file.openInputStream()
+        val stream = try {
+            file.openInputStream()
+        } catch (t: Throwable) {
+            runCatching { file.close() }
+            throw t
+        }
+        return object : java.io.FilterInputStream(stream) {
+            override fun close() {
+                try { super.close() } finally { runCatching { file.close() } }
+            }
+        }
     }
 
     override fun getFileSize(config: ServerConfig, remotePath: String): Long {
-        val ctx = contexts[config.id] ?: buildContext(config, null)
+        val ctx = getOrCreateContext(config)
         return runCatching {
             SmbFile(buildUrl(config, remotePath), ctx).use { it.length() }
         }.getOrDefault(0L)
+    }
+
+    override fun headMetadata(config: ServerConfig, remotePath: String): RemoteFileIdentity {
+        val ctx = getOrCreateContext(config)
+        return runCatching {
+            SmbFile(buildUrl(config, remotePath), ctx).use {
+                // SMB 协议没有 ETag 概念，用 lastModified + size 组合比对
+                RemoteFileIdentity(lastModified = it.lastModified(), size = it.length())
+            }
+        }.getOrDefault(RemoteFileIdentity())
+    }
+
+    override fun uploadFile(config: ServerConfig, remotePath: String, localFile: java.io.File): RemoteFileIdentity {
+        val ctx = getOrCreateContext(config)
+        SmbFile(buildUrl(config, remotePath), ctx).use { file ->
+            file.openOutputStream().use { out ->
+                localFile.inputStream().use { input -> input.copyTo(out) }
+            }
+            return RemoteFileIdentity(lastModified = file.lastModified(), size = file.length())
+        }
+    }
+
+    override fun downloadFile(
+        config: ServerConfig,
+        remotePath: String,
+        destination: java.io.File,
+        isCancelled: () -> Boolean,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ) {
+        val ctx = getOrCreateContext(config)
+        try {
+            SmbFile(buildUrl(config, remotePath), ctx).use { file ->
+                val total = file.length()
+                if (total <= 0L) throw java.io.IOException("SMB 文件不存在或为空: $remotePath")
+                onProgress(0L, total)
+                destination.parentFile?.mkdirs()
+                destination.outputStream().use { out ->
+                    file.openInputStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        var downloaded = 0L
+                        var lastReport = 0L
+                        while (true) {
+                            if (isCancelled()) {
+                                throw java.util.concurrent.CancellationException("下载已取消")
+                            }
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            downloaded += n
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (now - lastReport >= 100L || downloaded >= total) {
+                                lastReport = now
+                                onProgress(downloaded, total)
+                            }
+                        }
+                        if (downloaded < total) {
+                            throw java.io.EOFException("SMB 下载流被提前截断 ($downloaded / $total)")
+                        }
+                        onProgress(downloaded, total)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { destination.delete() }
+            throw t
+        }
     }
 
     companion object {

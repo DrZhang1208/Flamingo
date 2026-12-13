@@ -70,7 +70,7 @@ class StatusBarLyricsPublisher(
                 val now = System.currentTimeMillis()
                 if (now - lastHookCheck >= HOOK_CHECK_INTERVAL_MS) {
                     hooked = runCatching { lyricApi?.hasEnable == true }.getOrDefault(false)
-                    superLyricHooked = SuperLyricTool.isEnabled
+                    superLyricHooked = runCatching { SuperLyricTool.isEnabled }.getOrDefault(false)
                     if (SettingsLibrary.StatusBarLyricHooked != hooked) SettingsLibrary.StatusBarLyricHooked = hooked
                     if (SettingsLibrary.SuperLyricAPIHooked != superLyricHooked) {
                         SettingsLibrary.SuperLyricAPIHooked = superLyricHooked

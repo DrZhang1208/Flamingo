@@ -144,6 +144,8 @@ fun Settings(
                     Modifier
                         .weight(LandscapeContentPaneWeight)
                         .fillMaxHeight()
+                    // 右栏不整体 padding（顶栏需全宽，与资料库一致）：
+                    // 让位由栏内 DefaultItem 等行组件消费（继承真实让位值）
                 ) {
                     val page = activePane
                     if (page == null) {
@@ -157,6 +159,19 @@ fun Settings(
                             )
                         }
                     } else {
+                        // 右栏详情页：列表整体右边距（顶栏背景仍全宽）；同时把组件级
+                        // 让位值覆盖为 0——栏内页面的搜索框/播放按钮/菜单按钮等不再
+                        // 单独缩进，避免与列表整体让位叠加成双层
+                        val detailEndInset = yos.music.player.ui.theme.LocalLandscapeEndInset.current
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            yos.music.player.ui.theme.LocalSettingsDetailPane provides true,
+                            yos.music.player.ui.theme.LocalSettingsDetailEndInset provides detailEndInset,
+                            yos.music.player.ui.theme.LocalLandscapeEndInset provides 0.dp,
+                            // 右栏返回语义：有上层页面时返回上层（popPane），
+                            // 无上层时隐藏返回按钮（null）
+                            yos.music.player.ui.theme.LocalSettingsPaneBack provides
+                                    (if (paneStack.size > 1) popPane else null)
+                        ) {
                         // 与资料库右栏同款方向位移动画：压栈从右滑入、退栈从左滑回
                         AnimatedContent(
                             targetState = page,
@@ -215,6 +230,7 @@ fun Settings(
                                 }
                             }
                         }
+                        } // LocalSettingsDetailPane
                     }
                 }
             }
@@ -428,9 +444,10 @@ private fun SettingsMenuRow(
     }
 
 fun safeStartActivity(context: Context, intent: Intent, options: Bundle?) {
-    if (intent.resolveActivity(context.packageManager) != null) {
-        ContextCompat.startActivity(context, intent, options)
-    } else {
+    val launched = if (intent.resolveActivity(context.packageManager) != null) {
+        runCatching { ContextCompat.startActivity(context, intent, options) }.isSuccess
+    } else false
+    if (!launched) {
         Toast.makeText(
             context,
             context.getString(R.string.tip_intent_resolve_failed),

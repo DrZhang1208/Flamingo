@@ -14,8 +14,8 @@ android {
         applicationId "com.flamingo.player"
         minSdk 23
         targetSdk 34
-        versionCode 11
-        versionName "1.0.1"
+        versionCode 12
+        versionName "1.0.2"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
@@ -107,12 +107,13 @@ dependencies {
     implementation "androidx.compose.foundation:foundation:1.7.3"
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'net.sf.kxml:kxml2:2.3.0'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
     androidTestImplementation "androidx.compose.foundation:foundation:1.7.3"
-    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
-    debugImplementation 'androidx.compose.ui:ui-tooling'
-    debugImplementation 'androidx.compose.ui:ui-test-manifest'
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4:1.7.3'
+    debugImplementation 'androidx.compose.ui:ui-tooling:1.7.3'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest:1.7.3'
 
     implementation 'androidx.compose.material3:material3:1.2.1'
     implementation 'androidx.compose.material:material-icons-core:1.6.8'

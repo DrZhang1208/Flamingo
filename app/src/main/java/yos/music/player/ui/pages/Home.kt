@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -47,7 +48,11 @@ fun Home(
             content = {
                 if (songs.isNotEmpty() || (SettingsLibrary.ListenHistory && listenStats != null)) {
                     item("home_top_row") {
-                        Row(Modifier.fillMaxWidth()) {
+                        // 横屏挖孔让位：宫格/统计卡右缘缩进（横向列表区块不受影响）
+                        Row(Modifier
+                            .fillMaxWidth()
+                            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
+                        ) {
                             if (songs.isNotEmpty()) {
                                 Box(Modifier.weight(1.15f)) {
                                     HomeSectionEntrance(0) {

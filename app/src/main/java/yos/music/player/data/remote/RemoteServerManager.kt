@@ -44,7 +44,8 @@ object RemoteServerManager {
     private val gson = Gson()
     private val credLock = Any()
 
-    private val configCache = java.util.concurrent.CopyOnWriteArrayList<ServerConfig>()
+    private val configLock = Any()
+    @Volatile private var configCache: List<ServerConfig> = emptyList()
     @Volatile private var credPrefs: android.content.SharedPreferences? = null
 
     private val webDavTransport = WebDavTransport()
@@ -101,15 +102,19 @@ object RemoteServerManager {
 
     fun addServer(config: ServerConfig, password: String?): ServerConfig {
         val finalConfig = config.copy(id = config.id.ifEmpty { UUID.randomUUID().toString() })
-        configCache.add(finalConfig)
-        if (password != null) ensureCredPrefs()?.edit()?.putString("pwd_${finalConfig.id}", password)?.commit()
+        synchronized(configLock) {
+            configCache = configCache + finalConfig
+        }
+        if (password != null) ensureCredPrefs()?.edit()?.putString("pwd_${finalConfig.id}", password)?.apply()
         updateConnectionState(finalConfig.id, RemoteConnectionState.UNKNOWN)
         serverErrors.remove(finalConfig.id)
         return finalConfig
     }
 
     fun updateServer(config: ServerConfig, password: String?) {
-        configCache.removeAll { it.id == config.id }; configCache.add(config)
+        synchronized(configLock) {
+            configCache = configCache.filterNot { it.id == config.id } + config
+        }
         if (password != null) ensureCredPrefs()?.edit()?.putString("pwd_${config.id}", password)?.apply()
         else if (!config.authRequired) ensureCredPrefs()?.edit()?.remove("pwd_${config.id}")?.apply()
         disconnect(config.id)
@@ -118,7 +123,9 @@ object RemoteServerManager {
     }
 
     fun removeServer(serverId: String) {
-        configCache.removeAll { it.id == serverId }
+        synchronized(configLock) {
+            configCache = configCache.filterNot { it.id == serverId }
+        }
         ensureCredPrefs()?.edit()?.remove("pwd_$serverId")?.apply()
         disconnect(serverId)
         _connectionStates.update { it - serverId }
@@ -126,13 +133,19 @@ object RemoteServerManager {
     }
 
     fun getServer(serverId: String) = configCache.find { it.id == serverId }
-    fun getAllServers() = configCache.toList()
+    fun getAllServers() = configCache
     fun getPassword(serverId: String) = ensureCredPrefs()?.getString("pwd_$serverId", null)
 
     fun loadConfigs(json: String?) {
-        configCache.clear()
-        if (!json.isNullOrBlank()) {
-            configCache.addAll(gson.fromJson(json, object : TypeToken<List<ServerConfig>>() {}.type))
+        val parsed = if (json.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                gson.fromJson<List<ServerConfig>>(json, object : TypeToken<List<ServerConfig>>() {}.type)
+            }.getOrNull().orEmpty()
+        }
+        synchronized(configLock) {
+            configCache = parsed
         }
         syncConnectionStates()
     }
@@ -197,7 +210,25 @@ object RemoteServerManager {
 
     fun getWebDavClient(serverId: String): okhttp3.OkHttpClient? = webDavTransport.clientFor(serverId)
 
+    fun getOrCreateWebDavClient(serverId: String): okhttp3.OkHttpClient? {
+        webDavTransport.clientFor(serverId)?.let { return it }
+        val cfg = getServer(serverId)?.takeIf { it.type == ServerType.WEBDAV } ?: return null
+        return webDavTransport.getOrCreateClient(cfg)
+    }
+
     fun getSmbContext(serverId: String): jcifs.CIFSContext? = smbTransport.contextFor(serverId)
+
+    fun getOrCreateSmbContext(serverId: String): jcifs.CIFSContext? {
+        smbTransport.contextFor(serverId)?.let { return it }
+        val cfg = getServer(serverId)?.takeIf { it.type == ServerType.SMB } ?: return null
+        return smbTransport.getOrCreateContext(cfg)
+    }
+
+    /** 网络恢复或播放重连前调用：驱逐 WebDAV 连接池的半开连接，并重置陈旧 SMB 会话 */
+    fun onNetworkRestored() {
+        webDavTransport.evictConnections()
+        smbTransport.resetContexts()
+    }
 
     // --- File listing ---
 
@@ -274,6 +305,52 @@ object RemoteServerManager {
         }
     }
 
+    /** 轻量元数据校验：失败静默返回「未知」指纹，调用方据此不阻塞播放 */
+    fun headMetadata(serverId: String, remotePath: String): RemoteFileIdentity {
+        val cfg = getServer(serverId) ?: return RemoteFileIdentity()
+        return runCatching {
+            val identity = transportFor(cfg).headMetadata(cfg, remotePath)
+            updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
+            identity
+        }.getOrElse { RemoteFileIdentity() }
+    }
+
+    /**
+     * 元数据编辑回传：整体覆盖上传，失败抛异常（不能静默吞掉——调用方要据此决定是否更新本地缓存）。
+     * 失败时特意不调用 markServerFailure：上传本身耗时长、更容易超时，若因此断开整个服务器的
+     * 连接，会让用户在上传失败后看到无关的「未连接」提示，而其实只是这一次上传没成功，
+     * 播放等其它操作此前一直是正常的。连接状态交给常规的播放/列表请求去维护即可。
+     */
+    fun uploadFile(serverId: String, remotePath: String, localFile: java.io.File): RemoteFileIdentity {
+        val cfg = getServer(serverId) ?: throw IllegalStateException("Server not found: $serverId")
+        return try {
+            val identity = transportFor(cfg).uploadFile(cfg, remotePath, localFile)
+            updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
+            identity
+        } catch (e: Exception) {
+            throw java.io.IOException(connectionErrorMessage(cfg, e), e)
+        }
+    }
+
+    /** 独立流式下载完整文件到本地暂存文件（元信息编辑专用，不经过播放器 SimpleCache） */
+    fun downloadFileTo(
+        serverId: String,
+        remotePath: String,
+        destination: java.io.File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ) {
+        val cfg = getServer(serverId) ?: throw IllegalStateException("Server not found: $serverId")
+        try {
+            transportFor(cfg).downloadFile(cfg, remotePath, destination, isCancelled, onProgress)
+            updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            throw java.io.IOException(connectionErrorMessage(cfg, e), e)
+        }
+    }
+
     // --- Error normalization ---
 
     private fun connectionErrorMessage(cfg: ServerConfig, e: Throwable): String {
@@ -313,7 +390,10 @@ object RemoteServerManager {
         (_connectionStates.value.keys - activeIds).forEach { staleId ->
             transports.forEach { it.disconnect(staleId) }
         }
-        serverErrors.keys.removeIf { it !in activeIds }
+        // 兼容 API 23，避免调用 Java 8 Collection.removeIf
+        serverErrors.keys.toList().forEach { key ->
+            if (key !in activeIds) serverErrors.remove(key)
+        }
         _connectionStates.update { old ->
             activeIds.associateWith { id -> old[id] ?: RemoteConnectionState.UNKNOWN }
         }

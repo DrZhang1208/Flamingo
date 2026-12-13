@@ -21,7 +21,10 @@ data class YosLyricLine(
     val agent: String = DEFAULT_AGENT,
     val lyricsTextLine: String? = null,
     val otherLrcEntries: List<YosLyricLine> = emptyList(),
-    val ttmlEffects: Boolean = false
+    /** 逐字时长由源格式显式给出（TTML Word/KRC/YRC/QRC/LYS/ASS 卡拉OK），允许长音强调；增强型 LRC 为 false */
+    val ttmlEffects: Boolean = false,
+    /** 是否真正具备逐字/逐词时序；为 null 时兼容历史构造按 tokens 自动推断 */
+    val explicitWordTiming: Boolean? = null
 ) {
     val text: String
         get() = lyricsTextLine ?: tokens.joinToString(separator = "") { it.text }
@@ -29,11 +32,15 @@ data class YosLyricLine(
     val isCountdown: Boolean
         get() = agent == COUNTDOWN_AGENT
 
+    val isBackground: Boolean
+        get() = agent == BACKGROUND_AGENT
+
     val hasWordTiming: Boolean
-        get() = tokens.isNotEmpty() && tokens.any { it.endMs > it.startMs }
+        get() = (explicitWordTiming ?: true) && tokens.isNotEmpty() && tokens.any { it.endMs > it.startMs }
 
     companion object {
         const val DEFAULT_AGENT = "v1"
         const val COUNTDOWN_AGENT = "countdown"
+        const val BACKGROUND_AGENT = "bg"
     }
 }

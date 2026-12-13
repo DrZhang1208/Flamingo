@@ -28,10 +28,13 @@ internal fun LandscapePlayerLayout(
     // nowPage 跨收起保留的行为一致
     val pager = rememberPagerState { 2 }
     val scope = rememberCoroutineScope()
-    BackHandler(enabled = interactionEnabled) {
-        if (pager.currentPage != 0 || pager.targetPage != 0) {
-            scope.launch { pager.animateScrollToPage(0) }
-        } else onClose()
+    // 条件挂载以确保每次展开播放页时 BackHandler 注册到 OnBackPressedDispatcher 栈顶
+    if (interactionEnabled) {
+        BackHandler {
+            if (pager.currentPage != 0 || pager.targetPage != 0) {
+                scope.launch { pager.animateScrollToPage(0) }
+            } else onClose()
+        }
     }
     Row(modifier) {
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {

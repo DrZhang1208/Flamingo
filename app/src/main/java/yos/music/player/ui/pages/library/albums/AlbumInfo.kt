@@ -103,12 +103,9 @@ fun AlbumInfo(
             mutableStateOf(LibraryObject.getTargetAlbumName())
         }
 
-        val hideMusic = remember("AlbumInfo_showMusic") {
-            derivedStateOf {
-                albumName.value.isEmpty()
-            }
-        }
-        if (hideMusic.value) {
+        val rawSongs = if (albumName.value.isEmpty()) emptyList() else MusicLibrary.Album[albumName.value]
+        val hideMusic = albumName.value.isEmpty() || rawSongs.isEmpty()
+        if (hideMusic) {
             val message = stringResource(id = R.string.tip_no_album_info)
             Title(
                 title = stringResource(id = R.string.page_library_album_info_title), onBack = onBack
@@ -124,7 +121,7 @@ fun AlbumInfo(
                 }
             }
         } else {
-            val songs = MusicLibrary.Album[albumName.value].sortedWith(
+            val songs = rawSongs.sortedWith(
                 compareBy<YosMediaItem>({ it.discNumber ?: 1 }, { it.trackNumber ?: 0 }, { it.title })
             )
             val discGroups = remember(songs) {
@@ -133,10 +130,10 @@ fun AlbumInfo(
             val isMultiDisc = discGroups.size > 1
 
             val mainArtists = rememberSaveable(key = "AlbumInfo_mainArtists") {
-                mutableStateOf(songs.first().artistsList ?: defaultArtists)
+                mutableStateOf(songs.firstOrNull()?.artistsList ?: defaultArtists)
             }
             val mainArtistsName = rememberSaveable(key = "AlbumInfo_mainArtistsName") {
-                mutableStateOf(songs.first().artistsName ?: defaultArtistsName)
+                mutableStateOf(songs.firstOrNull()?.artistsName ?: defaultArtistsName)
             }
 
             val albumArtists = remember(songs) { songs.flatMap { it.artistsList ?: emptyList() }.distinct().sorted() }
@@ -202,6 +199,8 @@ fun AlbumInfo(
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(top = 12.dp, bottom = 15.dp)
+                                    // 横屏挖孔让位：播放/随机按钮行右缘缩进
+                                    .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
                             ) {
 
                                 NormalButton(
@@ -209,11 +208,13 @@ fun AlbumInfo(
                                     label = stringResource(id = R.string.normal_button_play),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(
-                                            songs.first(),
-                                            songs
-                                        )
+                                    if (songs.isNotEmpty()) {
+                                        scope.launch(Dispatchers.IO) {
+                                            MediaController.prepare(
+                                                songs.first(),
+                                                songs
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(15.dp))
@@ -222,12 +223,14 @@ fun AlbumInfo(
                                     label = stringResource(id = R.string.normal_button_shuffle),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(
-                                            songs.random(),
-                                            songs,
-                                            shuffleModeEnabled = true
-                                        )
+                                    if (songs.isNotEmpty()) {
+                                        scope.launch(Dispatchers.IO) {
+                                            MediaController.prepare(
+                                                songs.random(),
+                                                songs,
+                                                shuffleModeEnabled = true
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -256,7 +259,7 @@ fun AlbumInfo(
                     val discSongsSorted = discSongs.sortedWith(compareBy({ it.trackNumber ?: 0 }, { it.title }))
                     itemsIndexed(
                         discSongsSorted,
-                        key = { idx, music -> "disc${disc}_${music.uri?.toString() ?: music.mediaId ?: "album_song_$idx"}" }
+                        key = { idx, music -> "disc${disc}_${idx}_${music.uri?.toString() ?: music.mediaId ?: "album_song"}" }
                     ) { index, music ->
                         key(music) {
                             AlbumSongsItem(

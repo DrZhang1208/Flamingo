@@ -6,6 +6,9 @@ import androidx.compose.runtime.mutableStateOf
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.YosMediaItem
 
+/** NormalMusic 页面打开的列表类别：决定使用哪一套独立排序偏好（见 SettingsLibrary） */
+enum class LibraryListKind { SONGS, PLAYLIST, FOLDER, RECENT_ADDED, RECENT_PLAYED }
+
 @Stable
 object LibraryObject {
     @Stable
@@ -33,11 +36,18 @@ object LibraryObject {
     @Stable
     private val targetListTitle = mutableStateOf("")
     @Stable
+    private val targetListKind = mutableStateOf(LibraryListKind.SONGS)
+    @Stable
     val refreshTrigger = mutableStateOf(0)
 
-    fun setTargetListWithTitle(title: String, list: List<YosMediaItem>) {
+    fun setTargetListWithTitle(
+        title: String,
+        list: List<YosMediaItem>,
+        kind: LibraryListKind = LibraryListKind.SONGS
+    ) {
         targetListTitle.value = title
         targetList.value = list
+        targetListKind.value = kind
         refreshTrigger.value++
     }
 
@@ -53,5 +63,9 @@ object LibraryObject {
 
     fun getTargetListWithTitle(): Pair<String, List<YosMediaItem>> {
         return Pair(targetListTitle.value, targetList.value)
+    }
+
+    fun getTargetListKind(): LibraryListKind {
+        return targetListKind.value
     }
 }

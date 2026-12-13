@@ -32,12 +32,25 @@ import kotlin.system.exitProcess
 
 class YosBasicApplication : Application() {
     override fun onCreate() {
+        super.onCreate()
 
         Thread.setDefaultUncaughtExceptionHandler { _, e ->
             e.printStackTrace()
-            CrashActivity.startActivity(this, e.stackTraceToString())
+            runCatching {
+                // 截断超长堆栈（如 StackOverflowError），防止 Intent 触发 TransactionTooLargeException
+                CrashActivity.startActivity(this, e.stackTraceToString().take(32_768))
+            }
             android.os.Process.killProcess(android.os.Process.myPid())
             exitProcess(1)
+        }
+
+        // 异步清理上次进程异常退出可能遗留在 cacheDir/tag_edit/ 的大号临时音频文件
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                java.io.File(cacheDir, "tag_edit").listFiles()?.forEach { f ->
+                    runCatching { f.delete() }
+                }
+            }
         }
 
         // 初始化 MMKV
@@ -52,7 +65,7 @@ class YosBasicApplication : Application() {
             GsonBuilder()
             //.registerTypeAdapter(Uri::class.java, UriSerializer())
             //registerTypeAdapter(Uri::class.java, UriDeserializer())
-            .registerTypeAdapter(Uri::class.java, UriTypeAdapter())
+            .registerTypeAdapter(Uri::class.java, UriTypeAdapter().nullSafe())
             .create()
 
         registerTypeConverters(
@@ -102,7 +115,11 @@ class YosBasicApplication : Application() {
         var prefetchedArtwork: Uri? = null
         fun showStartupStatus(status: yos.music.player.data.libraries.PlayStatus) {
             val music = status.music ?: return
-            yos.music.player.code.MediaController.restoredPlayStatus.value = status
+            val safePosition = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
+                status.position, music.duration, androidx.media3.common.Player.STATE_READY
+            )
+            yos.music.player.code.MediaController.restoredPlayStatus.value =
+                if (safePosition == status.position) status else status.copy(position = safePosition)
             musicPlaying.value = music
             MediaViewModelObject.setNowPlayingBackground(music.uri?.toString(), music.thumb)
             music.thumb?.takeIf { it != prefetchedArtwork }?.let {
@@ -131,7 +148,12 @@ class YosBasicApplication : Application() {
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         controllerFuture.addListener(
             {
-                mediaControl = controllerFuture.get()
+                mediaControl = try {
+                    controllerFuture.get()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    return@addListener
+                }
 
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
@@ -144,8 +166,11 @@ class YosBasicApplication : Application() {
                         if (savedMusic != null) {
                             val queue = savedPlayingMusicList?.takeIf { songs -> songs.any { it.uri == savedMusic.uri } }
                                 ?: listOf(savedMusic)
+                            val safePosition = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
+                                playStatusData.position, savedMusic.duration, androidx.media3.common.Player.STATE_READY
+                            )
                             yos.music.player.code.MediaController.prepare(
-                                savedMusic, queue, playStatusData.position,
+                                savedMusic, queue, safePosition,
                                 playStatusData.shuffleModeEnabled, playStatusData.repeatMode,
                                 false, playListData.sourceMusicList
                             )
@@ -235,8 +260,6 @@ class YosBasicApplication : Application() {
                 yos.music.player.data.libraries.MusicLibrary.preload()
             } catch (_: Exception) {}
         }.start()
-
-        super.onCreate()
     }
 }
 

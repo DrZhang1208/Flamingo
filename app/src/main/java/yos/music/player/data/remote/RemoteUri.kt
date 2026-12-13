@@ -29,5 +29,12 @@ object RemoteUri {
         else -> null
     }
 
+    /** 从 webdav://<serverId>/<path>、smb://<serverId>/<path> 提取远程路径部分，非远程 URI 返回 null */
+    fun parseRemotePath(rawUri: String): String? {
+        val serverId = parseServerId(rawUri) ?: return null
+        val scheme = if (rawUri.startsWith("$WEBDAV_SCHEME://")) WEBDAV_SCHEME else SMB_SCHEME
+        return rawUri.substringAfter("$scheme://$serverId/", missingDelimiterValue = "")
+    }
+
     fun isRemoteScheme(scheme: String?): Boolean = scheme in SCHEMES
 }

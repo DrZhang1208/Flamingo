@@ -377,10 +377,12 @@ fun YosLyricView(
                     }
                 )
                 line.otherLrcEntries.forEach { background ->
+                    val bgHasOwnEnd = background.endMs > background.startMs
+                    val bgNextStart = if (bgHasOwnEnd) background.endMs else nextStart
                     RenderNativeLyricRow(
                         line = background,
-                        nextStart = nextStart,
-                        nextIsCountdown = nextLine?.isCountdown == true,
+                        nextStart = bgNextStart,
+                        nextIsCountdown = if (bgHasOwnEnd) false else nextLine?.isCountdown == true,
                         lineState = lineState,
                         active = active,
                         focused = false,
@@ -444,7 +446,7 @@ private fun RenderNativeLyricRow(
         label = "LyricRowBlur"
     )
     val displayTokens = remember(line, staticText, SettingsLibrary.EnableWordByWordLyric) {
-        if (staticText) listOf(yos.music.player.code.utils.lrc.YosLyricToken(line.startMs, line.startMs, line.text))
+        if (staticText) nativeStaticDisplayTokens(line)
         else nativeDisplayTokens(line, SettingsLibrary.EnableWordByWordLyric)
     }
     // Stationary past/future rows must not repaint for every playback tick.
@@ -485,10 +487,10 @@ internal fun shouldRenderStaticLyric(line: YosLyricLine, documentSize: Int): Boo
 }
 /**
  * A line whose timeline truly interleaves with the held one — it begins before
- * the held line finishes — must not scroll it away mid-note: the viewport
- * moves only after both lines' times have ended. Lines that start after the
- * held line ends keep the original preroll scroll, and countdown tickers or
- * other-side vocals never hold, so background vocals cannot freeze the flow.
+ * the held line finishes — must not scroll the held line away mid-note: hold
+ * until [keeper.endMs], then advance smoothly to the interleaved line.
+ * Breaking on hold guarantees strict monotonicity across chains of slightly
+ * overlapping lines so the viewport never jumps ahead and bounces back.
  */
 internal fun lyricVisualFollowIndex(entries: List<YosLyricLine>, positionMs: Float): Int {
     var held = -1
@@ -498,8 +500,8 @@ internal fun lyricVisualFollowIndex(entries: List<YosLyricLine>, positionMs: Flo
         val keeper = entries.getOrNull(held)
         if (keeper != null && !keeper.isCountdown && !keeper.otherSide &&
             line.startMs < keeper.endMs &&
-            positionMs < maxOf(line.endMs, keeper.endMs)
-        ) continue
+            positionMs < keeper.endMs
+        ) break
         held = index
     }
     return held

@@ -141,13 +141,19 @@ fun ArtistInfo(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth().padding(bottom = 15.dp)) {
+                Row(Modifier.fillMaxWidth()
+                    .padding(bottom = 15.dp)
+                    // 横屏挖孔让位：播放/随机按钮行右缘缩进
+                    .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
+                ) {
                     NormalButton(painterResource(id = R.drawable.button_icon_play), stringResource(id = R.string.normal_button_play), Modifier.weight(1f)) {
-                        scope.launch(Dispatchers.IO) { MediaController.prepare(songs.value.first(), songs.value) }
+                        val items = songs.value
+                        if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.first(), items) }
                     }
                     Spacer(Modifier.width(15.dp))
                     NormalButton(painterResource(id = R.drawable.button_icon_shuffle), stringResource(id = R.string.normal_button_shuffle), Modifier.weight(1f)) {
-                        scope.launch(Dispatchers.IO) { MediaController.prepare(songs.value.random(), songs.value, shuffleModeEnabled = true) }
+                        val items = songs.value
+                        if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.random(), items, shuffleModeEnabled = true) }
                     }
                 }
             }
@@ -155,7 +161,7 @@ fun ArtistInfo(
 
         item { ArtistDivider() }
 
-        itemsIndexed(songs.value, key = { index, music -> music.uri?.toString() ?: music.mediaId ?: "artist_song_$index" }) { index, music ->
+        itemsIndexed(songs.value, key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "artist_song"}" }) { index, music ->
             key(music) {
                 ArtistSongsItem(music, artistName.value) {
                     scope.launch(Dispatchers.IO) { MediaController.prepare(music, songs.value) }

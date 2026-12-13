@@ -376,11 +376,18 @@ object MusicLibrary {
         java.util.Collections.synchronizedMap(converted)
     }
 
+    private val playCountPersistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "Flamingo-PlayCountIO").apply { isDaemon = true }
+    }
+
     fun incrementPlayCount(uri: Uri?) {
         val key = uri?.toString() ?: return
-        synchronized(playCountMap) {
+        val snapshot = synchronized(playCountMap) {
             playCountMap[key] = (playCountMap[key] ?: 0) + 1
-            updateData(playCountKey, playCountMap)
+            playCountMap.toMap()
+        }
+        playCountPersistExecutor.execute {
+            runCatching { updateData(playCountKey, snapshot) }
         }
     }
 
@@ -436,9 +443,10 @@ object MusicLibrary {
     // 远程文件夹独立追踪（绕开 mutableDataSaverListStateOf 的 Gson 序列化问题）
     private val remoteFolders = mutableListOf<Folder>()
     val allFolders: List<Folder> get() {
-        val remotePaths = remoteFolders.map { normalizePath(it.path) }.toSet()
+        val remoteSnapshot = synchronized(this) { remoteFolders.toList() }
+        val remotePaths = remoteSnapshot.map { normalizePath(it.path) }.toSet()
         // 去重安全网：确保任何来源的重复都不会出现在最终结果中
-        return (remoteFolders + folders.filter { normalizePath(it.path) !in remotePaths })
+        return (remoteSnapshot + folders.filter { normalizePath(it.path) !in remotePaths })
             .distinctBy { it.serverId to normalizePath(it.path) }
     }
 
@@ -640,8 +648,10 @@ object MusicLibrary {
     private inline fun <reified T> loadData(key: String): T? {
         val json = cachedMmkv.decodeString(key)
         return json?.let {
-            val type = object : TypeToken<T>() {}.type
-            cachedGson.fromJson(it, type)
+            runCatching {
+                val type = object : TypeToken<T>() {}.type
+                cachedGson.fromJson<T>(it, type)
+            }.getOrNull()
         }
     }
 
@@ -774,7 +784,7 @@ object MusicLibrary {
 
             result.shallowFolder.folderList.map {
                 val name = it.key
-                val path = it.value.songList.first().uri?.path?.substringBeforeLast("/")?:""
+                val path = it.value.songList.firstOrNull()?.uri?.path?.substringBeforeLast("/") ?: ""
                 val songs = it.value.songList.fastMap { thisSong ->
                     thisSong.toYosMediaItem()
                 }
@@ -889,7 +899,7 @@ object MusicLibrary {
             }
         }
 
-        saveRemoteFoldersMeta()
+        synchronized(this) { saveRemoteFoldersMeta() }
         folderListVersion++
         result
     }

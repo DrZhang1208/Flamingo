@@ -64,9 +64,11 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    if (serverId == null) { navController.backOr(onBack); return }
-
-    val config = RemoteServerManager.getServer(serverId) ?: run { navController.backOr(onBack); return }
+    val config = serverId?.let { RemoteServerManager.getServer(it) }
+    if (serverId == null || config == null) {
+        LaunchedEffect(serverId, config) { navController.backOr(onBack) }
+        return
+    }
     var currentPath by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<RemoteFile>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -170,7 +172,7 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
                                           val isPlaying = MediaController.musicPlaying.value?.uri == updated.uri
                                           // 所有 UI 更新在主线程，scope 取消后自动跳过（composable 已离屏）
                                           scope.launch(Dispatchers.Main) {
-                                              if (latest != null) LibraryObject.setTargetListWithTitle(folderName, latest.songs)
+                                              if (latest != null) LibraryObject.setTargetListWithTitle(folderName, latest.songs, yos.music.player.data.objects.LibraryListKind.FOLDER)
                                               if (isPlaying) {
                                                   MediaController.musicPlaying.value = updated
                                                   MediaController.uiRefreshTrigger++

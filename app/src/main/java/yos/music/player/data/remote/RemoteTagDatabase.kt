@@ -13,6 +13,11 @@ data class CachedTags(
     val artist: String? = null,
     val album: String? = null,
     val albumArtist: String? = null,
+    // 远程文件的版本指纹：写入时机见 RemoteFileIdentity 注释。为空表示未知/未采集过，
+    // 不参与播放前的变更比对（RemoteFileIdentity.matches 对未知指纹保守返回「一致」）。
+    val identityEtag: String? = null,
+    val identityLastModified: Long? = null,
+    val identitySize: Long? = null,
     val genre: String? = null,
     val year: Int? = null,
     val duration: Long? = null,
@@ -39,7 +44,10 @@ object RemoteTagDatabase {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        migrateCoversToFilesDir()
+        // 封面迁移涉及目录枚举与 MMKV 重写，放到后台 IO 线程避免阻塞冷启动主线程
+        java.util.concurrent.Executors.newSingleThreadExecutor().execute {
+            runCatching { migrateCoversToFilesDir() }
+        }
     }
 
     /**
@@ -103,6 +111,22 @@ object RemoteTagDatabase {
         val updated = tags.copy(updatedAt = System.currentTimeMillis() / 1000)
         mmkv.encode(uri, gson.toJson(updated))
         touchCover(updated.coverPath)
+    }
+
+    /** 只更新版本指纹，不动已有的标签/封面字段——用于编辑回传成功后的轻量写入 */
+    fun updateIdentity(uri: String, identity: RemoteFileIdentity) {
+        val existing = getRaw(uri) ?: CachedTags(uri = uri)
+        put(uri, existing.copy(
+            identityEtag = identity.etag,
+            identityLastModified = identity.lastModified,
+            identitySize = identity.size
+        ))
+    }
+
+    fun getIdentity(uri: String): RemoteFileIdentity? {
+        val tags = getRaw(uri) ?: return null
+        if (tags.identityEtag == null && tags.identityLastModified == null && tags.identitySize == null) return null
+        return RemoteFileIdentity(tags.identityEtag, tags.identityLastModified, tags.identitySize)
     }
 
     fun delete(uri: String) {

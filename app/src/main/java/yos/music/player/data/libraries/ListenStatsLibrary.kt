@@ -47,7 +47,10 @@ object ListenStatsLibrary {
     private val lock = Any()
     private val gson by lazy { Gson() }
     private val mmkv by lazy { MMKV.mmkvWithID(mmkvID) }
-    private val dayKeyFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    // 兼容 minSdk 23（ThreadLocal.withInitial 需 API 26+）
+    private val dayKeyFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    }
 
     private val historyRecords: MutableList<ListenRecord> by lazy {
         loadData<List<ListenRecord>>(historyKey)?.toMutableList() ?: mutableListOf()

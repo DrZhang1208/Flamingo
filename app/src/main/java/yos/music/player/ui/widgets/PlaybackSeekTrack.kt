@@ -30,6 +30,8 @@ internal fun PlaybackSeekTrack(
     position: () -> Float,
     duration: () -> Long,
     livePosition: () -> Float,
+    /** 已缓冲进度（毫秒），默认与播放位置一致即不出现额外的缓冲层 */
+    bufferedPosition: () -> Float = position,
     dragging: Boolean,
     cancelAreaContains: (androidx.compose.ui.geometry.Offset) -> Boolean,
     onStart: () -> Unit,
@@ -43,6 +45,7 @@ internal fun PlaybackSeekTrack(
     val positionRef = rememberUpdatedState(position)
     val durationRef = rememberUpdatedState(duration)
     val livePositionRef = rememberUpdatedState(livePosition)
+    val bufferedPositionRef = rememberUpdatedState(bufferedPosition)
     val cancelContainsRef = rememberUpdatedState(cancelAreaContains)
     val startRef = rememberUpdatedState(onStart)
     val previewRef = rememberUpdatedState(onPreview)
@@ -94,9 +97,12 @@ internal fun PlaybackSeekTrack(
             },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(Modifier.fillMaxWidth().height(height.value)) {
+        // 画布取满父 Box 高度：条身在画布内居中绘制
+        Canvas(Modifier.fillMaxWidth().height(24.dp)) {
             val total = durationRef.value()
-            drawPlaybackProgress(if (total > 0L) positionRef.value() / total else 0f)
+            val bufferedFraction = if (total > 0L) bufferedPositionRef.value() / total else 0f
+            drawPlaybackProgress(if (total > 0L) positionRef.value() / total else 0f,
+                height.value.toPx(), bufferedFraction)
         }
     }
 }

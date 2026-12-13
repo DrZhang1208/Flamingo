@@ -107,7 +107,7 @@ fun LibraryOverview(
                                 isFirst = index == 0,
                                 isLast = index == folders.size - 1
                             ) {
-                                LibraryObject.setTargetListWithTitle(folder.name, folder.songs)
+                                LibraryObject.setTargetListWithTitle(folder.name, folder.songs, yos.music.player.data.objects.LibraryListKind.FOLDER)
                                     if (onOpenFolderSongs != null) onOpenFolderSongs() else navController.toUI(UI.NormalMusic)
                             }
                         }

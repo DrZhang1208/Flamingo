@@ -4,6 +4,7 @@ import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -14,12 +15,31 @@ import java.util.concurrent.TimeUnit
  */
 internal class WebDavTransport : RemoteTransport {
 
+    private val baseClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
 
     var lastListBody: String = ""
         private set
 
     fun clientFor(serverId: String): OkHttpClient? = clients[serverId]
+
+    /** 播放时按需获取客户端：兼容 API 23（避免 computeIfAbsent）并共享 baseClient 连接池与线程池 */
+    fun getOrCreateClient(config: ServerConfig): OkHttpClient {
+        clients[config.id]?.let { return it }
+        val created = buildClient(config, null)
+        return clients.putIfAbsent(config.id, created) ?: created
+    }
+
+    /** 网络切换/恢复时驱逐连接池中可能已半开失效的 TCP 连接 */
+    fun evictConnections() {
+        clients.values.forEach { client ->
+            runCatching { client.connectionPool.evictAll() }
+        }
+    }
 
     override fun connect(config: ServerConfig, password: String?) {
         val client = buildClient(config, password)
@@ -43,10 +63,7 @@ internal class WebDavTransport : RemoteTransport {
     }
 
     override fun listFolder(config: ServerConfig, remotePath: String): List<RemoteFile> {
-        val client = clients[config.id] ?: run {
-            clients[config.id] = buildClient(config, null)
-            clients[config.id] ?: return emptyList()
-        }
+        val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath).trimEnd('/') + "/"
 
         val body = client.newCall(
@@ -82,16 +99,17 @@ internal class WebDavTransport : RemoteTransport {
     }
 
     override fun readFileBytes(config: ServerConfig, remotePath: String, offset: Long, length: Int): ByteArray {
-        val client = clients[config.id] ?: return ByteArray(0)
+        val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath)
         val req = Request.Builder().url(url)
         if (length > 0) req.header("Range", "bytes=$offset-${offset + length - 1}")
-        val resp = client.newCall(req.build()).execute()
-        return readHttpRange(resp, offset, length)
+        return client.newCall(req.build()).execute().use { resp ->
+            readHttpRange(resp, offset, length)
+        }
     }
 
     override fun openFileStream(config: ServerConfig, remotePath: String): java.io.InputStream {
-        val client = clients[config.id] ?: throw IllegalStateException("Not connected")
+        val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath)
         val resp = client.newCall(Request.Builder().url(url).build()).execute()
         // 未成功或无 body 必须显式关闭响应，否则连接会被卡住直到 GC；
@@ -110,16 +128,121 @@ internal class WebDavTransport : RemoteTransport {
     }
 
     override fun getFileSize(config: ServerConfig, remotePath: String): Long {
+        val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath)
-        val resp = clients[config.id]?.newCall(Request.Builder().url(url).head().build())?.execute() ?: return 0L
+        val resp = client.newCall(Request.Builder().url(url).head().build()).execute()
         // HEAD 响应也必须关闭，否则连接占住直到 GC
         resp.use { return it.body?.contentLength()?.coerceAtLeast(0) ?: 0L }
+    }
+
+    override fun headMetadata(config: ServerConfig, remotePath: String): RemoteFileIdentity {
+        val client = getOrCreateClient(config)
+        val url = buildUrl(config, remotePath)
+        val resp = client.newCall(Request.Builder().url(url).head().build()).execute()
+        resp.use {
+            if (!it.isSuccessful) return RemoteFileIdentity()
+            val etag = it.header("ETag")?.trim('"')
+            val lastModified = it.header("Last-Modified")?.let { raw ->
+                runCatching { java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US).parse(raw)?.time }.getOrNull()
+            }
+            val size = it.body?.contentLength()?.takeIf { len -> len >= 0 }
+            return RemoteFileIdentity(etag = etag, lastModified = lastModified, size = size)
+        }
+    }
+
+    override fun uploadFile(config: ServerConfig, remotePath: String, localFile: java.io.File): RemoteFileIdentity {
+        val baseClient = getOrCreateClient(config)
+        // 上传可能是几十甚至上百 MB 的无损音频，配合限速的私有 WebDAV 服务器耗时
+        // 远超常规请求共用的 30 秒超时；单独为这次 PUT 延长超时，不改动共享客户端，
+        // 避免影响其余请求（包括正常播放）原有的故障检测速度。
+        val client = baseClient.newBuilder()
+            .writeTimeout(30, TimeUnit.MINUTES)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .build()
+        val url = buildUrl(config, remotePath)
+        val mediaType = "application/octet-stream".toMediaType()
+        val body = localFile.asRequestBody(mediaType)
+        val resp = client.newCall(Request.Builder().url(url).put(body).build()).execute()
+        resp.use {
+            if (!it.isSuccessful) {
+                throw java.io.IOException("WebDAV upload failed: HTTP ${it.code} for $remotePath")
+            }
+            val etag = it.header("ETag")?.trim('"')
+            val lastModified = it.header("Last-Modified")?.let { raw ->
+                runCatching { java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US).parse(raw)?.time }.getOrNull()
+            }
+            // 不是所有 WebDAV 服务器 PUT 响应都带 ETag/Last-Modified（很多实现省略），
+            // 没拿到就立即补一次 HEAD 去确认新版本的指纹，保证返回值尽量可靠。
+            return if (etag != null || lastModified != null) {
+                RemoteFileIdentity(etag = etag, lastModified = lastModified, size = localFile.length())
+            } else {
+                runCatching { headMetadata(config, remotePath) }.getOrDefault(RemoteFileIdentity(size = localFile.length()))
+            }
+        }
+    }
+
+    override fun downloadFile(
+        config: ServerConfig,
+        remotePath: String,
+        destination: java.io.File,
+        isCancelled: () -> Boolean,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ) {
+        val client = getOrCreateClient(config).newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+        val url = buildUrl(config, remotePath)
+        // 带 Range: bytes=0- 避开部分 WebDAV 反代对无 Range GET 的截断路径
+        val req = Request.Builder().url(url).header("Range", "bytes=0-").build()
+        val call = client.newCall(req)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw java.io.IOException("WebDAV 下载失败: HTTP ${resp.code}")
+                }
+                val body = resp.body ?: throw java.io.IOException("WebDAV 响应正文为空")
+                val total = body.contentLength()
+                onProgress(0L, total)
+                destination.parentFile?.mkdirs()
+                destination.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        var downloaded = 0L
+                        var lastReport = 0L
+                        while (true) {
+                            if (isCancelled()) {
+                                call.cancel()
+                                throw java.util.concurrent.CancellationException("下载已取消")
+                            }
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            downloaded += n
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (now - lastReport >= 100L || (total > 0L && downloaded >= total)) {
+                                lastReport = now
+                                onProgress(downloaded, total)
+                            }
+                        }
+                        if (total > 0L && downloaded < total) {
+                            throw java.io.EOFException("下载流被提前截断 ($downloaded / $total)")
+                        }
+                        onProgress(downloaded, if (total > 0L) total else downloaded)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { destination.delete() }
+            throw t
+        }
     }
 
     // --- helpers ---
 
     private fun buildClient(config: ServerConfig, password: String?): OkHttpClient {
-        val builder = OkHttpClient.Builder()
+        // 基于共享 baseClient 派生，复用同一个 ConnectionPool 与 Dispatcher 线程池，防止连接池/线程泄漏
+        val builder = baseClient.newBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -146,7 +269,13 @@ internal class WebDavTransport : RemoteTransport {
     private fun buildUrl(config: ServerConfig, path: String): String {
         val base = config.host.trimEnd('/')
         val clean = path.trimStart('/')
-        return if (clean.isEmpty()) base else "$base/$clean"
+        if (clean.isEmpty()) return base
+        // 统一逐段编码：先 decode 再 encode，兼容「原始中文路径」和「已含 %XX 编码路径」，
+        // 彻底避免二次编码（%25XX）导致 WebDAV 返回 404
+        val encoded = clean.split('/').joinToString("/") { segment ->
+            android.net.Uri.encode(android.net.Uri.decode(segment))
+        }
+        return "$base/$encoded"
     }
 
     private fun verifyClient(config: ServerConfig, client: OkHttpClient) {
@@ -183,55 +312,8 @@ internal class WebDavTransport : RemoteTransport {
         return results
     }
 
-    private fun parsePropfind(xml: String, parentPath: String, selfPath: String = ""): List<RemoteFile> {
-        val results = mutableListOf<RemoteFile>()
-        val responseTag = Regex("<(\\w+:)?response>", RegexOption.IGNORE_CASE)
-        val closeTag = Regex("</(\\w+:)?response>", RegexOption.IGNORE_CASE)
-        var searchFrom = 0
-        while (true) {
-            val start = responseTag.find(xml, searchFrom)?.range?.last?.plus(1) ?: break
-            val end = closeTag.find(xml, start)?.range?.first ?: break
-            val block = xml.substring(start, end)
-            searchFrom = end + 1
-
-            val href = extractTag(block, "href")
-            val displayName = extractTag(block, "displayname")
-            val lastModified = extractTag(block, "getlastmodified")
-            val sizeStr = extractTag(block, "getcontentlength")
-            val isCollection = block.contains(Regex("<(\\w+:)?collection[/>]", RegexOption.IGNORE_CASE))
-
-            if (href.isNullOrBlank()) continue
-
-            val rawName = displayName?.takeIf { it.isNotBlank() }
-                ?: href.trimEnd('/').substringAfterLast('/').ifEmpty { href.trimEnd('/') }
-            val name = runCatching { java.net.URLDecoder.decode(rawName, "UTF-8") }.getOrDefault(rawName)
-            if (name.isBlank()) continue
-
-            val resolvedPath = resolveRelativePath(parentPath.trimEnd('/'), href.trimEnd('/'))
-            if (resolvedPath == parentPath.trimEnd('/')) continue
-            val hrefLast = href.trimEnd('/').substringAfterLast('/')
-            val selfLast = selfPath.substringAfterLast('/').ifEmpty { selfPath.substringAfterLast('/') }
-            val hrefDecoded = runCatching { java.net.URLDecoder.decode(hrefLast, "UTF-8") }.getOrDefault(hrefLast)
-            val selfDecoded = runCatching { java.net.URLDecoder.decode(selfLast, "UTF-8") }.getOrDefault(selfLast)
-            if (hrefDecoded == selfDecoded || hrefLast == selfLast) continue
-
-            val size = sizeStr?.toLongOrNull() ?: 0L
-            val modMs = runCatching { java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US).parse(lastModified ?: "")?.time }.getOrNull() ?: System.currentTimeMillis()
-            results.add(RemoteFile(name, resolvedPath, isCollection, size, modMs))
-        }
-        return results
-    }
-
-    private fun extractTag(xml: String, tagName: String): String? {
-        val open = Regex("<(\\w+:)?$tagName[^>]*>", RegexOption.IGNORE_CASE)
-        val close = Regex("</(\\w+:)?$tagName>", RegexOption.IGNORE_CASE)
-        val start = open.find(xml)?.range?.last?.plus(1) ?: return null
-        val end = close.find(xml, start)?.range?.first ?: return null
-        return xml.substring(start, end).trim()
-    }
-
-    private fun resolveRelativePath(basePath: String, href: String): String {
-        val name = href.substringAfterLast('/')
-        return if (basePath.isEmpty()) name else "$basePath/$name"
-    }
+    // 解析交给 WebDavPropfindParser：命名空间感知 DOM，兼容各家服务器的
+    // collection/response 写法（旧正则不认 `<D:collection />` 等，目录变 0 B 文件）
+    private fun parsePropfind(xml: String, parentPath: String, selfPath: String = ""): List<RemoteFile> =
+        WebDavPropfindParser.parse(xml, parentPath, selfPath)
 }

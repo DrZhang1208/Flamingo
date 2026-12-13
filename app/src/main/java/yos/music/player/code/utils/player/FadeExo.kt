@@ -92,7 +92,7 @@ object FadeExo {
 
     fun MediaController.fadePlay() {
         setPlaying(1)
-        if (playbackState == androidx.media3.common.Player.STATE_IDLE && mediaItemCount > 0) prepare()
+        if ((playbackState == androidx.media3.common.Player.STATE_IDLE || playerError != null) && mediaItemCount > 0) prepare()
         if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay) {
             this.play()
             this.volume = 1f
@@ -118,7 +118,7 @@ object FadeExo {
 
     fun ExoPlayer.fadePlay() {
         setPlaying(1)
-        if (playbackState == androidx.media3.common.Player.STATE_IDLE && mediaItemCount > 0) prepare()
+        if ((playbackState == androidx.media3.common.Player.STATE_IDLE || playerError != null) && mediaItemCount > 0) prepare()
         if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay) {
             this.play()
             this.volume = 1f

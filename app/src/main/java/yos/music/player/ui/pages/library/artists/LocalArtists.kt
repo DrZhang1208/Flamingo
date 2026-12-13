@@ -156,7 +156,8 @@ fun LocalArtists(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp)
-                            .padding(top = 5.dp, bottom = 12.dp),
+                            .padding(top = 5.dp, bottom = 12.dp)
+                            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
                         onSearch = {
                             if (searchText.value.isNotEmpty()) {
                                 keyboardController?.hide()
@@ -208,7 +209,8 @@ private fun LazyItemScope.ArtistItem(
             .fillMaxWidth()
             .height(56.dp)
             .clickable(onClick = onClick)
-            .padding(start = 18.dp, end = 14.dp),
+            // 横屏挖孔让位：行内容缩进
+            .padding(start = 18.dp, end = 14.dp + yos.music.player.ui.theme.LocalLandscapeEndInset.current),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val artistName = entry.name

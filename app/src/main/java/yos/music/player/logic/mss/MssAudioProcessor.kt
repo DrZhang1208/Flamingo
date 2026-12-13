@@ -70,7 +70,7 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
             limit(frameCount * bytesPerFrame)
         }
         val pcm16Input = convertInputToPcm16(nativeInput, frameCount)
-        val accepted = bridge.queueInput(pcm16Input, frameCount, generation)
+        val accepted = bridge.queueInput(pcm16Input, frameCount, generation).coerceAtMost(frameCount)
         if (accepted < 0) {
             copyPassthrough(inputBuffer)
             checkStatus(bridge)
@@ -131,7 +131,7 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
     private fun drainNativeOutput(bridge: MssNativeBridge) {
         if (hasPendingOutput()) return
         nativeOutput.clear()
-        val frames = bridge.dequeueOutput(nativeOutput, MAX_FRAMES, generation)
+        val frames = bridge.dequeueOutput(nativeOutput, MAX_FRAMES, generation).coerceAtMost(MAX_FRAMES)
         if (frames <= 0) return
         val byteCount = frames * inputAudioFormat.bytesPerFrame
         nativeOutput.position(0)

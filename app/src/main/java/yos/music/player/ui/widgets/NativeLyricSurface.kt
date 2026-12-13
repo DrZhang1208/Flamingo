@@ -222,7 +222,11 @@ internal class NativeLyricSurface(private val layout: TextLayoutResult,
         val offsets = IntArray(2)
         val halo = ink.extractAlpha(Paint(Paint.ANTI_ALIAS_FLAG).apply {
             maskFilter = BlurMaskFilter(glowRadius, BlurMaskFilter.Blur.NORMAL)
-        }, offsets).apply { density = Bitmap.DENSITY_NONE }
+        }, offsets)?.apply { density = Bitmap.DENSITY_NONE } ?: run {
+            ink.recycle()
+            fallbackGlyphs += glyph
+            return null
+        }
         fragmentPixels += ink.width.toLong() * ink.height + halo.width.toLong() * halo.height
         return Fragment(ink, halo, inkX, inkY, inkX + offsets[0], inkY + offsets[1]).also { fragments[glyph] = it }
     }

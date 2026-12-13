@@ -50,6 +50,8 @@ object LyricCardExporter {
         includeTranslation: Boolean,
         backgroundArtworkUri: Uri? = artworkUri
     ): Bitmap {
+        // 合成的间奏行没有正文，选中它导出会得到一张空白卡片。
+        val exportLines = lines.filterNot { it.isCountdown }
         val cover = loadArtwork(context, artworkUri)
         val backgroundSource = if (backgroundArtworkUri == artworkUri) cover
             else loadArtwork(context, backgroundArtworkUri)
@@ -64,7 +66,7 @@ object LyricCardExporter {
         val translationPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.translationColor; textSize = 29f
         }
-        fun measureLines() = lines.map { line ->
+        fun measureLines() = exportLines.map { line ->
             layout(line.text, lyricPaint, textWidth) to
                 line.translation.takeIf { includeTranslation && it.isNotBlank() }
                     ?.let { layout(it, translationPaint, textWidth) }
@@ -82,10 +84,12 @@ object LyricCardExporter {
         val bodyHeight = (80 + contentHeight(layouts) + 48).coerceAtLeast(280)
         val height = bodyHeight + FOOTER_HEIGHT + OUTER_VERTICAL * 2
         require(height <= MAX_CARD_HEIGHT) { "Selected lyrics exceed the image size limit" }
-        val bitmap = Bitmap.createBitmap(CARD_WIDTH * EXPORT_SCALE, height * EXPORT_SCALE, Bitmap.Config.ARGB_8888)
-        // Rasterize text, paths and artwork directly at 2x; do not upscale a
+        // 超长卡片（>4096）自动降为 1x 避免单次分配 141MB ARGB_8888 Bitmap 触发 OOM
+        val scale = if (height > 4096) 1 else EXPORT_SCALE
+        val bitmap = Bitmap.createBitmap(CARD_WIDTH * scale, height * scale, Bitmap.Config.ARGB_8888)
+        // Rasterize text, paths and artwork directly at scale; do not upscale a
         // completed low-resolution card. Layout proportions remain identical.
-        val canvas = Canvas(bitmap).apply { scale(EXPORT_SCALE.toFloat(), EXPORT_SCALE.toFloat()) }
+        val canvas = Canvas(bitmap).apply { scale(scale.toFloat(), scale.toFloat()) }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         // ARGB + PNG keeps the padding and corner cutouts genuinely transparent.
         bitmap.eraseColor(Color.TRANSPARENT)

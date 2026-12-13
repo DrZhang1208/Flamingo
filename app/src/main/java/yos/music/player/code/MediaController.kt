@@ -207,8 +207,27 @@ object MediaController {
         val live = mediaControl?.takeIf { it.currentMediaItem != null }
         val song = musicPlaying.value
         val restored = restoredPlayStatus.value?.takeIf { it.music?.uri == song?.uri }
+        val uriStr = song?.uri?.toString()
+        val duration = live?.duration?.takeIf { it > 0L } ?: song?.duration ?: 0L
+        // 已缓存进度只对远程曲目有意义：本地文件读取是瞬时的，不展示额外缓冲层（下方 uriStr
+        // 为空/本地时 bufferedMs 为 null，snapshot 内退化为与播放位置一致，不出现额外层）。
+        // 用缓存自身记录的「已缓存总字节数（不要求从头连续）/ 文件总大小」换算时长——
+        // 这才反映后台整曲缓存任务的真实下载进度。注意：不能用「从头连续」字节数，
+        // 那个指标受 ExoPlayer 自己持有的前沿写锁限制，只会随播放推进而不是随下载推进，
+        // 会让缓存条长期卡住不动直到播放追上来；参见 cachedTotalBytes 的详细注释。
+        // 文件总大小暂未知（如刚切到新曲目、还没捕获到 Content-Length）时，退回 ExoPlayer 的
+        // 实时预读位置，给一个近似值，避免完全没有缓冲指示。
+        val bufferedMs = uriStr?.takeIf { yos.music.player.data.remote.RemoteUri.parseServerId(it) != null }?.let { key ->
+            val contentLength = YosPlaybackService.cachedContentLength(key)
+            if (contentLength > 0L && duration > 0L) {
+                // UI 缓冲条叠加后台长流在途字节，下载过程中实时平滑推进，不必等整块落盘才跳动
+                val cachedBytes = YosPlaybackService.cachedDisplayBytes(key, contentLength)
+                ((cachedBytes.toDouble() / contentLength.toDouble()) * duration).toLong()
+            } else live?.bufferedPosition
+        }
         return yos.music.player.code.utils.player.playbackProgressSnapshot(
-            live?.currentPosition, live?.duration, restored?.position ?: 0L, song?.duration ?: 0L)
+            live?.currentPosition, live?.duration, restored?.position ?: 0L, song?.duration ?: 0L,
+            playerBufferedPositionMs = bufferedMs)
     }
 
     private val prepareMutex = Mutex()
@@ -276,6 +295,10 @@ object MediaController {
                         musicPlaying.value = music
                     }
                     refresh(music)
+                } else {
+                    withContext(Dispatchers.Main) {
+                        musicPlaying.value = music
+                    }
                 }
 
                 withContext(Dispatchers.Main) {
@@ -293,25 +316,48 @@ object MediaController {
                 syncState()
 
             } else {
-                val index = thisMusicList.indexOf(music)
+                val index = thisMusicList.indexOfFirst { it.uri == music.uri }
                 withContext(Dispatchers.Main) {
-                    mediaControl?.seekToDefaultPosition(index)
-                    mediaControl?.fadePlay()
+                    val mc = mediaControl
+                    if (mc != null && index in 0 until mc.mediaItemCount) {
+                        mc.seekToDefaultPosition(index)
+                        mc.fadePlay()
+                    } else if (mc != null) {
+                        val itemList = thisMusicList.map { it.toMediaItem() }
+                        val safeIdx = index.coerceAtLeast(0)
+                        mc.setMediaItems(itemList, safeIdx, position)
+                        mc.prepare()
+                        mc.fadePlay()
+                    }
                 }
             }
         }
     }
 
     suspend fun syncState() {
+        val service = YosPlaybackService.instance
+        if (service != null) {
+            service.saveDataNow()
+            return
+        }
         val music = musicPlaying.value ?: return
         val control = mediaControl ?: return
         val playlist = playingMusicList.value ?: listOf(music)
-        val pos = withContext(Dispatchers.Main) { control.currentPosition }
+        val (pos, repeat) = withContext(Dispatchers.Main) {
+            val rawPos = control.currentPosition
+            val duration = control.duration.takeIf { it > 0L } ?: music.duration
+            val safePos = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
+                rawPos, duration, control.playbackState
+            )
+            safePos to control.repeatMode
+        }
         val shuffle = shuffleEnabled.value
-        val repeat = withContext(Dispatchers.Main) { control.repeatMode }
-        MusicLibrary.updatePlayStatus(PlayStatus(music, pos, shuffle, repeat))
-        MusicLibrary.updatePlayList(PlayListV1(
-            mainMusicList.toUriStrings(), playlist, sourceMusicList))
+        val mainUris = mainMusicList.toUriStrings()
+        val srcList = sourceMusicList
+        withContext(Dispatchers.IO) {
+            MusicLibrary.updatePlayStatus(PlayStatus(music, pos, shuffle, repeat))
+            MusicLibrary.updatePlayList(PlayListV1(mainUris, playlist, srcList))
+        }
     }
 
     fun toggleShuffle() {
@@ -405,9 +451,11 @@ object MediaController {
             MediaViewModelObject.updateNowPlayingBackgroundIfCurrent(u.uri?.toString(), u.thumb)
         }
         if (u.thumb != cur.thumb || u.title != cur.title || u.artists != cur.artists || u.album != cur.album) {
-            val idx = mediaControl?.currentMediaItemIndex
-            if (idx != null && idx >= 0) {
-                mediaControl?.replaceMediaItem(idx, u.toMediaItem())
+            val mc = mediaControl
+            val idx = mc?.currentMediaItemIndex
+            if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
+                mc.currentMediaItem?.localConfiguration?.uri == u.uri) {
+                mc.replaceMediaItem(idx, u.toMediaItem())
             }
         }
         MusicLibrary.updateSongInFullList(u)
@@ -476,6 +524,48 @@ private class TickerMediaNotificationProvider(
 
 class YosPlaybackService : MediaSessionService() {
     private var focusPlayer: ExoPlayer? = null
+    // 下一首音频预热用：与播放同一份缓存/上游工厂，预热进缓存后正式播放直接命中
+    private var playbackCache: androidx.media3.datasource.cache.Cache? = null
+    private var cacheWarmUpstreamFactory: androidx.media3.datasource.DataSource.Factory? = null
+    private var audioPrefetchJob: kotlinx.coroutines.Job? = null
+    // 后台提取当前远程曲目最新标签的任务：切歌时取消旧任务防止快速切歌堆积并发连接
+    private var tagExtractJob: kotlinx.coroutines.Job? = null
+    // 持续后台缓存「当前」曲目剩余内容的任务：与 audioPrefetchJob（预热「下一首」的开头）是两件事
+    private var fullTrackCacheJob: kotlinx.coroutines.Job? = null
+    // seek 期间暂停整曲缓存后，稳定下来延迟重新发起的任务；记录目标 key 以便续传
+    private var fullTrackCacheResumeJob: kotlinx.coroutines.Job? = null
+    private var fullTrackCacheUriString: String? = null
+
+    /** 元信息编辑页需要「先缓存完整才能编辑」时，主动触发整曲缓存（复用后台持续缓存的同一套逻辑） */
+    fun startFullTrackCacheNow(uriString: String) {
+        cacheRemainingTrack(uriString)
+    }
+
+    /** seek 触发时调用：暂停整曲后台缓存，避免跟这次 seek 抢同一个资源的缓存锁 */
+    fun pauseFullTrackCacheForSeek() {
+        fullTrackCacheJob?.cancel()
+        fullTrackCacheResumeJob?.cancel()
+        val uriString = fullTrackCacheUriString ?: return
+        fullTrackCacheResumeJob = serviceScope.launch {
+            delay(1500L) // 等 seek 相关的数据源重新打开/稳定下来，再继续缓存，避免再次撞锁
+            if (uriString == musicPlaying.value?.uri?.toString()) cacheRemainingTrack(uriString)
+        }
+    }
+
+    /** 编辑页开始下载远程音频前调用：让出服务器并发连接与带宽，避免编辑下载被后台长流排队卡住 */
+    fun pauseFullTrackCacheForEdit() {
+        fullTrackCacheJob?.cancel()
+        fullTrackCacheResumeJob?.cancel()
+    }
+
+    /** 编辑页下载结束或取消后调用：若当前曲目仍未缓完则恢复后台缓存 */
+    fun resumeFullTrackCacheAfterEdit() {
+        val uriString = musicPlaying.value?.uri?.toString() ?: return
+        if (yos.music.player.data.remote.RemoteUri.parseServerId(uriString) == null) return
+        val len = cachedContentLength(uriString)
+        if (len > 0L && cachedTotalBytes(uriString) >= len) return
+        cacheRemainingTrack(uriString)
+    }
 
     @OptIn(UnstableApi::class)
     fun updateAudioFocusHandling(enabled: Boolean) {
@@ -493,12 +583,74 @@ class YosPlaybackService : MediaSessionService() {
     private var listenDurationJob: Job? = null
     private var networkRetryUri: String? = null
     private var networkRetryAttempt = 0
+    private var connectivityManager: android.net.ConnectivityManager? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkLost = false
 
     private fun cancelNetworkPlaybackRetry() {
         networkPlaybackRetry?.cancel()
         networkPlaybackRetry = null
         networkRetryUri = null
         networkRetryAttempt = 0
+    }
+
+    private fun registerNetworkMonitor() {
+        val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return
+        connectivityManager = cm
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: android.net.Network) {
+                networkLost = true
+            }
+
+            override fun onAvailable(network: android.net.Network) {
+                serviceScope.launch {
+                    val player = focusPlayer ?: return@launch
+                    val uri = player.currentMediaItem?.localConfiguration?.uri
+                    val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+                    val hadError = player.playerError != null || networkRetryUri != null
+                    if (!networkLost && !hadError) return@launch
+                    networkLost = false
+                    // 网络恢复/切换时驱逐 OkHttp 连接池中的半开连接并重置陈旧 SMB 会话
+                    withContext(Dispatchers.IO) {
+                        yos.music.player.data.remote.RemoteServerManager.onNetworkRestored()
+                    }
+                    if (!isRemote) return@launch
+                    val shouldResume = (networkRetryUri != null ||
+                        (player.playerError != null && player.playbackState == Player.STATE_IDLE)) &&
+                        player.playWhenReady && !FadeExo.isPausePending &&
+                        player.currentMediaItem?.localConfiguration?.uri == uri
+                    if (shouldResume) {
+                        networkPlaybackRetry?.cancel()
+                        networkPlaybackRetry = null
+                        networkRetryAttempt = 0
+                        MediaViewModelObject.isBuffering.value = true
+                        player.prepare()
+                    }
+                }
+            }
+        }
+        networkCallback = callback
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(callback)
+            } else {
+                val req = android.net.NetworkRequest.Builder()
+                    .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, callback)
+            }
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cm = connectivityManager
+        val cb = networkCallback
+        connectivityManager = null
+        networkCallback = null
+        if (cm != null && cb != null) {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
     }
 
     private val localLyricsLoader by lazy { LocalLyricsLoader(this, serviceScope) }
@@ -527,7 +679,7 @@ class YosPlaybackService : MediaSessionService() {
                 localLyricsLoader.prefetchNext(key, path, next.duration ?: 0L)
             }
         } else {
-            // 远程下一首只做零网络预热：DB 缓存里已有歌词（内嵌或 sidecar）就先解析进内存
+            // 远程下一首的歌词预热：DB 缓存里已有歌词（内嵌或 sidecar）就先解析进内存
             val cached = yos.music.player.data.remote.RemoteTagDatabase.get(key)
             val candidate = yos.music.player.code.utils.lrc.chooseLyricCandidate(cached?.lyrics, cached?.sidecarLyrics)
             if (candidate != null) {
@@ -539,12 +691,325 @@ class YosPlaybackService : MediaSessionService() {
                     )
                 }
             }
+            // 远程音频预热：切歌后把下一首的开头预先读进播放缓存，正式切到它时
+            // CacheDataSource 命中本地缓存不再发起网络请求，从头播放不再有空等。
+            // 只读固定大小的头部（约可覆盖十余秒音频），不追求整曲缓存，避免大量预热流量。
+            prefetchAudioHead(key)
         }
-    }    private lateinit var statusBarLyricsPublisher: StatusBarLyricsPublisher
+    }
+
+    /** 预热下一首远程音频的开头到播放缓存；同一时刻只保留一个预热任务，避免叠加占满带宽 */
+    private fun prefetchAudioHead(uriString: String) {
+        // 目标已经是正在播放的曲目：真实播放的数据源已经在用这个 key，
+        // 不要再用另一个 CacheDataSource 并发读写同一资源（缓存按 key 加锁，
+        // 并发访问可能导致 seek 等需要重新 open 数据源的操作短暂失败/被挤掉）
+        if (uriString == musicPlaying.value?.uri?.toString()) return
+        val cache = playbackCache ?: return
+        val upstream = cacheWarmUpstreamFactory ?: return
+        audioPrefetchJob?.cancel()
+        audioPrefetchJob = serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                val cacheDataSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(upstream)
+                    .createDataSource()
+                val dataSpec = androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(android.net.Uri.parse(uriString))
+                    .setPosition(0)
+                    .setLength(AUDIO_PREFETCH_HEAD_BYTES)
+                    .build()
+                try {
+                    cacheDataSource.open(dataSpec)
+                    val buffer = ByteArray(32 * 1024)
+                    var totalRead = 0L
+                    // 每轮读取前都重新确认目标仍不是当前播放曲目：切歌发生在本任务运行期间时
+                    // 立刻让出，不跟真实播放的数据源竞争同一个缓存 key
+                    while (totalRead < AUDIO_PREFETCH_HEAD_BYTES &&
+                        kotlinx.coroutines.currentCoroutineContext().isActive &&
+                        uriString != musicPlaying.value?.uri?.toString()) {
+                        val read = cacheDataSource.read(buffer, 0, buffer.size)
+                        if (read < 0) break
+                        totalRead += read
+                    }
+                } finally {
+                    runCatching { cacheDataSource.close() }
+                }
+            }
+        }
+    }
+
+    /**
+     * 持续在后台把「当前」曲目剩余内容缓存完整（仅远程曲目），不等播放进度推进到哪再缓存到哪。
+     *
+     * === 为什么只能从尾部往前缓存，不能去抢前沿 ===
+     * ExoPlayer 自己正常播放时，会为「当前前沿」这段字节持有一把【长期独占】的写锁——
+     * 不是读一次就放，而是在整个加载会话期间持续占着，直到切歌/seek/播放器销毁才释放，
+     * 哪怕已经缓冲够了、暂停了网络读取，这把锁也不会主动松开。后台任务不管加不加
+     * FLAG_BLOCK_ON_CACHE，都抢不到这把锁：不加会被 Media3 静默绕开缓存直接读网络再
+     * 丢弃（读了但不存），加了则会在这里傻等到播放器自己放手——两种结果都等于白做。
+     * 所以从文件【尾部】往前分块缓存是唯一正确的方向：和播放器占用的前沿区间完全
+     * 不重叠，不会被这把锁卡住，能以网络/磁盘允许的全速推进。
+     *
+     * === 为什么进度展示不能用「从头连续」这个指标 ===
+     * 「从头连续已缓存」的推进速度完全由播放器自己的预读窗口（上限几十秒）决定，
+     * 和这个后台任务的下载速度无关——即使尾部早已缓存完，只要「从头连续」的前沿
+     * 还没被播放器自己读到，这个指标就不会动，表现就是「缓存条长期不动，直到
+     * 播放追上来才突然跳一截」。真正反映后台任务进度的是已缓存的【总字节数】
+     * （不要求连续）——这才是尾部扫荡任务实际写入磁盘的量；参见 [cachedTotalBytes]
+     * 的详细说明：数学上，当总字节数等于文件总大小时，缓存分片必然无缺口地铺满
+     * 整个区间，这与「从头连续缓存完」在「100%」这一刻完全等价，但中间过程能
+     * 及时反映真实下载进度。
+     */
+    private enum class TailCacheRoundResult {
+        DONE,
+        PROGRESSED,
+        WAITING_FOR_LOCK,
+        NO_PROGRESS
+    }
+
+    private enum class ChunkCacheResult {
+        DOWNLOADED,
+        ALREADY_CACHED,
+        LOCKED
+    }
+
+    private fun cacheRemainingTrack(uriString: String) {
+        val serverId = yos.music.player.data.remote.RemoteUri.parseServerId(uriString) ?: return
+        // 不支持 HTTP Range 的服务器若做尾部扫荡，每次分块都要从头丢弃前面字节，会成倍放大流量
+        if (yos.music.player.code.datasource.WebDavDataSource.isRangeUnsupported(serverId)) return
+        val cache = playbackCache ?: return
+        val upstream = cacheWarmUpstreamFactory ?: return
+        fullTrackCacheUriString = uriString
+        val previousJob = fullTrackCacheJob
+        previousJob?.cancel()
+        fullTrackCacheJob = serviceScope.launch(Dispatchers.IO) {
+            previousJob?.join()
+            var attempt = 0
+            var noProgressRounds = 0
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                if (yos.music.player.code.datasource.WebDavDataSource.isRangeUnsupported(serverId)) break
+                val contentLengthNow = YosPlaybackService.cachedContentLength(uriString)
+                val totalCachedNow = YosPlaybackService.cachedTotalBytes(uriString)
+                if (contentLengthNow > 0L && totalCachedNow >= contentLengthNow) break // 已整曲缓存完
+
+                val result = runCatching {
+                    cacheRemainingTrackOnce(uriString, serverId, cache, upstream)
+                }
+
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) break
+                if (result.isSuccess) {
+                    when (result.getOrThrow()) {
+                        TailCacheRoundResult.DONE -> break
+                        TailCacheRoundResult.PROGRESSED -> {
+                            attempt = 0
+                            noProgressRounds = 0
+                            delay(300L)
+                        }
+                        TailCacheRoundResult.WAITING_FOR_LOCK -> {
+                            // 仅剩 ExoPlayer 当前 2MB 窗口持锁的区间（本轮 0 网络流量），
+                            // 温和等待窗口释放后补齐最后一段达到 100% 完整缓存
+                            attempt = 0
+                            noProgressRounds = 0
+                            delay(2000L)
+                        }
+                        TailCacheRoundResult.NO_PROGRESS -> {
+                            // 实际发起了下载却没有任何新字节落盘（如缓存上限导致 LRU 逐出），
+                            // 停止重试避免白白消耗流量
+                            noProgressRounds++
+                            if (noProgressRounds >= 2) break
+                            delay(3000L)
+                        }
+                    }
+                } else {
+                    // 失败（网络异常等）：指数退避后重试，上限 30 秒，避免过于频繁地打服务器
+                    attempt++
+                    val backoffMs = (1000L * (1 shl (attempt - 1).coerceAtMost(5))).coerceAtMost(30_000L)
+                    delay(backoffMs)
+                }
+            }
+        }
+    }
+
+    /**
+     * 单次尝试：从尾部往前下载所有未缓存空洞；
+     * 遇到 ExoPlayer 当前 2MB 窗口持锁的区间时直接 0 流量跳过（返回 WAITING_FOR_LOCK），
+     * 等播放器读完释放锁后自动补齐至 100% 完整缓存（供元信息编辑页直接使用）。
+     */
+    private suspend fun cacheRemainingTrackOnce(
+        uriString: String,
+        serverId: String,
+        cache: androidx.media3.datasource.cache.Cache,
+        upstream: androidx.media3.datasource.DataSource.Factory
+    ): TailCacheRoundResult {
+        var contentLength = YosPlaybackService.cachedContentLength(uriString)
+        val isCurrentTrack = uriString == musicPlaying.value?.uri?.toString()
+        var waitedMs = 0L
+        val maxWaitMs = if (isCurrentTrack) 4000L else 600L
+        while (contentLength <= 0L && waitedMs < maxWaitMs &&
+            kotlinx.coroutines.currentCoroutineContext().isActive) {
+            delay(80L)
+            waitedMs += 80L
+            contentLength = YosPlaybackService.cachedContentLength(uriString)
+        }
+        // 未播放过的曲目（如在列表里直接点「编辑信息 -> 开始缓存」）或播放器尚未写入总长时，
+        // 主动查一次远程文件大小并写入 SimpleCache 元数据，确保整曲缓存可直接启动。
+        if (contentLength <= 0L) {
+            val remotePath = yos.music.player.data.remote.RemoteUri.parseRemotePath(uriString)
+            if (remotePath != null) {
+                val remoteSize = runCatching {
+                    yos.music.player.data.remote.RemoteServerManager.getFileSize(serverId, remotePath)
+                }.getOrDefault(0L)
+                if (remoteSize > 0L) {
+                    runCatching {
+                        val mutations = androidx.media3.datasource.cache.ContentMetadataMutations()
+                        androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(mutations, remoteSize)
+                        cache.applyContentMetadataMutations(uriString, mutations)
+                    }
+                    contentLength = remoteSize
+                }
+            }
+        }
+        if (contentLength <= 0L) return TailCacheRoundResult.DONE
+
+        val cachedSpans = YosPlaybackService.cachedRanges(uriString)
+        val frontBoundary = YosPlaybackService.cachedBytesFromStart(uriString)
+        val playbackWindow = yos.music.player.code.datasource.PLAYBACK_CACHE_WINDOW_BYTES
+        // 阶段一：先用大块连续长流（4MB~16MB）把 ExoPlayer 当前 2MB 窗口之后的所有未缓存区间一次拉满，
+        // 避免切成大量 1.5MB 碎块反复产生 RTT 与 SimpleCache 提交开销。
+        val tailRemaining = (contentLength - (frontBoundary + playbackWindow)).coerceAtLeast(0L)
+        val largeChunkBytes = ((tailRemaining + TAIL_SWEEP_PARALLEL_WORKERS - 1) / TAIL_SWEEP_PARALLEL_WORKERS)
+            .coerceIn(TAIL_SWEEP_MIN_CHUNK_BYTES, TAIL_SWEEP_MAX_CHUNK_BYTES)
+        val tailChunks = yos.music.player.code.utils.player.CacheCompletionUtils.planTailCacheChunks(
+            contentLength = contentLength,
+            cachedRanges = cachedSpans,
+            frontBoundary = frontBoundary,
+            frontGuardBytes = playbackWindow,
+            chunkBytes = largeChunkBytes
+        )
+        // 阶段二：尾部全下完后，再按 2MB 粒度补齐前沿剩余空洞（撞锁则 0 流量跳过等待释放）
+        val chunks = if (tailChunks.isNotEmpty()) {
+            tailChunks
+        } else {
+            yos.music.player.code.utils.player.CacheCompletionUtils.planTailCacheChunks(
+                contentLength = contentLength,
+                cachedRanges = cachedSpans,
+                frontBoundary = 0L,
+                frontGuardBytes = 0L,
+                chunkBytes = playbackWindow
+            )
+        }
+        if (chunks.isEmpty()) return TailCacheRoundResult.DONE
+
+        val beforeBytes = YosPlaybackService.cachedTotalBytes(uriString)
+        val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
+        val lockedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        kotlinx.coroutines.coroutineScope {
+            val workerCount = minOf(TAIL_SWEEP_PARALLEL_WORKERS, chunks.size)
+            repeat(workerCount) {
+                launch(Dispatchers.IO) {
+                    while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                        if (yos.music.player.code.datasource.WebDavDataSource.isRangeUnsupported(serverId)) {
+                            return@launch
+                        }
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= chunks.size) return@launch
+                        val chunk = chunks[idx]
+                        when (downloadCacheRange(uriString, cache, upstream, chunk.start, chunk.length)) {
+                            ChunkCacheResult.DOWNLOADED -> downloadedCount.incrementAndGet()
+                            ChunkCacheResult.LOCKED -> lockedCount.incrementAndGet()
+                            ChunkCacheResult.ALREADY_CACHED -> {}
+                        }
+                    }
+                }
+            }
+        }
+
+        val afterBytes = YosPlaybackService.cachedTotalBytes(uriString)
+        return when {
+            afterBytes >= contentLength -> TailCacheRoundResult.DONE
+            afterBytes > beforeBytes -> TailCacheRoundResult.PROGRESSED
+            lockedCount.get() > 0 && downloadedCount.get() == 0 -> TailCacheRoundResult.WAITING_FOR_LOCK
+            else -> TailCacheRoundResult.NO_PROGRESS
+        }
+    }
+
+    /** 把 [position, position+length) 这一段读入 CacheDataSource（即落盘到缓存），不保留数据本身 */
+    private suspend fun downloadCacheRange(
+        uriString: String,
+        cache: androidx.media3.datasource.cache.Cache,
+        upstream: androidx.media3.datasource.DataSource.Factory,
+        position: Long,
+        length: Long
+    ): ChunkCacheResult {
+        // 先非阻塞探测目标区间是否已被占用或已完整缓存：
+        // Media3 CacheDataSource 拿不到写锁时会静默绕开缓存直连网络并丢弃数据，
+        // 探测返回 null 时直接放弃本块，确保 0 字节白白消耗流量。
+        val probe = runCatching {
+            cache.startReadWriteNonBlocking(uriString, position, length)
+        }.getOrNull() ?: return ChunkCacheResult.LOCKED
+        val alreadyCovered = probe.isCached && probe.length >= length
+        if (!probe.isCached) {
+            runCatching { cache.releaseHoleSpan(probe) }
+        }
+        if (alreadyCovered) return ChunkCacheResult.ALREADY_CACHED
+
+        // 将单分片落盘上限与长流最大块大小对齐（16MB）：既减少中途切文件提交开销，
+        // 又保证 close() 前不会提前计入 cachedTotalBytes 导致与在途字节双算。
+        val sinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
+            .setCache(cache)
+            .setFragmentSize(TAIL_SWEEP_MAX_CHUNK_BYTES)
+        val cacheDataSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(sinkFactory)
+            .createDataSource()
+        val dataSpec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri(android.net.Uri.parse(uriString))
+            .setPosition(position)
+            .setLength(length)
+            .build()
+        val counter = inFlightDownloadBytes.getOrPut(uriString) { java.util.concurrent.atomic.AtomicLong(0L) }
+        var localInFlight = 0L
+        try {
+            cacheDataSource.open(dataSpec)
+            val buffer = ByteArray(64 * 1024)
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                val read = cacheDataSource.read(buffer, 0, buffer.size)
+                if (read < 0) break
+                localInFlight += read
+                counter.addAndGet(read.toLong())
+            }
+        } finally {
+            runCatching { cacheDataSource.close() }
+            if (localInFlight > 0L) {
+                val remaining = counter.addAndGet(-localInFlight)
+                if (remaining <= 0L) inFlightDownloadBytes.remove(uriString, counter)
+            }
+        }
+        return ChunkCacheResult.DOWNLOADED
+    }
+
+    private lateinit var statusBarLyricsPublisher: StatusBarLyricsPublisher
     @Volatile private var tickerLyric: String? = null
 
     companion object {
         @Volatile var instance: YosPlaybackService? = null
+
+        /** 下一首预热只读这么多字节（约覆盖十余秒音频），不追求整曲缓存 */
+        private const val AUDIO_PREFETCH_HEAD_BYTES = 512L * 1024
+
+        /** 尾部整曲缓存并发 worker 数：限制为 2，给主播放请求留足 OkHttp 单主机并发余量（默认 5），
+         * 避免断网/弱网时后台下载占满连接池导致播放请求排队卡死。 */
+        private const val TAIL_SWEEP_PARALLEL_WORKERS = 2
+
+        /** 尾部整曲缓存大块长流下限（4MB）与上限（16MB），避免小碎块频繁 RTT 与提交开销 */
+        private const val TAIL_SWEEP_MIN_CHUNK_BYTES = 4L * 1024 * 1024
+        private const val TAIL_SWEEP_MAX_CHUNK_BYTES = 16L * 1024 * 1024
+
+        /** 各曲目后台长流正在读取但尚未 commitFile 的在途字节数（仅用于 UI 缓冲条平滑展示） */
+        private val inFlightDownloadBytes = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
 
         @Volatile private var sharedCache: SimpleCache? = null
         private val sharedCacheLock = Any()
@@ -596,6 +1061,115 @@ class YosPlaybackService : MediaSessionService() {
             synchronized(sharedCacheLock) {
                 return runCatching { sharedCache?.cacheSpace ?: 0L }.getOrDefault(0L)
             }
+        }
+
+        /** 缓存记录的该资源总大小（字节），未知返回 -1；key 即播放时用的 URI 字符串 */
+        fun cachedContentLength(key: String): Long {
+            synchronized(sharedCacheLock) {
+                val cache = sharedCache ?: return -1L
+                return runCatching {
+                    androidx.media3.datasource.cache.ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                }.getOrDefault(-1L)
+            }
+        }
+
+        /** 从字节 0 起连续已缓存的字节数：中间有缺口就在缺口处截断，不把断续缓存算作连续进度。
+         * 仅用于「尾部扫荡该在哪里止步」这类需要知道「连续前沿」具体位置的内部判断；
+         * 展示进度/完整性判定改用 [cachedTotalBytes]，见其注释。 */
+        fun cachedBytesFromStart(key: String): Long {
+            synchronized(sharedCacheLock) {
+                val cache = sharedCache ?: return 0L
+                return runCatching {
+                    val spans = cache.getCachedSpans(key).sortedBy { it.position }
+                    var expected = 0L
+                    var total = 0L
+                    for (span in spans) {
+                        if (span.position != expected || span.length < 0L) break
+                        total += span.length
+                        expected += span.length
+                    }
+                    total
+                }.getOrDefault(0L)
+            }
+        }
+
+        /**
+         * 该资源已缓存的总字节数：所有缓存分片长度相加，不要求从头连续。
+         *
+         * 为什么改用这个指标而不是 [cachedBytesFromStart]：ExoPlayer 自己播放时会为
+         * 「当前前沿」这段字节持有一把长期独占的写锁，直到切歌/seek/销毁才释放——
+         * 后台任务无法从外部提前抢到这把锁，「从头连续」的推进速度完全由播放器自己的
+         * 预读窗口（上限几十秒）决定，和后台「尾部扫荡」任务的下载速度无关。尾部扫荡
+         * 任务本身一直在正常往磁盘写数据，只是写的是文件末尾，不会反映在「从头连续」
+         * 这个指标上，表现就是「缓存条长期不动，直到播放追上来才突然跳一截」。
+         *
+         * Media3 同一资源的缓存分片互不重叠：当总字节数等于文件总大小时，可以严格
+         * 推出这些分片必然无缺口地铺满了整个 [0, contentLength) 区间——这与「从头
+         * 连续缓存完」在「达到 100%」这一刻是完全等价的判断，但中间过程中能及时
+         * 反映尾部扫荡任务的真实下载进度，不会被播放器独占的那把锁卡住显示。
+         */
+        fun cachedTotalBytes(key: String): Long {
+            synchronized(sharedCacheLock) {
+                val cache = sharedCache ?: return 0L
+                return runCatching {
+                    cache.getCachedSpans(key).sumOf { it.length.coerceAtLeast(0L) }
+                }.getOrDefault(0L)
+            }
+        }
+
+        /** 用于 UI 缓冲条展示的实时进度：已落盘字节 + 后台长流在途字节（上限钳制为 contentLength） */
+        fun cachedDisplayBytes(key: String, contentLength: Long): Long {
+            val committed = cachedTotalBytes(key)
+            val inFlight = inFlightDownloadBytes[key]?.get()?.coerceAtLeast(0L) ?: 0L
+            val sum = committed + inFlight
+            return if (contentLength > 0L) sum.coerceAtMost(contentLength) else sum
+        }
+
+        /** 该资源当前已落盘的所有缓存分片区间（用于尾部缓存跳过已缓存部分） */
+        fun cachedRanges(key: String): List<yos.music.player.code.utils.player.CacheCompletionUtils.ByteRange> {
+            synchronized(sharedCacheLock) {
+                val cache = sharedCache ?: return emptyList()
+                return runCatching {
+                    cache.getCachedSpans(key).mapNotNull { span ->
+                        if (span.length > 0L) {
+                            yos.music.player.code.utils.player.CacheCompletionUtils.ByteRange(span.position, span.length)
+                        } else null
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }
+
+        /**
+         * 把某个 key 已缓存的全部字节顺序写出成一份本地临时文件（标签编辑读取入口）。
+         * 调用前必须已经用 cachedContentLength/cachedBytesFromStart 确认该资源
+         * 已从头连续完整缓存——这里只负责搬运，不负责判定，也不会触发任何网络请求
+         * （upstream 工厂只在缓存意外出现缺口时才会被 CacheDataSource 使用，
+         * 正常的「已完整缓存」路径完全走本地磁盘）。
+         */
+        fun materializeCachedFile(key: String, destination: java.io.File): Boolean {
+            val cache = synchronized(sharedCacheLock) { sharedCache } ?: return false
+            return runCatching {
+                val cacheDataSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(cache)
+                    .createDataSource() // 不设置 upstream：缺口时直接失败，不静默发起网络请求
+                val dataSpec = androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(android.net.Uri.parse(key))
+                    .build()
+                destination.outputStream().use { out ->
+                    cacheDataSource.open(dataSpec)
+                    try {
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = cacheDataSource.read(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                        }
+                    } finally {
+                        runCatching { cacheDataSource.close() }
+                    }
+                }
+                true
+            }.getOrDefault(false)
         }
 
         /** Local files no longer route through the cache; drop their stale entries once. */
@@ -683,62 +1257,92 @@ class YosPlaybackService : MediaSessionService() {
         }
     }
 
+    private data class PlaybackPersistenceSnapshot(
+        val status: PlayStatus,
+        val playList: PlayListV1
+    )
+
     private var saveJob: Job? = null
+    private var pendingSaveIncludesPlaylist: Boolean = false
+
+    /**
+     * 在主线程直接从服务内的本地 ExoPlayer 采样权威播放状态。
+     * 避免自动切歌瞬间因 musicPlaying.value（Handler.post 延后更新）和
+     * MediaController IPC 代理尚未同步，而误将“上一首歌 + 结尾位置”落盘。
+     */
+    private fun capturePlaybackSnapshot(): PlaybackPersistenceSnapshot? {
+        val player: Player = mediaSession?.player ?: mediaControl ?: return null
+        val currentItem = player.currentMediaItem ?: return null
+        val playerUri = currentItem.localConfiguration?.uri?.toString() ?: return null
+        val playlist = playingMusicList.value
+        val music = yos.music.player.code.utils.player.resolvePersistedTrack(
+            playerUri = playerUri,
+            musicPlaying = musicPlaying.value,
+            playingList = playlist,
+            fallbackItem = currentItem.toYosMediaItem()
+        ) ?: return null
+        val duration = player.duration.takeIf { it > 0L } ?: music.duration
+        val pos = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
+            positionMs = player.currentPosition,
+            durationMs = duration,
+            playbackState = player.playbackState
+        )
+        val shuffle = shuffleEnabled.value
+        val repeat = runCatching { player.repeatMode }.getOrDefault(REPEAT_MODE_ALL)
+        val mainListUris = yos.music.player.code.MediaController.mainMusicList.toUriStrings()
+        val srcList = yos.music.player.code.MediaController.sourceMusicList
+        return PlaybackPersistenceSnapshot(
+            status = PlayStatus(music, pos, shuffle, repeat),
+            playList = PlayListV1(mainListUris, playlist ?: listOf(music), srcList)
+        )
+    }
 
     fun saveDataNow() {
-        saveDataAsync(delayMs = 0)
+        saveDataAsync(delayMs = 0, includePlaylist = true)
     }
 
     fun saveDataWithDelay() {
-        saveDataAsync(delayMs = 200)
+        saveDataAsync(delayMs = 200, includePlaylist = true)
     }
 
-    private fun saveDataAsync(delayMs: Long) {
+    fun saveStatusOnlyAsync(delayMs: Long = 0) {
+        saveDataAsync(delayMs = delayMs, includePlaylist = false)
+    }
+
+    private fun saveDataAsync(delayMs: Long, includePlaylist: Boolean) {
+        pendingSaveIncludesPlaylist = pendingSaveIncludesPlaylist || includePlaylist
         saveJob?.cancel()
         saveJob = serviceScope.launch {
-            // 在主线程读取所有需要的值
-            val music = musicPlaying.value ?: return@launch
-            val control = mediaControl?.takeIf {
-                it.currentMediaItem?.localConfiguration?.uri == music.uri && it.currentMediaItem != null
-            } ?: return@launch // The startup preview is not a live session to save back as zero.
-            val playlist = playingMusicList.value ?: listOf(music)
-            val pos = control.currentPosition
-            val shuffle = shuffleEnabled.value
-            val repeat = runCatching { mediaControl?.repeatMode ?: REPEAT_MODE_ALL }.getOrDefault(REPEAT_MODE_ALL)
-            val mainListUris = yos.music.player.code.MediaController.mainMusicList.toUriStrings()
-            val srcList = yos.music.player.code.MediaController.sourceMusicList
+            // 先防抖等待，再在主线程读取最新权威状态，避免保存 200ms 前的旧曲目/旧进度
             if (delayMs > 0) delay(delayMs)
-            // 序列化和 MMKV 写入移到 IO 线程
+            val saveList = pendingSaveIncludesPlaylist
+            val snapshot = capturePlaybackSnapshot() ?: return@launch
+            pendingSaveIncludesPlaylist = false
+            // 序列化和 Room/MMKV 写入移到 IO 线程
             withContext(Dispatchers.IO) {
                 yos.music.player.code.utils.player.optionalPlaybackTask(
                     onFailure = { android.util.Log.e("Flamingo", "播放状态保存失败，继续播放", it) }
                 ) {
-                    MusicLibrary.updatePlayStatus(PlayStatus(music, pos, shuffle, repeat))
-                    MusicLibrary.updatePlayList(PlayListV1(mainListUris, playlist, srcList))
+                    MusicLibrary.updatePlayStatus(snapshot.status)
+                    if (saveList) {
+                        MusicLibrary.updatePlayList(snapshot.playList)
+                    }
                 }
             }
         }
     }
 
-    private fun saveData() {
-        // 同步保存，仅用于 onDestroy/onTaskRemoved
-        val music = musicPlaying.value ?: return
-        val playlist = playingMusicList.value ?: listOf(music)
-        val control = mediaControl?.takeIf {
-            it.currentMediaItem?.localConfiguration?.uri == music.uri && it.currentMediaItem != null
-        } ?: return
-        val pos = control.currentPosition
-        val shuffle = shuffleEnabled.value
-        val repeat = runCatching { control?.repeatMode ?: REPEAT_MODE_ALL }.getOrDefault(REPEAT_MODE_ALL)
+    fun saveDataSync() {
+        // 同步保存，用于 onDestroy / onTaskRemoved / 定时关闭退出进程前
+        saveJob?.cancel()
+        val snapshot = capturePlaybackSnapshot() ?: return
+        pendingSaveIncludesPlaylist = false
         runBlocking(Dispatchers.IO) {
             yos.music.player.code.utils.player.optionalPlaybackTask(
                 onFailure = { android.util.Log.e("Flamingo", "播放状态保存失败", it) }
             ) {
-                MusicLibrary.updatePlayStatus(PlayStatus(music, pos, shuffle, repeat))
-                MusicLibrary.updatePlayList(PlayListV1(
-                    yos.music.player.code.MediaController.mainMusicList.toUriStrings(),
-                    playlist,
-                    yos.music.player.code.MediaController.sourceMusicList))
+                MusicLibrary.updatePlayStatus(snapshot.status)
+                MusicLibrary.updatePlayList(snapshot.playList)
             }
         }
     }
@@ -756,6 +1360,10 @@ class YosPlaybackService : MediaSessionService() {
         val cache = getOrCreateCache(this, cacheSizeBytes)
         val upstreamFactory = RemoteDataSourceFactory(this)
         if (cache != null) pruneLocalCacheEntries(cache)
+        // 预热下一首音频时复用同一份缓存/上游工厂，命中同一个 CacheDataSource 写入点，
+        // 正式播放到这首歌时能直接读到已缓存的数据，而不是重新发起网络请求
+        playbackCache = cache
+        cacheWarmUpstreamFactory = upstreamFactory
 
         val player = ExoPlayer.Builder(
             this,
@@ -780,7 +1388,8 @@ class YosPlaybackService : MediaSessionService() {
                     if (cache != null) {
                         yos.music.player.code.datasource.CacheRoutingDataSourceFactory(
                             upstreamFactory,
-                            CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstreamFactory)
+                            CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstreamFactory),
+                            cache
                         )
                     } else {
                         upstreamFactory
@@ -795,14 +1404,65 @@ class YosPlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
         focusPlayer = player
+        registerNetworkMonitor()
 
         val forwardingPlayer = object : ForwardingPlayer(player) {
+            override fun prepare() {
+                val uri = player.currentMediaItem?.localConfiguration?.uri
+                val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+                if (isRemote && player.playerError != null) {
+                    // 从网络错误态手动恢复播放时，先清掉可能已半开失效的底层连接再重连
+                    cancelNetworkPlaybackRetry()
+                    serviceScope.launch {
+                        withContext(Dispatchers.IO) {
+                            yos.music.player.data.remote.RemoteServerManager.onNetworkRestored()
+                        }
+                        if (player.currentMediaItem?.localConfiguration?.uri == uri) {
+                            player.prepare()
+                        }
+                    }
+                } else {
+                    super.prepare()
+                }
+            }
+
             override fun play() {
-                player.fadePlay()
+                val uri = player.currentMediaItem?.localConfiguration?.uri
+                val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+                if (isRemote && player.playerError != null) {
+                    prepare()
+                    player.playWhenReady = true
+                    MediaViewModelObject.isPlaying.value = true
+                } else {
+                    player.fadePlay()
+                }
             }
 
             override fun pause() {
                 player.fadePause()
+            }
+
+            // seek 期间暂停整曲后台缓存：该任务会反复重开/关闭同一资源 key 的数据源，
+            // 如果恰好跟这次 seek 撞上缓存锁，表现就是 seek 卡住、几秒后又弹回去。
+            // seek 稳定下来后延迟重新发起，不丢失缓存进度（任务本身从已缓存边界续传）。
+            override fun seekTo(positionMs: Long) {
+                pauseFullTrackCacheForSeek()
+                super.seekTo(positionMs)
+            }
+
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                pauseFullTrackCacheForSeek()
+                super.seekTo(mediaItemIndex, positionMs)
+            }
+
+            override fun seekBack() {
+                pauseFullTrackCacheForSeek()
+                super.seekBack()
+            }
+
+            override fun seekForward() {
+                pauseFullTrackCacheForSeek()
+                super.seekForward()
             }
 
             override fun isPlaying(): Boolean {
@@ -1017,9 +1677,11 @@ class YosPlaybackService : MediaSessionService() {
                     }
                     // 标签变更后同步更新 Media3 通知栏 Metadata
                     if (u.thumb != cur.thumb || u.title != cur.title || u.artists != cur.artists || u.album != cur.album) {
-                        val idx = yos.music.player.code.MediaController.mediaControl?.currentMediaItemIndex
-                        if (idx != null && idx >= 0) {
-                            yos.music.player.code.MediaController.mediaControl?.replaceMediaItem(idx, u.toMediaItem())
+                        val mc = yos.music.player.code.MediaController.mediaControl
+                        val idx = mc?.currentMediaItemIndex
+                        if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
+                            mc.currentMediaItem?.localConfiguration?.uri == u.uri) {
+                            mc.replaceMediaItem(idx, u.toMediaItem())
                         }
                     }
                     MusicLibrary.updateSongInFullList(u)
@@ -1068,6 +1730,14 @@ class YosPlaybackService : MediaSessionService() {
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    // 尽快取消旧的预热任务：切歌瞬间真实播放和预热可能短暂同时持有同一个
+                    // 共享缓存的同一资源 key，越早取消这个重叠窗口越小
+                    audioPrefetchJob?.cancel()
+                    // 旧曲目已经不再播放，停止继续缓存它的剩余部分；待恢复的旧 seek 恢复任务
+                    // 同样失效，不能在切歌后还对旧曲目的 key 发起缓存
+                    fullTrackCacheJob?.cancel()
+                    fullTrackCacheResumeJob?.cancel()
+                    tagExtractJob?.cancel()
                     cancelNetworkPlaybackRetry()
                     yos.music.player.data.remote.RemoteRetryManager.onTrackChanged(
                         mediaItem?.localConfiguration?.uri?.toString()
@@ -1103,6 +1773,9 @@ class YosPlaybackService : MediaSessionService() {
                                     mediaControl?.currentPosition?.toInt() ?: 0
                                 )
                                 prefetchNextTrack(trackKey ?: "")
+                                // 网络歌曲：持续在后台把这首歌剩余的部分缓存完，
+                                // 不受 ExoPlayer 实时预读窗口（上限几十秒）限制
+                                trackKey?.let { cacheRemainingTrack(it) }
                                 musicPlaying.value = yosItem
                                 MediaViewModelObject.setNowPlayingBackground(
                                     trackKey = yosItem.uri?.toString(),
@@ -1150,12 +1823,32 @@ class YosPlaybackService : MediaSessionService() {
                                 }
                             }
                             // 始终后台提取最新标签（远程文件标签可能已更新），缓存先展示
-                            serviceScope.launch(Dispatchers.IO) { extractAndApplyTags(yosItem) }
+                            tagExtractJob?.cancel()
+                            tagExtractJob = serviceScope.launch(Dispatchers.IO) { extractAndApplyTags(yosItem) }
                         } else {
                             yos.music.player.code.MediaController.onCase(yosItem)
                         }
                     }
                     super.onMediaItemTransition(mediaItem, reason)
+                }
+
+                /**
+                 * 只取元数据、不取内容：比对本地记录的版本指纹与远程当前指纹。
+                 * 不一致时清掉 SimpleCache 里该资源已缓存的音频字节（标签/封面缓存不动，
+                 * 交给紧随其后的 extract 调用重新写入）——下次需要这些字节时会重新下载，
+                 * 这正是 taglib 写标签可能改变文件长度后唯一安全的处理方式。
+                 */
+                private suspend fun checkRemoteIdentityAndInvalidateIfChanged(serverId: String, remotePath: String, uri: String) {
+                    val cachedIdentity = yos.music.player.data.remote.RemoteTagDatabase.getIdentity(uri)
+                    if (cachedIdentity == null) return // 从未记录过，没有比对基准，交给首次提取流程
+                    val current = withContext(Dispatchers.IO) {
+                        runCatching { yos.music.player.data.remote.RemoteServerManager.headMetadata(serverId, remotePath) }
+                            .getOrDefault(yos.music.player.data.remote.RemoteFileIdentity())
+                    }
+                    if (current.isUnknown) return // 请求失败/服务器不支持：静默放弃，不误删好用的缓存
+                    if (yos.music.player.data.remote.RemoteCacheInvalidation.shouldInvalidate(cachedIdentity, current)) {
+                        removeCachedResources(listOf(uri))
+                    }
                 }
 
                 private suspend fun extractAndApplyTags(item: yos.music.player.data.libraries.YosMediaItem) {
@@ -1166,6 +1859,11 @@ class YosPlaybackService : MediaSessionService() {
                         if (!yos.music.player.data.remote.RemoteServerManager.isConnected(serverId)) {
                             yos.music.player.data.remote.RemoteServerManager.connect(serverId)
                         }
+                        // 2026-11-28 起不再在每次切歌时自动做指纹比对清缓存：WebDAV 服务器对
+                        // ETag/Last-Modified 的实现千差万别，一次误判就会把刚缓存好的整曲
+                        // 删掉，表现为「明明缓存完了却显示没缓存、无法编辑」。先保留判定函数
+                        // （checkRemoteIdentityAndInvalidateIfChanged）供将来更谨慎的场景使用，
+                        // 不在这条常规播放路径里调用。
                         val result = yos.music.player.data.remote.RemoteTagExtractor.extract(serverId, path, uri)
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         yos.music.player.data.remote.RemoteTagDatabase.put(uri, yos.music.player.data.remote.CachedTags(
@@ -1307,6 +2005,8 @@ class YosPlaybackService : MediaSessionService() {
                     val uri = player.currentMediaItem?.localConfiguration?.uri
                     if (uri != null && player.playWhenReady && !FadeExo.isPausePending &&
                         retryableNetworkPlaybackFailure(error.errorCode, uri.scheme, error.cause)) {
+                        // 断网重试期间暂停后台尾部扫荡，避免继续占满连接池与主播放抢资源
+                        fullTrackCacheJob?.cancel()
                         networkPlaybackRetry?.cancel()
                         networkRetryUri = uri.toString()
                         val retryDelay = networkPlaybackRetryDelayMs(networkRetryAttempt++)
@@ -1314,6 +2014,9 @@ class YosPlaybackService : MediaSessionService() {
                         networkPlaybackRetry = serviceScope.launch {
                             delay(retryDelay)
                             networkPlaybackRetry = null
+                            withContext(Dispatchers.IO) {
+                                yos.music.player.data.remote.RemoteServerManager.onNetworkRestored()
+                            }
                             // Never resume a paused track or prepare an old song after a switch.
                             if (networkRetryUri == uri.toString() && player.playWhenReady &&
                                 !FadeExo.isPausePending &&
@@ -1379,26 +2082,35 @@ class YosPlaybackService : MediaSessionService() {
                         )
                     ) {
                         saveDataWithDelay()
+                    } else if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
+                        saveStatusOnlyAsync(delayMs = 300)
                     }
                 }
 
             }
         )
 
-        // 听歌统计：每秒累计一次真实聆听的墙钟时间。严格 isPlaying 判定：
-        // 暂停、缓冲、音频焦点被瞬时抢占（如导航播报）与淡出过程都不计入；
-        // 倍速不放大，听一小时记一小时。
+        // 听歌统计 + 轻量级定期进度持久化：
+        // 1. 每秒累计一次真实聆听的墙钟时间（严格 isPlaying 判定）；
+        // 2. 每 5 秒将当前曲目与进度落盘（不重写整个播放队列），确保进程被强杀/adb 更新后
+        //    仍能恢复到当前曲目与最近进度。
         listenDurationJob?.cancel()
         listenDurationJob = serviceScope.launch {
+            var persistTicks = 0
             while (isActive) {
                 delay(1000)
                 val uri = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: continue
                 if (!player.isPlaying) continue
                 if (FadeExo.isPausePending) continue
-                if (!SettingsLibrary.ListenHistory) continue
-                yos.music.player.data.libraries.ListenStatsLibrary.addListenDuration(
-                    uri, 1000L
-                )
+                if (SettingsLibrary.ListenHistory) {
+                    yos.music.player.data.libraries.ListenStatsLibrary.addListenDuration(
+                        uri, 1000L
+                    )
+                }
+                if (++persistTicks >= 5) {
+                    persistTicks = 0
+                    saveStatusOnlyAsync(delayMs = 0)
+                }
             }
         }
 
@@ -1608,7 +2320,12 @@ class YosPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkMonitor()
         focusPlayer = null
+        audioPrefetchJob?.cancel()
+        fullTrackCacheJob?.cancel()
+        fullTrackCacheResumeJob?.cancel()
+        tagExtractJob?.cancel()
         cancelNetworkPlaybackRetry()
         listenDurationJob?.cancel()
         yos.music.player.data.libraries.ListenStatsLibrary.flush()
@@ -1618,13 +2335,14 @@ class YosPlaybackService : MediaSessionService() {
         instance = null
         MediaViewModelObject.isBuffering.value = false
         yos.music.player.data.remote.RemoteRetryManager.clearPlaybackRetries()
-        saveData()
+        saveDataSync()
         mediaSession?.run {
             player.release()
             release()
             mediaSession = null
         }
-        releaseSharedCache()
+        // SimpleCache 保持进程级单例，不在此处 release()：避免 IO 线程仍在读/写缓存时触发
+        // IllegalStateException/SQLiteException 或服务重建时锁死 audio_cache 目录
         FadeExo.cancelAnimator()
         serviceScope.cancel()
         super.onDestroy()
@@ -1632,7 +2350,7 @@ class YosPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         yos.music.player.data.libraries.ListenStatsLibrary.flush()
-        saveData()
+        saveDataSync()
         super.onTaskRemoved(rootIntent)
     }
 

@@ -57,31 +57,41 @@ object SleepTimerManager {
         // 取消旧定时器
         cancelTimer(context, silent = true)
         
+        if (minutes <= 0) return
+        val appContext = context.applicationContext
         // 固定时长模式
         isExtendToSongEnd.value = extendToSongEnd
         isActive.value = true
         shouldShowWarning.value = false
         remainingSeconds.intValue = minutes * 60
         
-        // 使用 AlarmManager 设置精确定时(即使应用休眠也能触发)
-        alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        // 使用 Application Context 获取 AlarmManager，避免在进程级单例中泄漏 Activity
+        alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val triggerTime = System.currentTimeMillis() + (minutes * 60 * 1000L)
         
-        val intent = Intent(context, SleepTimerReceiver::class.java)
+        val intent = Intent(appContext, SleepTimerReceiver::class.java)
         pendingIntent = PendingIntent.getBroadcast(
-            context,
+            appContext,
             1145,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         
-        // 设置精确闹钟(Android 12+ 需要权限)
+        // 设置精确闹钟(Android 12+ 需要权限，捕获 SecurityException 降级为普通闹钟)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager?.canScheduleExactAlarms() == true) {
-            alarmManager?.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerTime,
-                pendingIntent!!
-            )
+            try {
+                alarmManager?.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerTime,
+                    pendingIntent!!
+                )
+            } catch (_: SecurityException) {
+                alarmManager?.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerTime,
+                    pendingIntent!!
+                )
+            }
         } else {
             // 低版本或没有精确闹钟权限,使用普通闹钟
             alarmManager?.setAndAllowWhileIdle(
@@ -92,10 +102,10 @@ object SleepTimerManager {
         }
         
         // 启动UI倒计时(仅用于显示,不影响实际定时)
-        startCountdown(context)
+        startCountdown(appContext)
         
         val extendMsg = if (extendToSongEnd) "(将延长到歌曲播完)" else ""
-        Toast.makeText(context, "将于 $minutes 分钟后退出应用 $extendMsg", Toast.LENGTH_SHORT).show()
+        Toast.makeText(appContext, "将于 $minutes 分钟后退出应用 $extendMsg", Toast.LENGTH_SHORT).show()
     }
     
     /**
@@ -249,6 +259,10 @@ object SleepTimerManager {
         cancelTimer(context, silent = true)
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         Handler(Looper.getMainLooper()).post {
+            // 强杀进程不会触发 Service.onDestroy()/onTaskRemoved()，退出前必须同步落盘
+            runCatching { yos.music.player.code.MediaController.mediaControl?.pause() }
+            runCatching { yos.music.player.data.libraries.ListenStatsLibrary.flush() }
+            runCatching { yos.music.player.code.YosPlaybackService.instance?.saveDataSync() }
             exitProcessNow()
         }
     }

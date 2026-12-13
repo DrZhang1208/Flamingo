@@ -57,18 +57,22 @@ class RoomPlaybackPersistence(context: Context) : PlaybackPersistence {
 
     override suspend fun loadPlayList(): PlayListV1 {
         migrateLegacyPlayListIfNeeded()
-        val main = dao.getQueue(PlaybackQueueType.MAIN).mapNotNull { it.uri }
-        val playingRefs = dao.getQueue(PlaybackQueueType.PLAYING)
-        val sourceRefs = dao.getQueue(PlaybackQueueType.SOURCE)
-        val songsByKey = dao.getSongs(
-            (playingRefs + sourceRefs).mapNotNull { it.storageKey }.distinct()
-        ).associateBy { it.storageKey }
+        return database.withTransaction {
+            val main = dao.getQueue(PlaybackQueueType.MAIN).mapNotNull { it.uri }
+            val playingRefs = dao.getQueue(PlaybackQueueType.PLAYING)
+            val sourceRefs = dao.getQueue(PlaybackQueueType.SOURCE)
+            // 分批查询避开 Android API 23-29 SQLite SQLITE_MAX_VARIABLE_NUMBER (999) 上限崩溃
+            val distinctKeys = (playingRefs + sourceRefs).mapNotNull { it.storageKey }.distinct()
+            val songsByKey = distinctKeys.chunked(900)
+                .flatMap { dao.getSongs(it) }
+                .associateBy { it.storageKey }
 
-        return PlayListV1(
-            mainMusicList = main.ifEmpty { null },
-            playingMusicList = decodeQueue(playingRefs, songsByKey).ifEmpty { null },
-            sourceMusicList = decodeQueue(sourceRefs, songsByKey).ifEmpty { null }
-        )
+            PlayListV1(
+                mainMusicList = main.ifEmpty { null },
+                playingMusicList = decodeQueue(playingRefs, songsByKey).ifEmpty { null },
+                sourceMusicList = decodeQueue(sourceRefs, songsByKey).ifEmpty { null }
+            )
+        }
     }
 
     override suspend fun savePlayStatus(status: PlayStatus) = statusMutex.withLock {

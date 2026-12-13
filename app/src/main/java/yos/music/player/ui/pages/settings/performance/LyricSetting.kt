@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import io.github.alexzhirkevich.cupertino.CupertinoSlider
+import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.code.utils.lrc.LyricsController
@@ -73,32 +74,42 @@ fun LyricSetting(navController: NavController, onBack: (() -> Unit)? = null) =
                             mutableFloatStateOf(SettingsLibrary.LyricTimingOffsetMs.coerceIn(-1_000, 1_000).toFloat())
                         }
                         val context = LocalContext.current
+                        val fontScope = androidx.compose.runtime.rememberCoroutineScope()
                         val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                             if (uri == null) return@rememberLauncherForActivityResult
-                            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "lyrics-font"
-                            val validExtension = name.endsWith(".ttf", true) || name.endsWith(".otf", true)
-                            val length = runCatching {
-                                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-                            }.getOrNull() ?: -1L
-                            if (!validExtension || length > 64L * 1024L * 1024L) {
-                                Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
-                                return@rememberLauncherForActivityResult
-                            }
-                            runCatching {
-                                val target = File(context.filesDir, "lyrics/custom.${name.substringAfterLast('.', "ttf").lowercase()}")
-                                target.parentFile?.mkdirs()
-                                context.contentResolver.openInputStream(uri)?.use { input ->
-                                    target.outputStream().use(input::copyTo)
-                                } ?: error("font stream unavailable")
-                                if (target.length() > 64L * 1024L * 1024L) {
-                                    target.delete()
-                                    error("font exceeds size limit")
+                            fontScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "lyrics-font"
+                                val validExtension = name.endsWith(".ttf", true) || name.endsWith(".otf", true)
+                                val length = runCatching {
+                                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                                }.getOrNull() ?: -1L
+                                if (!validExtension || length > 64L * 1024L * 1024L) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
+                                    }
+                                    return@launch
                                 }
-                                SettingsLibrary.LyricCustomFontPath = target.absolutePath
-                                SettingsLibrary.LyricCustomFontName = name
-                                SettingsLibrary.LyricCustomFontEnabled = true
-                            }.onFailure {
-                                Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
+                                val ok = runCatching {
+                                    val target = File(context.filesDir, "lyrics/custom.${name.substringAfterLast('.', "ttf").lowercase()}")
+                                    target.parentFile?.mkdirs()
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        target.outputStream().use(input::copyTo)
+                                    } ?: error("font stream unavailable")
+                                    if (target.length() > 64L * 1024L * 1024L) {
+                                        target.delete()
+                                        error("font exceeds size limit")
+                                    }
+                                    target.absolutePath
+                                }.getOrNull()
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    if (ok != null) {
+                                        SettingsLibrary.LyricCustomFontPath = ok
+                                        SettingsLibrary.LyricCustomFontName = name
+                                        SettingsLibrary.LyricCustomFontEnabled = true
+                                    } else {
+                                        Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         }
 
@@ -177,7 +188,11 @@ fun LyricSetting(navController: NavController, onBack: (() -> Unit)? = null) =
                         RoundColumn {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable {
-                                    fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-opentype"))
+                                    runCatching {
+                                        fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-opentype"))
+                                    }.onFailure {
+                                        Toast.makeText(context, "未找到可用的文件选择器", Toast.LENGTH_SHORT).show()
+                                    }
                                 }.padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {

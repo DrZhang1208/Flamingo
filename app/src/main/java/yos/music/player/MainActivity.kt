@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -72,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,6 +97,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
+import android.widget.Toast
+import kotlinx.coroutines.withContext
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.PlayerArtworkBridge
 import yos.music.player.ui.widgets.PlayerArtworkBridgeOverlay
@@ -240,8 +244,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     val parentHeight =
                         remember("MainActivity_parentHeight") { mutableIntStateOf(0) }
                     val screenCorner = remember("MainActivity_screenCorner") {
-                        val corner = SettingsLibrary.ScreenCorner.toInt()
-                        if (corner == 0) 1 else corner
+                        val corner = SettingsLibrary.ScreenCorner.toIntOrNull() ?: 1
+                        if (corner <= 0) 1 else corner
                     }
 
                     val scope = rememberCoroutineScope()
@@ -268,6 +272,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         // 迷你条收起态平移到侧栏右侧、上滑展开时滑回全宽
                         val isLandscapeNow = isLandscape()
 
+                        // 横屏刘海/挖孔：foundation 响应式 insets（旋转/分发即时更新；
+                        // 之前的 ViewTreeObserver 方案在启动即横屏时会读到未分发的旧值）
+                        val displayCutout = WindowInsets.displayCutout
+                        val cutoutLeftPx = displayCutout.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
+                        val cutoutRightPx = displayCutout.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
+                        // 对称安全距离：无论摄像头落在哪一侧，横屏左右两侧都取两侧最大值
+                        // 激活，内容不再需要关心挖孔方向
+                        val landscapeSafeInset = with(density) {
+                            if (isLandscapeNow) maxOf(cutoutLeftPx, cutoutRightPx).toDp() else 0.dp
+                        }
+                        // 侧栏内容缩进：安全距离抵扣图标自带的 24dp 起始内边距（留 6dp 间隙），
+                        // 全额让位会显得过大的空白
+                        val landscapeRailInset = (landscapeSafeInset - 18.dp).coerceAtLeast(0.dp)
+                        val landscapeContentEndInset = landscapeSafeInset
+
                         val navHeight = remember("MainActivity_navHeight") {
                             with(density) {
                                 height.intValue.toDp().plus(miniPlayerHeight)
@@ -280,6 +299,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             dampingRatio = 1f,
                             visibilityThreshold = 0.001f
                         )
+                        DisposableEffect(navController) {
+                            yos.music.player.ui.widgets.basic.SongMetadataEditorHost.bindNavController(
+                                navController = navController,
+                                closeNowPlaying = {
+                                    scope.launch {
+                                        offsetY.animateTo(0f, animationSpec = navSpec)
+                                    }
+                                }
+                            )
+                            onDispose {
+                                yos.music.player.ui.widgets.basic.SongMetadataEditorHost.unbindNavController(navController)
+                            }
+                        }
                         // Match the critically damped cover-to-lyrics motion, with
                         // a responsive nonlinear transition for mini-to-full travel.
                         val playerOpenSpec = spring<Float>(
@@ -442,21 +474,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             ) {
                                 // 主界面本体
                                 SharedTransitionLayout {
-                                    YosWrapper {
-                                        BackHandler(showNowPlaying.value) {
-                                            // println("isVisible: ${showNowPlaying.value}, nowPageNowPlaying.value: ${nowPageNowPlaying.value}")
-                                            if (nowPageNowPlaying.value != Album) {
-                                                nowPageNowPlaying.value =
-                                                    Album
-                                            } else {
-                                                scope.launch {
-                                                    // scaffoldState.bottomSheetState.partialExpand()
-                                                    offsetY.animateTo(0f, animationSpec = navSpec)
-                                                }
-                                            }
-                                        }
-                                    }
-
+                                    // 横屏右缘安全边距下发：右缘内容元素自行消费，
+                                    // 横向滚动区块不消费保持全宽
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        yos.music.player.ui.theme.LocalLandscapeEndInset provides landscapeSafeInset
+                                    ) {
                                     YosWrapper {
                                         val offsetSpec = spring<IntOffset>(stiffness = 300f, dampingRatio = 0.85f)
                                         AnimatedNavHost(
@@ -470,10 +492,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                         Modifier
                                                     }
                                                 )
-                                                // 横屏避开左侧导航栏
+                                                // 横屏避开左侧导航栏；右侧不整体 padding（页面背景需铺满全宽，
+                                                // 否则露出主 Surface 纯白底）——右缘元素消费 LocalLandscapeEndInset
                                                 .then(
                                                     if (isLandscapeNow) {
-                                                        Modifier.padding(start = SideNavigatorWidth)
+                                                        Modifier.padding(
+                                                            start = landscapeRailInset + SideNavigatorWidth
+                                                        )
                                                     } else {
                                                         Modifier
                                                     }
@@ -547,6 +572,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
                                             composable(UI.ListenStats) {
                                                 ListenStatsPage(navController)
+                                            }
+
+                                            composable(UI.EditMetadata) {
+                                                yos.music.player.ui.widgets.basic.SongMetadataEditPage(navController)
                                             }
 
                                             composable(UI.AlbumInfo) {
@@ -664,8 +693,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                             val library =
                                                 context.getString(R.string.page_library_title)
                                             when (it) {
-                                                // 设置不是 pager 页，直接整页路由
-                                                settingsLabel -> navController.toUI(UI.Settings.Main)
+                                                // 设置不是 pager 页，直接整页路由。已在设置主页时重复点击
+                                                // 不重播进入动画；在设置子页时退回设置主页而非再压一层
+                                                settingsLabel -> when (navController.currentDestination?.route) {
+                                                    UI.Settings.Main -> Unit
+                                                    else -> if (!navController.popBackStack(
+                                                            UI.Settings.Main, inclusive = false)
+                                                    ) navController.toUI(UI.Settings.Main)
+                                                }
 
                                                 else -> if (route.value == UI.HomePage) {
                                                     scope.launch {
@@ -723,13 +758,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        // 横屏左侧栏渐变：左缘实色向右淡出（镜像底栏"下实上淡"）
-                                        val railBrush = remember(color, density) {
+                                        // 横屏左侧栏渐变：左缘实色向右淡出（镜像底栏"下实上淡"）；
+                                        // 端点随栏宽（含挖孔让位增量）同步
+                                        val railBrush = remember(color, density, landscapeRailInset) {
                                             Brush.horizontalGradient(
                                                 0f to color,
                                                 0.55f to color.copy(alpha = 0.6f),
                                                 1f to Color.Transparent,
-                                                endX = with(density) { SideNavigatorWidth.toPx() }
+                                                endX = with(density) { (SideNavigatorWidth + landscapeRailInset).toPx() }
                                             )
                                         }
                                         // 背景
@@ -740,8 +776,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(bottomMaskHeight)
-                                                // 横屏遮罩与通栏迷你条同区（内容区宽），不横穿侧栏
-                                                .padding(start = if (isLandscapeNow) SideNavigatorWidth else 0.dp)
+                                                // 横屏遮罩与通栏迷你条同区（内容区宽），不横穿侧栏；
+                                                // 与内容区同步让位刘海
+                                                .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp)
                                                 .background(bottomBarBrush)
                                         )
                                         if (SettingsLibrary.BarBlurEffect) {
@@ -758,7 +795,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(bottomMaskHeight)
-                                                        .padding(start = if (isLandscapeNow) SideNavigatorWidth else 0.dp)
+                                                        .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp)
                                                         .graphicsLayer {
                                                             alpha = blurAlpha.value
                                                             compositingStrategy =
@@ -794,7 +831,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                 modifier = Modifier
                                                     .align(Alignment.CenterStart)
                                                     .fillMaxHeight()
-                                                    .width(SideNavigatorWidth)
+                                                    // 栏宽随让位增长：文字可用宽度与原样式一致，不换行
+                                                    .width(SideNavigatorWidth + landscapeRailInset)
                                                     .background(railBrush)
                                             ) {
                                                 // 侧栏与内容之间的竖线，与分栏竖线同源
@@ -805,6 +843,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                     nowLabel = { nowLabel.value },
                                                     onLabelChange = onTabSelected,
                                                     items = navItems,
+                                                    // 栏本体保持原样式（渐变从屏幕左缘开始），
+                                                    // 仅图标+文字缩进避开挖孔
+                                                    contentStartInset = landscapeRailInset,
                                                     modifier = Modifier
                                                 )
                                             }
@@ -821,6 +862,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                         }
                                     }
                                 }
+                                    } // CompositionLocalProvider 横屏右缘安全边距
                             }
 
                             // 弹窗
@@ -934,7 +976,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                             // 横屏让位侧栏：形状左缘随展开从侧栏宽平滑收拢到 0，
                                             // 与竖屏共用同一套逐帧变形形状（纯绘制相位，零重排）
                                             val railInset = if (isLandscapeNow)
-                                                SideNavigatorWidth.toPx() * (1f - yosBottomSheetConfig.progress) else 0f
+                                                (landscapeRailInset + SideNavigatorWidth).toPx() * (1f - yosBottomSheetConfig.progress) else 0f
 
                                             if (yosBottomSheetConfig.barShowCorner) {
                                                 shape = YosRoundedCornerShape(
@@ -959,7 +1001,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                     compositingStrategy = CompositingStrategy.Offscreen
                                                     clip = true
                                                     val railInset = if (isLandscapeNow)
-                                                        SideNavigatorWidth.toPx() * (1f - yosBottomSheetConfig.progress) else 0f
+                                                        (landscapeRailInset + SideNavigatorWidth).toPx() * (1f - yosBottomSheetConfig.progress) else 0f
                                                     shape = YosRoundedCornerShape(
                                                         roundSize = yosBottomSheetConfig.barShapeValue.dp,
                                                         mSize = Size(
@@ -1060,14 +1102,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                             // 同款效果）；下方 padding 只负责让内容行让位侧栏
                                                             .drawBehind {
                                                                 val inset = if (isLandscapeNow)
-                                                                    SideNavigatorWidth.toPx() * (1f - yosBottomSheetConfig.progress) else 0f
+                                                                    (landscapeRailInset + SideNavigatorWidth).toPx() * (1f - yosBottomSheetConfig.progress) else 0f
                                                                 drawRect(
                                                                     color = color,
                                                                     topLeft = Offset(inset, 0f),
                                                                     size = Size(size.width - inset, size.height)
                                                                 )
                                                             }
-                                                            .padding(start = if (isLandscapeNow) SideNavigatorWidth else 0.dp)
+                                                            // 迷你条内容：左侧让位侧栏+刘海，右侧让位刘海（背景白卡仍通栏，仅内容缩进）
+                                                            .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp,
+                                                                end = if (isLandscapeNow) landscapeContentEndInset else 0.dp)
                                                     ) {
                                                         Box(
                                                             modifier = Modifier
@@ -1250,6 +1294,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                             destination = { artworkBridge.expandedEndpoint },
                                             modifier = Modifier.fillMaxSize()
                                         )
+                                        // 必须条件挂载而非长期驻留 BackHandler(enabled = ...)：
+                                        // OnBackPressedDispatcher 按注册时间 LIFO 调度，长期驻留的 BackHandler
+                                        // 即使代码写在后面，也会排在后打开的 NavHost 页面（如编辑信息页）之下。
+                                        // 仅在 showNowPlaying 为 true 时挂载，保证每次展开播放页都注册到栈顶。
+                                        if (showNowPlaying.value) {
+                                            BackHandler {
+                                                if (nowPageNowPlaying.value != Album) {
+                                                    nowPageNowPlaying.value = Album
+                                                } else {
+                                                    scope.launch {
+                                                        offsetY.animateTo(0f, animationSpec = navSpec)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1276,14 +1335,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val requestPermissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { permissions ->
-            val isGranted = permissions.entries.all { it.value }
-            if (isGranted) {
-                // Load music list here
-                loadMusic(context, enforce = true)
-                sendBroadcast(Intent("yos.music.player.BLUETOOTH_STATUS_REFRESH"))
+            val audioPerm = if (hasScopedStorageWithMediaTypes()) {
+                Manifest.permission.READ_MEDIA_AUDIO
             } else {
-                // Set music list to empty if permission is denied
-                // mainMusicList.value = mutableListOf()
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            val audioGranted = permissions[audioPerm] == true ||
+                ContextCompat.checkSelfPermission(context, audioPerm) == PackageManager.PERMISSION_GRANTED
+            if (audioGranted) {
+                loadMusic(context, enforce = true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                permissions[Manifest.permission.BLUETOOTH_CONNECT] == true) {
+                sendBroadcast(Intent("yos.music.player.BLUETOOTH_STATUS_REFRESH"))
             }
         }
 
@@ -1292,26 +1356,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
                 var permissions = emptyArray<String>()
 
-                if ((hasScopedStorageWithMediaTypes()
-                            && ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.READ_MEDIA_AUDIO
-                    ) != PackageManager.PERMISSION_GRANTED)
-                    /*|| (!hasScopedStorageV2()
-                            && ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                    ) != PackageManager.PERMISSION_GRANTED)*/
-                    || (!hasScopedStorageWithMediaTypes()
-                            && ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.READ_EXTERNAL_STORAGE
-                    ) != PackageManager.PERMISSION_GRANTED)
-                ) {
-                    permissions += arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-
-                    if (hasScopedStorageWithMediaTypes()) {
-                        permissions += arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+                if (hasScopedStorageWithMediaTypes()) {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        permissions += Manifest.permission.READ_MEDIA_AUDIO
+                    }
+                } else {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                        permissions += Manifest.permission.READ_EXTERNAL_STORAGE
                     }
                 }
 
@@ -1336,10 +1387,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun loadMusic(context: Context, enforce: Boolean = false) {
         val needRefresh = SettingsLibrary.RefreshEveryTime
         if (needRefresh || enforce) {
-            mediaViewModel.viewModelScope.launch(Dispatchers.IO) {
-                // Application中已还原，这里算是后台扫描
-                // mainMusicList.value = MusicScanner(context).getMusicList()
-                MusicLibrary.scanMedia(context)
+            val appContext = context.applicationContext
+            mediaViewModel.viewModelScope.launch(Dispatchers.Main) {
+                val scanningToast = Toast.makeText(
+                    appContext,
+                    R.string.tip_scanning,
+                    Toast.LENGTH_SHORT
+                )
+                scanningToast.show()
+                val scanned = withContext(Dispatchers.IO) {
+                    runCatching { MusicLibrary.scanMedia(appContext) }
+                }
+                scanningToast.cancel()
+                if (scanned.isSuccess) {
+                    val size = MediaController.mainMusicList.size
+                    val msg = if (size == 0) {
+                        appContext.getString(R.string.tip_no_song)
+                    } else {
+                        appContext.getString(R.string.tip_scan_finished, size)
+                    }
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(appContext, "媒体库刷新失败", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

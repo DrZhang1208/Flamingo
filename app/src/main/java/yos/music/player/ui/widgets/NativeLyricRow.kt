@@ -38,6 +38,8 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+internal const val BACKGROUND_VOCAL_FONT_SCALE = 0.78f
+
 internal data class NativeLyricGlyph(
     val left: Float, val right: Float, val top: Float, val bottom: Float,
     val motion: NativeWordMotion, val whitespace: Boolean,
@@ -50,7 +52,10 @@ internal data class NativeLyricGlyph(
     val emphasisWordWidth: Float = right - left,
     val textEnd: Int = textOffset + 1,
     val inkLeft: Float = left, val baseline: Float = bottom,
-    val independentInk: Boolean = false
+    val independentInk: Boolean = false,
+    /** 本行意义上的长音（见 [nativeEmphaticNotes]），只在排版时算一次 */
+    val emphatic: Boolean = false,
+    val visualLine: Int = 0
 )
 
 internal data class NativeLyricVisualRow(val glyphs: List<NativeLyricGlyph>, val left: Float,
@@ -82,7 +87,7 @@ internal data class NativeLyricParagraph(val layout: TextLayoutResult, val glyph
     }
     val lastNoteEnd = glyphs.maxOfOrNull { it.motion.endMs } ?: 0f
     val emphasisQuietAfterMs = maxOf(quietAfterMs, glyphs.asSequence()
-        .filter { !it.whitespace && !it.rtl }
+        .filter { !it.whitespace && !it.rtl && it.emphatic }
         .maxOfOrNull {
             nativeTtmlEmphasisEndMs(it.emphasisMotion.startMs, it.emphasisMotion.endMs,
                 it.emphasisCount, it.emphasisMotion.endMs >= lastNoteEnd - 1f)
@@ -90,6 +95,34 @@ internal data class NativeLyricParagraph(val layout: TextLayoutResult, val glyph
 }
 
 private val nativeLatinWords = Regex("[\\p{IsLatin}\\p{M}\\p{N}]+(?:['’\\-][\\p{IsLatin}\\p{M}\\p{N}]+)*")
+
+private const val EMPHASIS_MEDIAN_RATIO = 1.8f
+private const val EMPHASIS_MIN_SYLLABLE_MS = 600f
+
+/**
+ * 哪些音算长音（以 emphasisMotion 为单位：中文一个 token，拉丁文一个整词）：
+ * 1. 时长 ≥ 1s；
+ * 2. 本行至少 3 个音时，还要 ≥ 本行中位时长 × 1.8——慢歌里人人都超 1s 时不再全行发光；
+ * 3. 拼接自多个音节的词，至少有一个音节自身 ≥ 600ms，
+ *    三个短音节凑够 1s 的词不算长音（与中文逐字标准一致）。
+ */
+internal fun nativeEmphaticNotes(glyphs: List<NativeLyricGlyph>): Set<NativeWordMotion> {
+    val units = glyphs.asSequence().filter { !it.whitespace }.groupBy { it.emphasisMotion }
+    if (units.isEmpty()) return emptySet()
+    val durations = units.keys.map { it.endMs - it.startMs }.sorted()
+    val median = if (durations.size % 2 == 1) durations[durations.size / 2]
+        else (durations[durations.size / 2 - 1] + durations[durations.size / 2]) / 2f
+    return units.filter { (note, members) ->
+        val duration = note.endMs - note.startMs
+        // 音节 = 源 token，裁剪到词范围内（一个 token 含多词时只算本词部分）
+        val longestSyllable = members.maxOf {
+            minOf(it.motion.endMs, note.endMs) - maxOf(it.motion.startMs, note.startMs)
+        }
+        duration >= NATIVE_TTML_MIN_NOTE_MS &&
+            (durations.size < 3 || duration >= median * EMPHASIS_MEDIAN_RATIO) &&
+            longestSyllable >= EMPHASIS_MIN_SYLLABLE_MS
+    }.keys
+}
 
 /** Before layout, source-token bounds also cover words joined across syllable tokens. */
 internal fun nativeLyricEmphasisEndMs(tokens: List<YosLyricToken>): Float {
@@ -154,7 +187,8 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
                 rtl = layout.getBidiRunDirection(offset) == ResolvedTextDirection.Rtl, textOffset = offset,
                 textEnd = (startOffset + range.last + 1).coerceAtMost(text.length),
                 inkLeft = left, baseline = layout.getLineBaseline(visualLine),
-                independentInk = token.text.substring(range.first, range.last + 1).any { it.code in 33..126 })
+                independentInk = token.text.substring(range.first, range.last + 1).any { it.code in 33..126 },
+                visualLine = visualLine)
         }
         // A source word can span spaces and visual lines. Allocate its sweep over
         // measured advances while keeping one uplift envelope for the whole word.
@@ -196,9 +230,12 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
                 terminal = end >= lastNoteEnd - 1f),
             emphasisIndex = order, emphasisCount = indices.size, emphasisWordWidth = wordWidth)
     }
+    val emphatic = nativeEmphaticNotes(glyphs)
+    for (index in glyphs.indices) if (glyphs[index].emphasisMotion in emphatic)
+        glyphs[index] = glyphs[index].copy(emphatic = true)
     // Split whitespace at its centre and let each half move with its neighbour.
     // Cuts now fall in empty space, preserving j/f overhangs and word-edge ink.
-    val spaced = glyphs.groupBy { it.top }.values.flatMap { row ->
+    val spaced = glyphs.groupBy { it.visualLine }.values.flatMap { row ->
         val ordered = row.sortedBy { it.left }
         ordered.flatMapIndexed { index, glyph ->
             if (!glyph.whitespace) listOf(glyph) else {
@@ -214,7 +251,8 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
                     emphasisCenterX = (before ?: after)?.emphasisCenterX ?: glyph.emphasisCenterX,
                     emphasisIndex = (before ?: after)?.emphasisIndex ?: glyph.emphasisIndex,
                     emphasisCount = (before ?: after)?.emphasisCount ?: glyph.emphasisCount,
-                    emphasisWordWidth = (before ?: after)?.emphasisWordWidth ?: glyph.emphasisWordWidth),
+                    emphasisWordWidth = (before ?: after)?.emphasisWordWidth ?: glyph.emphasisWordWidth,
+                    emphatic = (before ?: after)?.emphatic ?: false),
                     glyph.copy(left = middle, highlightStart = fraction,
                         upliftMotion = (after ?: before)?.upliftMotion ?: glyph.upliftMotion,
                         independentInk = (after ?: before)?.independentInk ?: false,
@@ -223,21 +261,23 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
                         emphasisCenterX = (after ?: before)?.emphasisCenterX ?: glyph.emphasisCenterX,
                         emphasisIndex = (after ?: before)?.emphasisIndex ?: glyph.emphasisIndex,
                         emphasisCount = (after ?: before)?.emphasisCount ?: glyph.emphasisCount,
-                        emphasisWordWidth = (after ?: before)?.emphasisWordWidth ?: glyph.emphasisWordWidth))
+                        emphasisWordWidth = (after ?: before)?.emphasisWordWidth ?: glyph.emphasisWordWidth,
+                        emphatic = (after ?: before)?.emphatic ?: false))
             }
         }
     }
     // Sort by visual coordinates, not logical order, so RTL clips partition the surface too.
-    val partitioned = spaced.groupBy { it.top }.values.flatMap { row ->
+    val partitioned = spaced.groupBy { it.visualLine }.values.flatMap { row ->
         val ordered = row.sortedBy { it.left }
+        val lineIdx = ordered.first().visualLine.coerceIn(0, (layout.lineCount - 1).coerceAtLeast(0))
         ordered.mapIndexed { index, glyph ->
-            glyph.copy(left = if (index == 0) layout.getLineLeft(layout.getLineForVerticalPosition(glyph.top))
+            glyph.copy(left = if (index == 0) layout.getLineLeft(lineIdx)
                 else (ordered[index - 1].right + glyph.left) / 2f,
-                right = if (index == ordered.lastIndex) layout.getLineRight(layout.getLineForVerticalPosition(glyph.top))
+                right = if (index == ordered.lastIndex) layout.getLineRight(lineIdx)
                 else (glyph.right + ordered[index + 1].left) / 2f)
         }
     }
-    val rows = partitioned.groupBy { it.top }.values.map { row ->
+    val rows = partitioned.groupBy { it.visualLine }.values.map { row ->
         NativeLyricVisualRow(row, row.first().left, row.last().right,
             row.maxOf { it.right - it.left } * 1.2f, row.count { it.rtl } > row.size / 2)
     }
@@ -251,7 +291,9 @@ private fun NativeLyricGlyph.highlightProgress(timeMs: Float): Float =
 internal fun DrawScope.drawNativeLyricParagraph(
     paragraph: NativeLyricParagraph, timeMs: Float, bright: Color, dim: Color,
     upliftPx: Float, highlight: Boolean = true, feathered: Boolean = true,
-    lineHighlight: NativeLineHighlight? = null, ttmlEffects: Boolean = false, effectStrength: Float = 1f
+    lineHighlight: NativeLineHighlight? = null, ttmlEffects: Boolean = false, effectStrength: Float = 1f,
+    // 长音强调（辉光/放大/上浮）。ttmlEffects 只管拉丁词独立着墨，强调另需显式逐字时长。
+    emphasis: Boolean = ttmlEffects
 ) {
     if (lineHighlight != null) {
         // Line-only lyrics share one colour across all wrapped fragments. Keep
@@ -270,7 +312,7 @@ internal fun DrawScope.drawNativeLyricParagraph(
     // Settled rows have one colour and one vertical offset. Draw the shaped
     // paragraph once instead of clipping/redrawing it for each visual row/word.
     // Emphasis tails can outlive the note, so wait for their envelope too.
-    val settledAfterMs = if (ttmlEffects && highlight && effectStrength > 0f)
+    val settledAfterMs = if (emphasis && highlight && effectStrength > 0f)
         paragraph.emphasisQuietAfterMs else paragraph.quietAfterMs
     if (timeMs <= paragraph.quietBeforeMs || timeMs >= settledAfterMs) {
         val finished = timeMs >= settledAfterMs
@@ -280,6 +322,7 @@ internal fun DrawScope.drawNativeLyricParagraph(
     }
     for (row in paragraph.rows) {
         val glyphs = row.glyphs
+        if (glyphs.isEmpty() || row.right <= row.left) continue
         val feather = if (feathered) max(row.feather, 8.dp.toPx()) else 0.1f
         var cursor = if (row.rtl) row.right else row.left
         if (highlight) for (glyph in glyphs) {
@@ -308,7 +351,7 @@ internal fun DrawScope.drawNativeLyricParagraph(
             val note = first.emphasisMotion
             val noteDuration = note.endMs - note.startMs
             // Keep joined RTL scripts on their existing shaped-word path.
-            val emphasize = ttmlEffects && highlight && effectStrength > 0f && !first.rtl &&
+            val emphasize = emphasis && first.emphatic && highlight && effectStrength > 0f && !first.rtl &&
                 noteDuration >= NATIVE_TTML_MIN_NOTE_MS
             val separateInk = ttmlEffects && first.independentInk && !first.rtl
             var end = index + 1
@@ -357,7 +400,7 @@ private fun NativeLyricText(
     tokens: List<YosLyricToken>, style: TextStyle, measurer: TextMeasurer,
     time: () -> Float, bright: Color, dim: Color, staticText: Boolean,
     highlight: Boolean, feathered: Boolean, uplift: Boolean,
-    lineHighlight: NativeLineHighlight?, ttmlEffects: Boolean, feedback: () -> Float
+    lineHighlight: NativeLineHighlight?, ttmlEffects: Boolean, emphasis: Boolean, feedback: () -> Float
 ) {
     val cache = remember { NativeParagraphCache() }
     val preparedCache = LocalNativeLyricRenderCache.current
@@ -382,7 +425,8 @@ private fun NativeLyricText(
                     // while individual word rise/stroke blend gently back to the baseline.
                     drawNativeLyricParagraph(paragraph, timeRef.value(), bright, lerp(dim, bright, held),
                         if (uplift) risePx * 0.5f * (1f - held) else 0f,
-                        highlight, feathered, lineHighlight, ttmlEffects, effectStrength = 1f - held)
+                        highlight, feathered, lineHighlight, ttmlEffects, effectStrength = 1f - held,
+                        emphasis = emphasis)
                 }
             }
         }
@@ -445,10 +489,13 @@ internal fun NativeLyricRow(
     }
     val alpha = if (animationsEnabled) animatedAlpha else if (active || staticText || !past) 1f else 0.3f
     val scale = SettingsLibrary.LyricFontScale.coerceIn(0.8f, 1.2f)
-    val side = line.otherSide || line.agent == "bg"
-    val style = mainTextStyle(fontFamily, SettingsLibrary.LyricFontSize * scale)
+    val isBg = line.isBackground
+    val side = line.otherSide
+    val rowFontSize = SettingsLibrary.LyricFontSize * scale * if (isBg) BACKGROUND_VOCAL_FONT_SCALE else 1f
+    val style = mainTextStyle(fontFamily, rowFontSize)
         .copy(textAlign = if (side) TextAlign.End else TextAlign.Start)
     val lineByLine = !SettingsLibrary.EnableWordByWordLyric || !line.hasWordTiming
+    val rowMainColor = if (isBg) mainColor.copy(alpha = mainColor.alpha * 0.78f) else mainColor
     val lineHighlight = remember(lineByLine, line.startMs, nextStart, nextIsCountdown) {
         if (lineByLine) nativePlaybackLineHighlight(line.startMs, nextStart, nextIsCountdown) else null
     }
@@ -493,7 +540,7 @@ internal fun NativeLyricRow(
         .hoverable(interactionSource, enabled = feedbackEnabled)
         .combinedClickable(enabled = interactionEnabled, indication = null, interactionSource = interactionSource,
             onClick = onClick, onLongClick = onLongClick)
-        .padding(top = 10.dp, bottom = 14.dp)) {
+        .padding(top = if (isBg) 2.dp else 10.dp, bottom = if (isBg) 10.dp else 14.dp)) {
         if (line.isCountdown) {
             Canvas(Modifier.fillMaxWidth().height(40.dp)) {
                 drawNativeCountdown(time(), line.startMs, end, mainColor)
@@ -503,13 +550,15 @@ internal fun NativeLyricRow(
                 val playbackAlpha = if (staticText || lineByLine) 1f else alpha
                 this.alpha = playbackAlpha + (1f - playbackAlpha) * feedback.value
             }) {
-                NativeLyricText(tokens, style, measurer, time, mainColor, mainColor.copy(alpha = 0.28f),
-                    staticText, highlight, feathered, uplift, lineHighlight, line.hasWordTiming,
+                NativeLyricText(tokens, style, measurer, time, rowMainColor, rowMainColor.copy(alpha = 0.28f),
+                    staticText, highlight, feathered, uplift, lineHighlight,
+                    ttmlEffects = line.hasWordTiming && !lineByLine,
+                    emphasis = line.ttmlEffects && !lineByLine,
                     feedback = { feedback.value })
             }
             // Apple Music 行序：原文 → 罗马音 → 翻译；样式与翻译一致（恒定低亮度、不参与强调动画）
             if (showRomaji && line.romaji.isNotBlank()) {
-                Text(line.romaji, fontSize = (SettingsLibrary.TranslationFontSize * scale).sp,
+                Text(trimLeadingLyricSpaces(line.romaji), fontSize = (SettingsLibrary.TranslationFontSize * scale).sp,
                     lineHeight = (SettingsLibrary.TranslationFontSize * scale + 5f).sp,
                     color = subColor.copy(alpha = subColor.alpha * 0.35f),
                     fontFamily = fontFamily, fontWeight = style.fontWeight,
@@ -517,7 +566,7 @@ internal fun NativeLyricRow(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
             }
             if (showTranslation && line.translation.isNotBlank()) {
-                Text(line.translation, fontSize = (SettingsLibrary.TranslationFontSize * scale).sp,
+                Text(trimLeadingLyricSpaces(line.translation), fontSize = (SettingsLibrary.TranslationFontSize * scale).sp,
                     lineHeight = (SettingsLibrary.TranslationFontSize * scale + 5f).sp,
                     color = subColor.copy(alpha = subColor.alpha * 0.35f),
                     fontFamily = fontFamily, fontWeight = style.fontWeight,

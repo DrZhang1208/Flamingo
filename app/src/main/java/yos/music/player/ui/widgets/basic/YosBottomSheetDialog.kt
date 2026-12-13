@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.theme.dialogBack
+import yos.music.player.ui.theme.dialogBackDark
 import yos.music.player.ui.theme.withNight
 
 /** Actual painted Surface colour, including inherited Material tonal elevation. */
@@ -105,7 +107,7 @@ private fun YosBottomSheetDialog(
     val scope = rememberCoroutineScope()
     val elasticLimit = with(LocalDensity.current) { 48.dp.toPx() }
     val elastic = remember(scope, elasticLimit) { DialogElasticMotion(scope, elasticLimit) }
-    val containerColor = Color.White withNight Color.Black
+    val containerColor = dialogBack withNight dialogBackDark
 
     ModalBottomSheet(
         // Translate above Material's Surface clipping, so the entire sheet outline
@@ -162,12 +164,9 @@ private fun YosBottomSheetDialog(
                 /*.navigationBarsPadding()*/,
                 color = containerColor,
                 contentColor = Color.Black withNight Color.White,
+                tonalElevation = 0.dp,
                 content = {
-                    val scheme = MaterialTheme.colorScheme
-                    val paintedColor = if (containerColor == scheme.surface && LocalTonalElevationEnabled.current)
-                        scheme.surfaceColorAtElevation(LocalAbsoluteTonalElevation.current)
-                    else containerColor
-                    CompositionLocalProvider(LocalDialogContainerColor provides paintedColor) {
+                    CompositionLocalProvider(LocalDialogContainerColor provides containerColor) {
                         Column(
                             Modifier
                                 .fillMaxWidth()

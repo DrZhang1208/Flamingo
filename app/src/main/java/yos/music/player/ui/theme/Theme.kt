@@ -22,6 +22,15 @@ private val DarkColorScheme = darkColorScheme(
     onBackground = background,
     surface = backgroundDark,
     onSurface = background,
+    surfaceVariant = Color(0xFF1C1C1E),
+    onSurfaceVariant = Color(0xFFB8B8BE),
+    // 禁用 Material3 tonalElevation 自动叠加 primary 染色，避免弹窗/卡片在深浅模式下泛粉
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFF0A0A0C),
+    surfaceContainerLow = Color(0xFF121214),
+    surfaceContainer = Color(0xFF18181A),
+    surfaceContainerHigh = Color(0xFF1E1E22),
+    surfaceContainerHighest = Color(0xFF26262A),
     secondary = settingBackDark,
     onSecondary = settingContainerBackDark
 )
@@ -32,6 +41,15 @@ private val LightColorScheme = lightColorScheme(
     onBackground = backgroundDark,
     surface = background,
     onSurface = backgroundDark,
+    surfaceVariant = Color(0xFFF2F2F7),
+    onSurfaceVariant = Color(0xFF5A5A60),
+    // 禁用 Material3 tonalElevation 自动叠加 primary 染色，避免弹窗/卡片在浅色模式下泛粉
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF7F7FA),
+    surfaceContainer = Color(0xFFF2F2F7),
+    surfaceContainerHigh = Color(0xFFECECF2),
+    surfaceContainerHighest = Color(0xFFE5E5EC),
     secondary = settingBack,
     onSecondary = settingContainerBack
 )

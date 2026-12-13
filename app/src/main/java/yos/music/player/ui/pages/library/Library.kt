@@ -151,7 +151,7 @@ private fun LibraryPortrait(navController: NavController) =
                             icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
                             label = targetTitle
                         ) {
-                            LibraryObject.setTargetListWithTitle(targetTitle, targetList)
+                            LibraryObject.setTargetListWithTitle(targetTitle, targetList, yos.music.player.data.objects.LibraryListKind.SONGS)
                             navController.toUI(UI.NormalMusic)
                         }
                     }
@@ -175,7 +175,7 @@ private fun LibraryLandscape(
     val stack = remember {
         // 数据源在事件期/初始化期设置，避免组合期副作用
         if (initialPane == LibrarySectionPane.Songs) {
-            LibraryObject.setTargetListWithTitle(songsTitle, songs)
+            LibraryObject.setTargetListWithTitle(songsTitle, songs, yos.music.player.data.objects.LibraryListKind.SONGS)
         }
         mutableStateListOf(
             when (initialPane) {
@@ -203,7 +203,7 @@ private fun LibraryLandscape(
     }
     val select: (LibraryPane) -> Unit = { pane ->
         if (pane is LibraryPane.Songs) {
-            LibraryObject.setTargetListWithTitle(songsTitle, songs)
+            LibraryObject.setTargetListWithTitle(songsTitle, songs, yos.music.player.data.objects.LibraryListKind.SONGS)
         }
         panePushing = true
         stack.clear()
@@ -292,7 +292,7 @@ private fun LibraryLandscape(
                     LibraryPane.Playlists -> PlayLists(
                         navController,
                         onOpenPlaylist = { title, list ->
-                            LibraryObject.setTargetListWithTitle(title, list)
+                            LibraryObject.setTargetListWithTitle(title, list, yos.music.player.data.objects.LibraryListKind.PLAYLIST)
                             pushDetail(LibraryPane.PlaylistSongs(title))
                         }
                     )

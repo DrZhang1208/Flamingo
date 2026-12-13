@@ -57,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.ViewCompat
@@ -117,6 +118,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.ripple
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -136,6 +138,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -389,6 +392,14 @@ fun NowPlaying(
             derivedStateOf { artworkBridge.progress() == 0f }
         }
         val controlsHeightPx = remember { mutableIntStateOf(0) }
+        // 悬浮工具行定位用的两个实测值（root 坐标，px；-1 = 尚未测得）：
+        // 进度条触摸区顶边、控件 overlay 底边。工具行贴 overlay 底边对齐，
+        // 上移两者之差即到达进度条顶边，不依赖控件内部结构与 padding。
+        val seekTrackTopInRoot = remember { mutableFloatStateOf(-1f) }
+        val overlayBottomInRoot = remember { mutableFloatStateOf(-1f) }
+        // 控件面板是否仍在组合中（含 200ms 退出动画）：触摸屏蔽层跟随它，
+        // 而不是跟随 showControl——否则淡出期间点面板会穿透到歌词
+        val controlsPresent = remember { mutableStateOf(false) }
         val window = playerWindowLayout(maxWidth.value, windowHeight)
         val compactWindow = window.compact
         val splitWindow = window.split
@@ -415,14 +426,20 @@ fun NowPlaying(
         val mainTopPadding = if (compactWindow) 8.dp else 22.dp
         val mainContentHeight = (maxHeight - with(density) { statusBarTopPx.toDp() } - mainTopPadding)
             .coerceAtLeast(0.dp)
-        val preferredAlbumHeight = mainContentHeight * if (splitWindow) 1f else if (compactWindow)
-            (1f - 220f / windowHeight).coerceIn(0.25f, 0.595f) else 0.595f
-        val availableMainHeight = if (!splitWindow && controlsHeightPx.intValue > 0) {
-            (mainContentHeight - with(density) {
-                (navBarBottomPx + controlsHeightPx.intValue).toDp()
-            } - 8.dp).coerceAtLeast(0.dp)
-        } else mainContentHeight
-        val albumHeight = minOf(preferredAlbumHeight, availableMainHeight)
+        // 控件顶距（标题行→进度条）：紧凑，只留 16dp 视觉间隙
+        val controlsTopPadding = if (compactWindow) 0.dp else 16.dp
+        val controlsBottomDp = with(density) { navBarBottomPx.toDp() }
+        // 控件完整占用高度（内容 + 顶距 + 导航栏）
+        val controlsFullDp = if (!splitWindow && controlsHeightPx.intValue > 0)
+            with(density) { controlsHeightPx.intValue.toDp() } + controlsTopPadding + controlsBottomDp
+        else 0.dp
+        // 封面区填满控件上方全部空间（含 compact），中间不留空隙；
+        // 封面图自身受 minOf(maxWidth, maxHeight) 约束，不会无限放大，
+        // 多余高度表现为封面在区域内垂直居中
+        val availableMainHeight = if (controlsFullDp > 0.dp)
+            (mainContentHeight - controlsFullDp - 8.dp).coerceAtLeast(0.dp)
+        else mainContentHeight
+        val albumHeight = if (splitWindow) mainContentHeight else availableMainHeight
         val albumPage = nowPageLambda() == Album
         val context = LocalContext.current
         val audioOutput = rememberPlaybackAudioOutput()
@@ -1131,14 +1148,26 @@ fun NowPlaying(
                         .playerWindowPane(if (splitWindow && albumPage) 0.5f else 0f, if (splitWindow) 0.5f else 1f),
                     verticalArrangement = Arrangement.Bottom
                 ) {
-                    Box(Modifier.fillMaxWidth()) playerOverlayBox@ {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned {
+                                overlayBottomInRoot.floatValue = it.positionInRoot().y + it.size.height
+                            }
+                    ) playerOverlayBox@ {
 
                         YosWrapper {
-                            if (showControl.value && !compactWindow) {
+                            // 控件面板的触摸屏蔽层：铺满整个面板高度，吞掉面板内
+                            // 所有空白处的点击（按钮间隙、时间行两侧、进度条上下留白）。
+                            // 不能设内边距——任何一条边留空都会形成可直接点到
+                            // 下层歌词的死区，表现为“点空白处随机跳转”。
+                            // 控件声明在它之后（轴测上层），仍优先收到触摸。
+                            // compact 窗口同样需要，否则面板与歌词重叠区更易误触。
+                            // 退出动画期间面板仍可见，屏蔽层保留到面板真正移除。
+                            if (showControl.value || controlsPresent.value) {
                                 Box(
                                     modifier = Modifier
                                         .matchParentSize()
-                                        .padding(top = 42.dp, bottom = 20.dp)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
@@ -1163,6 +1192,10 @@ fun NowPlaying(
                                         shrinkTowards = Alignment.Top,
                                         targetHeight = { (it / 1.4).toInt() })
                                 ) {
+                                    DisposableEffect(Unit) {
+                                        controlsPresent.value = true
+                                        onDispose { controlsPresent.value = false }
+                                    }
                                     PlayerControl(
                                         progress = playerProgress,
                                         audioOutput = audioOutput,
@@ -1226,7 +1259,7 @@ fun NowPlaying(
                                                     CompositingStrategy.Offscreen
                                                 //this.alpha = controlAlpha.value
                                             }*/
-                                            .padding(top = if (compactWindow) 0.dp else rememberAdaptive(52))
+                                            .padding(top = controlsTopPadding)
                                             .onSizeChanged { controlsHeightPx.intValue = it.height }
                                             .onGloballyPositioned { headerAnchors.record("controls", it) },
                                         onWhile = {
@@ -1234,6 +1267,9 @@ fun NowPlaying(
                                                 shuffleEnabled.value
                                             repeatMode.intValue =
                                                 mediaControl?.repeatMode ?: REPEAT_MODE_OFF
+                                        },
+                                        seekTrackModifier = Modifier.onGloballyPositioned {
+                                            seekTrackTopInRoot.floatValue = it.positionInRoot().y
                                         })
                                 }
                             }
@@ -1249,22 +1285,35 @@ fun NowPlaying(
                         LaunchedEffect(isPlayingStatusLambda()) {
                             if (isPlayingStatusLambda()) trackStarted.value = true
                         }
+                        val toolRowEnd = rememberAdaptive(25)
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = showControl.value && nowPageLambda() == Lyric && trackStarted.value,
+                            // 位置未测得前不显示，免去兜底值（兜底值会与真实布局脱节）
+                            visible = showControl.value && nowPageLambda() == Lyric && trackStarted.value &&
+                                seekTrackTopInRoot.floatValue >= 0f && overlayBottomInRoot.floatValue >= 0f,
                             // 只做淡入淡出：人声控件自带 48dp 外扩的 Add 混合层，
                             // 叠加位移会逐帧重混合并在镂空处采样到层外黑边
                             enter = fadeIn(tween(200, easing = EaseOutQuart)),
                             exit = fadeOut(tween(160, easing = EaseOutQuart)),
                             modifier = with(this@playerOverlayBox) {
                                 Modifier.align(Alignment.BottomEnd)
-                            }.offset(
-                                x = -rememberAdaptive(25),
-                                // 面板总高度不随音量条显隐变化（隐藏时高度并入按钮留白），
-                                // 用常量偏移即把工具行钉在相对进度条固定的位置，不再跟随三键升降
-                                y = -(if (compactWindow) 184.dp else 300.dp)
-                            )
+                            }.offset {
+                                // 工具行底边 = 进度条触摸区（24dp）顶边上方 4dp；
+                                // 可见条身在触摸区内居中，另有约 8.5dp，视觉间距约 12dp。
+                                // 在放置阶段读取实测值：只重新放置，不重组。
+                                val seekAboveBottom = (overlayBottomInRoot.floatValue -
+                                    seekTrackTopInRoot.floatValue).coerceAtLeast(0f)
+                                IntOffset(
+                                    x = -toolRowEnd.roundToPx(),
+                                    y = -(seekAboveBottom + 4.dp.toPx()).roundToInt()
+                                )
+                            }
                         ) {
-                            Row(verticalAlignment = Alignment.Bottom,
+                            Row(
+                                modifier = Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { }),
+                                verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 // 有无翻译随曲目切换平滑淡变，不再瞬间弹出/消失
@@ -1370,10 +1419,10 @@ private fun ColumnScope.Album(
     Modifier
         .weight(1f)
         .fillMaxWidth()
-        .padding(top = if (compactWindow) 4.dp else 32.dp)
+        .padding(top = if (compactWindow) 4.dp else 12.dp)
         .padding(horizontal = 15.dp)
-        .padding(bottom = if (compactWindow) 8.dp else 21.dp),
-    contentAlignment = Alignment.BottomCenter
+        .padding(bottom = if (compactWindow) 8.dp else 10.dp),
+    contentAlignment = Alignment.Center
 ) {
     val albumShape = YosRoundedCornerShape(8)
 
@@ -1628,30 +1677,31 @@ private fun PlayingList(
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
                             .drawWithCache {
+                                // 渐变只在尺寸变化时重建一次；颜色列表与 Brush 都挪到
+                                // onDrawWithContent 外部，避免 120Hz 滚动时每帧重新分配
+                                val colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Black,
+                                    Color.Transparent
+                                )
+                                val fadeBrush = Brush.verticalGradient(colors, startY = 0f, endY = size.height)
                                 onDrawWithContent {
-                                    val colors = listOf(
-                                        Color.Transparent,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Black,
-                                        Color.Transparent
-                                    )
-
                                     drawContent()
-
                                     drawRect(
-                                        brush = Brush.verticalGradient(colors),
+                                        brush = fadeBrush,
                                         blendMode = BlendMode.DstIn
                                     )
                                 }
@@ -1662,7 +1712,7 @@ private fun PlayingList(
                             }
                             itemsIndexed(
                                 musicList.value ?: emptyList(),
-                                key = { index, music -> music.uri?.toString() ?: music.mediaId ?: "queue_$index" }
+                                key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "queue"}" }
                             ) { _, music ->
                                 SmallMusicListItem(
                                     music, navController
@@ -2102,6 +2152,7 @@ private fun ActionButtonsRow(
                     else SettingsLibrary.SleepTimerExtendToSongEnd
                 )
             }
+            val npMenuScope = rememberCoroutineScope()
             val morePage = OptionDialogPage(
                 key = NowPlayingMenuPage.More,
                 title = music.title ?: defaultTitle,
@@ -2154,7 +2205,13 @@ private fun ActionButtonsRow(
                                 menuPage.value = NowPlayingMenuPage.SleepTimer
                             }
                         ),
-                        Triple("歌曲信息", Icons.Outlined.Info, { menuPage.value = NowPlayingMenuPage.Detail })
+                        Triple("歌曲信息", Icons.Outlined.Info, { menuPage.value = NowPlayingMenuPage.Detail }),
+                        Triple("编辑信息", Icons.Outlined.Edit, {
+                            dismiss.after {
+                                closeSheet()
+                                yos.music.player.ui.widgets.basic.SongMetadataEditorHost.open(music, navController)
+                            }
+                        })
                     )
                     Column(
                         Modifier.clip(YosRoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.onSecondary)
@@ -2355,7 +2412,9 @@ private fun PlayerControl(
     nowPage: () -> String,
     onSlider: () -> Unit,
     onWhile: suspend () -> Unit,
-    modifier: Modifier
+    modifier: Modifier,
+    /** 附加到进度条上的修饰符（外部据此测量进度条位置，用于悬浮工具行定位） */
+    seekTrackModifier: Modifier = Modifier
 ) {
     val trackKey = musicPlaying.value?.uri?.toString()
     val context = LocalContext.current
@@ -2376,7 +2435,7 @@ private fun PlayerControl(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = rememberAdaptive(25))
-                .padding(bottom = if (compactWindow) 4.dp else 15.dp)
+                .padding(bottom = if (compactWindow) 4.dp else 10.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -2403,6 +2462,7 @@ private fun PlayerControl(
                                     nextSampleAt = frame + 80L
                                     val sample = MediaController.playbackProgress()
                                     progress.durationMs = sample.durationMs
+                                    progress.updateBufferedTarget(sample.bufferedPositionMs.toFloat())
                                     report = sample.positionMs.toFloat()
                                     // isPlaying/speed 只在采样点读取：这两个 getter 每帧调用
                                     // 是跨会话往返，120Hz 下纯浪费，80ms 内的变化无感知差异。
@@ -2438,6 +2498,7 @@ private fun PlayerControl(
                         position = { progress.positionMs },
                         duration = { progress.durationMs },
                         livePosition = { progress.livePositionMs },
+                        bufferedPosition = { progress.bufferedPositionMs },
                         dragging = progress.dragging,
                         cancelAreaContains = cancelAreaContains,
                         onStart = {
@@ -2464,7 +2525,11 @@ private fun PlayerControl(
                             onSeekGestureChange(false, false)
                             onSlider()
                         },
-                        modifier = Modifier.padding(horizontal = 4.dp).overlayEffect().alpha(0.45f),
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .overlayEffect()
+                            .alpha(0.45f)
+                            .then(seekTrackModifier),
                         enabled = interactionEnabled
                     )
                 }
@@ -2506,12 +2571,16 @@ private fun PlayerControl(
 
 
                     // 隐藏音量条时进度条与底部栏位置不动：音量条高度(26.5dp)并入按钮区，
-                    // 上下留白取合并后的对称值，三键在合并空间内真正垂直居中
+                    // 上下留白取合并后的对称值，三键在合并空间内真正垂直居中。
+                    // 按钮上下留白：紧凑布局，把空间留给封面
                     val buttonSpacing = if (SettingsLibrary.NowPlayingShowVolumeBar) {
-                        (if (compactWindow) 4.dp else 25.dp) to (if (compactWindow) 4.dp else 35.dp)
+                        (if (compactWindow) 4.dp else 10.dp) to
+                            (if (compactWindow) 4.dp else 14.dp)
                     } else {
-                        val merged = ((if (compactWindow) 4.dp else 25.dp) +
-                            (if (compactWindow) 4.dp else 35.dp) + 26.5.dp) / 2
+                        // 隐藏音量条时，音量条的 26.5dp 不再全部转为留白，
+                        // 只保留一小部分让按钮居中
+                        val merged = ((if (compactWindow) 4.dp else 10.dp) +
+                            (if (compactWindow) 4.dp else 14.dp) + 10.dp) / 2
                         merged to merged
                     }
                     Box(
@@ -2603,7 +2672,7 @@ private fun PlayerControl(
                     }
                 }
                 if (showBottomActions) {
-                Spacer(modifier = Modifier.height(if (compactWindow) 6.dp else 16.dp))
+                Spacer(modifier = Modifier.height(if (compactWindow) 6.dp else 8.dp))
 
                 // 底部 歌词&播放列表
                 YosWrapper {
@@ -2611,9 +2680,10 @@ private fun PlayerControl(
                     Row(
                         // 不挂 overlayEffect：黑色激活态瓷砖需走普通混合才能可见
                         //（Add 混合下黑色加零=全透明，激活图标会消失）
-                        // 不再降透明度：与播放控制按钮（上一首/播放/下一首）同亮度
+                        // 比播放控制按钮（上一首/播放/下一首，1f）降 20%：同亮度实测过亮
                         modifier = Modifier
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = 0.8f },
                         horizontalArrangement = Arrangement.Center
                     ) {
                         val dp = 32.dp
@@ -2815,10 +2885,9 @@ internal fun VocalSeparationControl(
             // 实时磨砂底：haze 模糊播放页背景，绘制在最底层。
             // 离屏层让形状外圈的 Clear 抠剪只作用于本控件，不穿到页面背景
             .then(toolButtonHazeStyle(hazeState))
+            // 两个属性合并到同一图层，少一次合成节点
             .graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
-            }
-            .graphicsLayer {
                 alpha = controlAlpha
             }
             .drawWithCache {
@@ -2923,18 +2992,23 @@ private fun VolumeSlider(context: Context, onSlider: () -> Unit, enabled: Boolea
     val intentFilter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
 
     DisposableEffect(context, volumeChangeReceiver) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(
-                volumeChangeReceiver,
-                intentFilter,
-                Context.RECEIVER_NOT_EXPORTED
-            )
-        } else {
-            context.registerReceiver(volumeChangeReceiver, intentFilter)
-        }
+        val registered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(
+                    volumeChangeReceiver,
+                    intentFilter,
+                    Context.RECEIVER_NOT_EXPORTED
+                )
+            } else {
+                context.registerReceiver(volumeChangeReceiver, intentFilter)
+            }
+            true
+        }.getOrDefault(false)
 
         onDispose {
-            context.unregisterReceiver(volumeChangeReceiver)
+            if (registered) {
+                runCatching { context.unregisterReceiver(volumeChangeReceiver) }
+            }
         }
     }
     Row(

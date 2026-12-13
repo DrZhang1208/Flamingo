@@ -277,9 +277,15 @@ fun RemoteServerManagement(
             }
             item("cache_settings") {
                 val ctx = LocalContext.current
-                val cacheDir = java.io.File(ctx.cacheDir, "audio_cache")
-                val cacheSize = remember(refreshKey) { mutableStateOf(YosPlaybackService.getCachedResourceBytes()) }
-                var tagCacheCount by remember(refreshKey) { mutableStateOf(RemoteTagDatabase.count()) }
+                val cacheSize = remember { mutableStateOf(0L) }
+                var tagCacheCount by remember { mutableStateOf(0) }
+                LaunchedEffect(refreshKey) {
+                    val (bytes, count) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        YosPlaybackService.getCachedResourceBytes() to RemoteTagDatabase.count()
+                    }
+                    cacheSize.value = bytes
+                    tagCacheCount = count
+                }
                 val formattedSize = when {
                     cacheSize.value >= 1024L * 1024 * 1024 -> "%.1f GB".format(cacheSize.value / (1024.0 * 1024 * 1024))
                     cacheSize.value >= 1024 * 1024 -> "%.1f MB".format(cacheSize.value / (1024.0 * 1024.0))
@@ -346,15 +352,19 @@ fun RemoteServerManagement(
             content = null,
             positiveContent = "清除",
             onPositive = {
-                YosPlaybackService.clearCachedResources()
-                cacheDir.listFiles()?.forEach { file ->
-                    if (!isMedia3CacheMetadataFile(file)) {
-                        runCatching { file.deleteRecursively() }
+                confirmClearSongCache = false
+                scope.launch(Dispatchers.IO) {
+                    YosPlaybackService.clearCachedResources()
+                    cacheDir.listFiles()?.forEach { file ->
+                        if (!isMedia3CacheMetadataFile(file)) {
+                            runCatching { file.deleteRecursively() }
+                        }
+                    }
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        Toast.makeText(ctx, "已清除歌曲缓存", Toast.LENGTH_SHORT).show()
+                        refreshKey++
                     }
                 }
-                Toast.makeText(ctx, "已清除歌曲缓存", Toast.LENGTH_SHORT).show()
-                refreshKey++
-                confirmClearSongCache = false
             },
             negativeContent = "取消",
             onNegative = { confirmClearSongCache = false },
@@ -429,15 +439,20 @@ fun RemoteServerManagement(
             content = null,
             positiveContent = "删除",
             onPositive = {
-                deleteTarget?.let { s ->
-                    RemoteMetadataScanner.cancelScan()
-                    RemoteServerManager.disconnect(s.id)
-                    MusicLibrary.unmountRemoteServer(s.id)
-                    RemoteServerManager.removeServer(s.id)
-                    MusicLibrary.saveRemoteServers(RemoteServerManager.saveConfigs())
-                    refreshKey++
-                }
+                val target = deleteTarget
                 deleteTarget = null
+                target?.let { s ->
+                    scope.launch(Dispatchers.IO) {
+                        RemoteMetadataScanner.cancelScan()
+                        RemoteServerManager.disconnect(s.id)
+                        MusicLibrary.unmountRemoteServer(s.id)
+                        RemoteServerManager.removeServer(s.id)
+                        MusicLibrary.saveRemoteServers(RemoteServerManager.saveConfigs())
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            refreshKey++
+                        }
+                    }
+                }
             },
             negativeContent = "取消",
             onNegative = { deleteTarget = null },

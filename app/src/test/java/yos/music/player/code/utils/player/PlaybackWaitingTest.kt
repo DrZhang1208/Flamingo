@@ -1,8 +1,12 @@
 package yos.music.player.code.utils.player
 
 import androidx.media3.common.PlaybackException
+import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ProtocolException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,6 +31,10 @@ class PlaybackWaitingTest {
     @Test fun wrappedWebDavDnsFailureRetriesWhileHttpErrorDoesNot() {
         val code = PlaybackException.ERROR_CODE_IO_UNSPECIFIED
         assertTrue(retryableNetworkPlaybackFailure(code, "webdav", IOException("open", UnknownHostException("offline"))))
+        assertTrue(retryableNetworkPlaybackFailure(code, "webdav", IOException("tls", SSLException("Connection reset"))))
+        assertTrue(retryableNetworkPlaybackFailure(code, "webdav", IOException("truncated", EOFException("stream truncated"))))
+        assertTrue(retryableNetworkPlaybackFailure(code, "webdav", ProtocolException("unexpected end of stream")))
+        assertTrue(retryableNetworkPlaybackFailure(code, "webdav", InterruptedIOException("timeout")))
         assertFalse(retryableNetworkPlaybackFailure(code, "webdav", IOException("HTTP 403")))
     }
     @Test fun retriesBackOffAndStayBoundedDuringLongOutage() {

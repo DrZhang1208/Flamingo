@@ -61,13 +61,16 @@ object RemoteRetryManager {
         }
     }
 
-    /** 切歌时取消旧歌的重试 */
+    /** 切歌时仅取消旧歌的播放中重试，保留后台扫描重试并清理已取消条目防泄漏 */
     fun onTrackChanged(newUri: String?) {
         synchronized(lock) {
-            val toCancel = activeJobs.entries.filter { it.key != newUri }.toList()
+            val toCancel = activeJobs.entries.filter {
+                it.key != newUri && retryMap[it.key]?.isPlayback == true
+            }.toList()
             toCancel.forEach { (k, job) ->
                 job.cancel()
                 activeJobs.remove(k)
+                retryMap.remove(k)
             }
         }
     }

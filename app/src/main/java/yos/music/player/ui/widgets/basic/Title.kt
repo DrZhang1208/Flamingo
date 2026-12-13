@@ -279,6 +279,13 @@ private fun BaseTitleGrid(
             state = state,
             modifier = Modifier
                 .fillMaxSize()
+                // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
+                // 非详情页不加，避免影响横向滚动区块的全宽）
+                .then(
+                    if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
+                        Modifier.padding(end = yos.music.player.ui.theme.LocalSettingsDetailEndInset.current)
+                    else Modifier
+                )
                 .haze(hazeState)
                 .overScrollVertical(),
             flingBehavior = rememberOverscrollFlingBehavior { state },
@@ -316,7 +323,10 @@ private fun BaseTitleGrid(
 
         TitleBar(
             title = title,
-            onBack = onBack,
+            // 设置横屏右栏内：返回语义改为栏内页面栈（无上层时隐藏返回按钮），
+            // 不再用页面自带的 navController 返回（会跳出设置页）
+            onBack = if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
+                yos.music.player.ui.theme.LocalSettingsPaneBack.current else onBack,
             showSmallTitle = showSmallTitle,
             hazeState = hazeState,
             rightBarIcon = rightBarIcon
@@ -347,6 +357,13 @@ private fun BaseTitleList(
             state = state,
             modifier = Modifier
                 .fillMaxSize()
+                // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
+                // 非详情页不加，避免影响横向滚动区块的全宽）
+                .then(
+                    if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
+                        Modifier.padding(end = yos.music.player.ui.theme.LocalSettingsDetailEndInset.current)
+                    else Modifier
+                )
                 .haze(hazeState)
                 .overScrollVertical(),
             flingBehavior = rememberOverscrollFlingBehavior { state },
@@ -378,7 +395,10 @@ private fun BaseTitleList(
 
         TitleBar(
             title = title,
-            onBack = onBack,
+            // 设置横屏右栏内：返回语义改为栏内页面栈（无上层时隐藏返回按钮），
+            // 不再用页面自带的 navController 返回（会跳出设置页）
+            onBack = if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
+                yos.music.player.ui.theme.LocalSettingsPaneBack.current else onBack,
             showSmallTitle = showSmallTitle,
             hazeState = hazeState,
             rightBarIcon = rightBarIcon
@@ -518,8 +538,15 @@ private fun TitleBar(
                 .fillMaxWidth()
                 .padding(top = 5.dp)
         ) {
-            Box(Modifier.height(statusBarTop + 48.dp),
-                contentAlignment = Alignment.CenterStart) {
+            Box(
+                Modifier
+                    .height(statusBarTop + 48.dp)
+                    // 横屏安全区域：顶栏背景/遮挡层仍全宽到边缘，内容层
+                    //（返回键/居中标题/右侧图标）以安全区为布局边界——
+                    // 居中以安全区居中，右侧图标不进挖孔
+                    .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
+                contentAlignment = Alignment.CenterStart
+            ) {
                 if (onBack != null) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_back),
@@ -608,6 +635,8 @@ private fun TitleItem(
         Modifier
             .padding(horizontal = if (grid) 0.dp else 20.dp)
             .padding(bottom = if (grid) 0.dp else 12.dp, top = 8.dp)
+            // 横屏安全区域：大标题与右侧图标在安全区内布局
+            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
             .graphicsLayer {
                 //compositingStrategy = CompositingStrategy.Offscreen
                 this.alpha = alpha.value

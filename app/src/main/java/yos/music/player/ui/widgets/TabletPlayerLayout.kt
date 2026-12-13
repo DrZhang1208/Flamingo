@@ -22,7 +22,10 @@ internal fun TabletPlayerLayout(
     content: @Composable BoxScope.() -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(enabled = interactionEnabled, onBack = onBack)
+    // 条件挂载以确保每次展开播放页时 BackHandler 注册到 OnBackPressedDispatcher 栈顶
+    if (interactionEnabled) {
+        BackHandler(onBack = onBack)
+    }
     Row(modifier) {
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {

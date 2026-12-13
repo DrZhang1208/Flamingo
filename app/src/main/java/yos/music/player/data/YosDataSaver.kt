@@ -23,7 +23,7 @@ val PlayListSaver = YosDataSaver(DataType.PLAY_LIST)
 
 @Stable
 class YosDataSaver(dataType: DataType = DataType.NORMAL) : DataSaverInterface() {
-    private val mmkv = MMKV.mmkvWithID(getKey(dataType))
+    private val mmkv by lazy { MMKV.mmkvWithID(getKey(dataType)) }
 
     private fun notifyExternalDataChanged(key: String, value: Any?) {
         if (senseExternalDataChange) externalDataChangedFlow?.tryEmit(key to value)

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import kotlin.math.abs
+import kotlin.math.exp
 
 /** Retained above hidden controls; only automatic updates use a catch-up animation. */
 @Stable
@@ -17,9 +18,17 @@ internal class PlayerProgressState(initialPositionMs: Float, initialDurationMs: 
     private val liveMotion = SeekProgressReturnMotion()
     private var resumePending = true
     private var lastLiveMs = initialPositionMs
+    private var lastBufferFrameMs = -1L
     var positionMs by mutableFloatStateOf(initialPositionMs)
         private set
     var durationMs by mutableLongStateOf(initialDurationMs)
+    // 已缓冲进度（毫秒）：仅用于绘制缓冲条，不参与播放位置/拖拽逻辑；
+    // 采样点按 80ms 节流更新，与播放位置同一来源同一帧提交，避免相互撕裂。
+    // 展示值朝采样目标做指数平滑，缓冲条每次增长都是连续动画，不是整块跳变。
+    private var bufferedTargetMs = initialPositionMs
+    private var bufferResumePending = true
+    var bufferedPositionMs by mutableFloatStateOf(initialPositionMs)
+        private set
     var dragging by mutableStateOf(false)
         private set
     val livePositionMs: Float get() = clock.positionMs
@@ -28,6 +37,13 @@ internal class PlayerProgressState(initialPositionMs: Float, initialDurationMs: 
     fun restartFrames() {
         clock.restartFrames()
         resumePending = true
+        // 离开/返回页面期间的缓冲进度跳变不是真实的连续下载过程，直接对齐，不补动画
+        bufferResumePending = true
+    }
+
+    /** 更新缓冲目标；展示值在下一次 frame() 里朝它做平滑过渡，而不是直接赋值跳变 */
+    fun updateBufferedTarget(target: Float) {
+        bufferedTargetMs = target
     }
 
     fun frame(nowMs: Long, playing: Boolean, speed: Float, report: Float?): Float {
@@ -42,7 +58,22 @@ internal class PlayerProgressState(initialPositionMs: Float, initialDurationMs: 
         }
         resumePending = false
         lastLiveMs = live
+        bufferedPositionMs = nextBufferedFrame(nowMs)
         return positionMs
+    }
+
+    private fun nextBufferedFrame(nowMs: Long): Float {
+        val elapsed = if (lastBufferFrameMs < 0L) 0f else (nowMs - lastBufferFrameMs).coerceIn(0L, 200L).toFloat()
+        lastBufferFrameMs = nowMs
+        if (bufferResumePending) {
+            bufferResumePending = false
+            return bufferedTargetMs
+        }
+        val diff = bufferedTargetMs - bufferedPositionMs
+        if (abs(diff) < 1f || elapsed <= 0f) return if (abs(diff) < 1f) bufferedTargetMs else bufferedPositionMs
+        // 指数平滑：约 350ms 时间常数追上目标，缓冲条每次增长都是连续滑动，不是整块跳变
+        val rate = 1f - exp(-elapsed / 350f)
+        return bufferedPositionMs + diff * rate
     }
 
     fun begin() {

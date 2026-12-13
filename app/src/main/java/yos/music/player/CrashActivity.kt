@@ -56,10 +56,12 @@ class CrashActivity : ComponentActivity() {
         private const val CRASH_INFO_KEY = "CRASH_INFO_KEY"
 
         fun startActivity(context: Context, log: String) {
-            context.startActivity(Intent(context, CrashActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                putExtra(CRASH_INFO_KEY, log)
-            })
+            runCatching {
+                context.startActivity(Intent(context, CrashActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    putExtra(CRASH_INFO_KEY, log.take(64_000))
+                })
+            }
         }
     }
 

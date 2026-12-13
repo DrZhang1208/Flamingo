@@ -47,12 +47,11 @@ import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
-import yos.music.player.data.libraries.SettingsLibrary.EnableDescending
-import yos.music.player.data.libraries.SettingsLibrary.SongSort
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.theme.withNight
@@ -62,12 +61,48 @@ import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosWrapper
 
+/** 各列表来源对应的独立排序偏好：互不共享，改一个不影响其它入口 */
+private fun sortPrefOf(kind: LibraryListKind): Pair<Int, Boolean> = when (kind) {
+    LibraryListKind.SONGS -> SettingsLibrary.SongSort to SettingsLibrary.EnableDescending
+    LibraryListKind.PLAYLIST -> SettingsLibrary.PlaylistSongSort to SettingsLibrary.PlaylistSongDescending
+    LibraryListKind.FOLDER -> SettingsLibrary.FolderSongSort to SettingsLibrary.FolderSongDescending
+    LibraryListKind.RECENT_ADDED -> SettingsLibrary.RecentAddedSongSort to SettingsLibrary.RecentAddedSongDescending
+    LibraryListKind.RECENT_PLAYED -> SettingsLibrary.RecentPlayedSongSort to SettingsLibrary.RecentPlayedSongDescending
+}
+
+private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean) {
+    when (kind) {
+        LibraryListKind.SONGS -> {
+            SettingsLibrary.SongSort = sort
+            SettingsLibrary.EnableDescending = descending
+        }
+        LibraryListKind.PLAYLIST -> {
+            SettingsLibrary.PlaylistSongSort = sort
+            SettingsLibrary.PlaylistSongDescending = descending
+        }
+        LibraryListKind.FOLDER -> {
+            SettingsLibrary.FolderSongSort = sort
+            SettingsLibrary.FolderSongDescending = descending
+        }
+        LibraryListKind.RECENT_ADDED -> {
+            SettingsLibrary.RecentAddedSongSort = sort
+            SettingsLibrary.RecentAddedSongDescending = descending
+        }
+        LibraryListKind.RECENT_PLAYED -> {
+            SettingsLibrary.RecentPlayedSongSort = sort
+            SettingsLibrary.RecentPlayedSongDescending = descending
+        }
+    }
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
-    // 捕获首次进入时的标题，后续 refreshTrigger 变化不改变标题
+    // 捕获首次进入时的标题和列表来源类别，后续 refreshTrigger 变化不改变这两者
+    // （类别决定用哪一套独立排序偏好，不随同一次停留在页面内的刷新而改变）
     val pageTitle = rememberSaveable { LibraryObject.getTargetListWithTitle().first }
+    val listKind = rememberSaveable { LibraryObject.getTargetListKind() }
 
     Column(
         Modifier
@@ -105,11 +140,15 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
             }
         } else {
             val useSearch = remember { derivedStateOf { searchText.value.isNotEmpty() } }
-            val list: MutableState<List<YosMediaItem>> = remember { mutableStateOf(currentList.sortX()) }
+            // 首帧不阻塞主线程做全库拼音排序，交给下方 Dispatchers.IO 的 LaunchedEffect 异步排序
+            val list: MutableState<List<YosMediaItem>> =
+                remember { mutableStateOf(currentList) }
 
             val trigger = LibraryObject.refreshTrigger.value
-            // 加入排序和搜索关键字作为 key，确保这些变更时立即重新过滤/排序
-            LaunchedEffect(trigger, searchText.value, SettingsLibrary.SongSort, SettingsLibrary.EnableDescending) {
+            val (sortValue, sortDescending) = sortPrefOf(listKind)
+            // 加入排序和搜索关键字作为 key，确保这些变更时立即重新过滤/排序；
+            // 排序偏好按 listKind 各自独立读取，不同入口互不影响
+            LaunchedEffect(trigger, searchText.value, sortValue, sortDescending) {
                 withContext(Dispatchers.IO) {
                     val currentMusicList = LibraryObject.getTargetListWithTitle().second
                     val filteredList = if (useSearch.value) {
@@ -120,7 +159,7 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                     } else {
                         currentMusicList
                     }
-                    list.value = filteredList.sortX()
+                    list.value = filteredList.sortX(sortValue, sortDescending)
                 }
             }
 
@@ -130,21 +169,27 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
 
             Box(Modifier.fillMaxSize()) {
                 if (showSortDialog.value) {
-                    val sortOptions = listOf(
-                        SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题",
-                        SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑",
-                        SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal to "艺术家",
-                        SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal to "修改日期",
-                        SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal to "添加时间",
-                        SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal to "播放次数"
-                    )
+                    // 「最近播放」额外提供“最近播放时间”选项（保持调用方传入的时间顺序），
+                    // 其它来源的歌曲本身没有“最近播放”这个时间维度，不提供该选项
+                    val sortOptions = remember(listKind) {
+                        buildList {
+                            if (listKind == LibraryListKind.RECENT_PLAYED) {
+                                add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "最近播放时间")
+                            }
+                            add(SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题")
+                            add(SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑")
+                            add(SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal to "艺术家")
+                            add(SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal to "修改日期")
+                            add(SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal to "添加时间")
+                            add(SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal to "播放次数")
+                        }
+                    }
                     LibrarySortDialog(
                         options = sortOptions.map { it.second },
-                        selected = sortOptions.indexOfFirst { it.first == SongSort },
-                        descending = EnableDescending,
+                        selected = sortOptions.indexOfFirst { it.first == sortValue },
+                        descending = sortDescending,
                         onSelect = { index, descending ->
-                            SongSort = sortOptions[index].first
-                            EnableDescending = descending
+                            setSortPrefOf(listKind, sortOptions[index].first, descending)
                         },
                         onDismiss = { showSortDialog.value = false }
                     )
@@ -173,7 +218,9 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp)
-                                .padding(top = 5.dp),
+                                .padding(top = 5.dp)
+                                // 横屏挖孔让位
+                                .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
                             onSearch = {
                                 if (searchText.value.isNotEmpty()) {
                                     keyboardController?.hide()
@@ -186,6 +233,8 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp)
                                 .padding(top = 12.dp, bottom = 15.dp)
+                                // 横屏挖孔让位：播放/随机按钮行右缘缩进
+                                .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
                         ) {
                             NormalButton(
                                 icon = painterResource(id = R.drawable.button_icon_play),
@@ -224,7 +273,7 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
 
                         itemsIndexed(
                             list.value,
-                            key = { index, music -> music.uri?.toString() ?: music.mediaId ?: "music_$index" }
+                            key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "music"}" }
                         ) { index, music ->
                             MusicList(
                                 music,
@@ -263,9 +312,14 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
     }
 }
 
-private fun List<YosMediaItem>.sortX() =
-    this.sortedBy { song ->
-        when (SongSort) {
+private fun List<YosMediaItem>.sortX(sortValue: Int, descending: Boolean): List<YosMediaItem> {
+    // 「保持原始顺序」：不参与字段排序，仅按需整体反转（如「最近播放」默认已是时间倒序，
+    // 反转即改为正序），用于没有可比较字段、顺序本身就是意义所在的列表
+    if (sortValue == SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal) {
+        return if (descending) this.reversed() else this
+    }
+    return this.sortedBy { song ->
+        when (sortValue) {
             SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal -> Pinyin.toPinyin(
                 (song.title ?: defaultTitle).firstOrNull() ?: ' '
             )
@@ -282,9 +336,10 @@ private fun List<YosMediaItem>.sortX() =
             else -> Pinyin.toPinyin((song.title ?: defaultTitle).firstOrNull() ?: ' ')
         }.toString()
     }.let {
-        if (EnableDescending) {
+        if (descending) {
             it.reversed()
         } else {
             it
         }
     }
+}

@@ -223,14 +223,36 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
 
     fun jumpTo(index: Int, animateRows: Boolean): Float {
         if (isPreviewing || index !in 0 until itemCount || viewportHeightPx <= 0) return 0f
-        isSeekScrollActive = false
         seekScrollTarget = null
         stationaryCountdownIndex = -1
         val target = (rowTop(index) - viewportHeightPx * TARGET_Y_RATIO)
             .coerceIn(minOffset(), maxOffset())
         val travel = target - scrollOffsetPx
-        if (index == waveAnchorIndex && abs(travel) < 0.5f) {
+
+        if (returnFromUserScroll) {
+            // 手动浏览歌词几秒空闲后回到当前播放行：不走逐行错位的 wave 弹簧——那套
+            // 效果是给「切到下一行」这个动作设计的，用在「回到当前行」上会有一段先后
+            // 错开、带回弹感的滚动，视觉上不是整体一致的滚动。这里复用 seek 松手回弹
+            // 用的同一套连续补间（整条列表统一offset、不分行、不回弹），即「平行滚动」。
             returnFromUserScroll = false
+            // 平行滚动不需要重启每行的 wave 动画，所以只清累计状态，不自增
+            // waveGeneration（那是专门留给「取消进行中的 wave、通知各行重启」用的）。
+            countdownWaveHeights = emptyMap()
+            waveTravelPx = 0f
+            waveCumulativeTravelPx = 0f
+            waveAnchorIndex = index
+            isSeekScrollActive = abs(travel) >= 0.5f
+            // 跨行距离通常比「松手归位」大得多，复用默认 90ms 会显得一瞬间跳过去，
+            // 这里用更长的时长，让平行滚动肉眼可见地平滑移动过去。
+            if (isSeekScrollActive) seekScrollMotion = LyricSeekScrollMotion(durationMs = 260f)
+            // scrollOffsetPx 保持在当前显示位置不动：下一帧起由 settleSeekPreviewTo
+            // 逐帧补间过去，这里不直接赋值 target，否则会丢失平滑过渡直接跳变。
+            // 返回值仍反映即将发生的位移量，供调用方判断这次调用是否产生了实际移动。
+            return travel
+        }
+
+        isSeekScrollActive = false
+        if (index == waveAnchorIndex && abs(travel) < 0.5f) {
             // Taking over at the current line must also remove an unfinished wave.
             if (!animateRows && (waveTravelPx != 0f || waveCumulativeTravelPx != 0f || countdownWaveHeights.isNotEmpty())) {
                 resetRowAnimations()
@@ -238,8 +260,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
             return 0f
         }
 
-        val shouldAnimateRows = animateRows && waveAnchorIndex >= 0 &&
-            (index != waveAnchorIndex || returnFromUserScroll)
+        val shouldAnimateRows = animateRows && waveAnchorIndex >= 0 && index != waveAnchorIndex
         countdownWaveHeights = if (shouldAnimateRows && waveAnchorIndex in countdownIndexes) {
             countdownIndexes.filter { it < index }.associateWith(::rowHeight)
         } else emptyMap()
@@ -252,7 +273,6 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         } else {
             resetRowAnimations()
         }
-        returnFromUserScroll = false
         return travel
     }
 

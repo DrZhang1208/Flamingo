@@ -24,6 +24,14 @@ object SettingsLibrary {
             AlbumSortMode
             AlbumSortDescending
             EnableDescending
+            PlaylistSongSort
+            PlaylistSongDescending
+            FolderSongSort
+            FolderSongDescending
+            RecentAddedSongSort
+            RecentAddedSongDescending
+            RecentPlayedSongSort
+            RecentPlayedSongDescending
             NowPlayingTranslation
             RefreshEveryTime
             LyricFontWeight
@@ -131,7 +139,10 @@ object SettingsLibrary {
 
     @Stable
     enum class SongSortEnum {
-        MUSIC_TITLE, MUSIC_DURATION, ARTIST_NAME, MODIFIED_DATE, MUSIC_ADD_DATE, MUSIC_ALBUM, PLAY_COUNT
+        MUSIC_TITLE, MUSIC_DURATION, ARTIST_NAME, MODIFIED_DATE, MUSIC_ADD_DATE, MUSIC_ALBUM, PLAY_COUNT,
+        // 追加在末尾，不打乱已持久化的旧序号。表示“保持调用方传入的原始顺序”，
+        // 用于最近播放这类顺序本身即含义义（按时间）的列表，不参与升/降序切换。
+        ORIGINAL_ORDER
     }
 
     // Mutable snapshot-backed preferences must not mark their getters @Stable: doing so
@@ -145,12 +156,49 @@ object SettingsLibrary {
     var AlbumSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_album_descending", initialValue = false)
 
     /**
-     * 启用降序
+     * 启用降序（资料库 - 歌曲列表，即「资料库→歌曲」）
      */
     var EnableDescending by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "yos_player_enable_descending",
         initialValue = false
+    )
+
+    // 以下为各列表入口各自独立的排序偏好：歌单内歌曲、文件夹内歌曲、主页「最近添加」「最近播放」，
+    // 均不与上面的资料库歌曲排序共享，互不影响（NormalMusic 页面按来源类别读取对应一组）
+
+    var PlaylistSongSort by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "library_playlist_song_sort",
+        initialValue = SongSortEnum.MUSIC_TITLE.ordinal
+    )
+    var PlaylistSongDescending by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "library_playlist_song_descending", initialValue = false
+    )
+
+    var FolderSongSort by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "library_folder_song_sort",
+        initialValue = SongSortEnum.MUSIC_TITLE.ordinal
+    )
+    var FolderSongDescending by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "library_folder_song_descending", initialValue = false
+    )
+
+    /** 主页「最近添加」：默认按添加时间倒序 */
+    var RecentAddedSongSort by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "home_recent_added_song_sort",
+        initialValue = SongSortEnum.MUSIC_ADD_DATE.ordinal
+    )
+    var RecentAddedSongDescending by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "home_recent_added_song_descending", initialValue = true
+    )
+
+    /** 主页「最近播放」：默认保持传入顺序（已经是按播放时间倒序） */
+    var RecentPlayedSongSort by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "home_recent_played_song_sort",
+        initialValue = SongSortEnum.ORIGINAL_ORDER.ordinal
+    )
+    var RecentPlayedSongDescending by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "home_recent_played_song_descending", initialValue = false
     )
 
     /**

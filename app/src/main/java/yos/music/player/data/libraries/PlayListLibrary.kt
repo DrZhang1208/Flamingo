@@ -28,36 +28,42 @@ object PlayListLibrary {
         private set
 
     fun PlayList.addMusic(music: YosMediaItem) {
-        val id = this.listID
-        val index = playList.indexOfFirst { it.listID == id }
-        if (index < 0) return
-        val uri = music.uri ?: return
-        val currentList = playList[index].songDataList
-        if (currentList.contains(uri)) return  // 已存在，不重复添加
-        val new = playList.toMutableList().also {
-            it[index] = it[index].copy(songDataList = currentList.toMutableList().apply { add(uri) })
+        synchronized(this@PlayListLibrary) {
+            val id = this.listID
+            val index = playList.indexOfFirst { it.listID == id }
+            if (index < 0) return
+            val uri = music.uri ?: return
+            val currentList = playList[index].songDataList
+            if (currentList.contains(uri)) return  // 已存在，不重复添加
+            val new = playList.toMutableList().also {
+                it[index] = it[index].copy(songDataList = currentList.toMutableList().apply { add(uri) })
+            }
+            playList = new
         }
-        playList = new
     }
 
     fun PlayList.removeMusic(music: YosMediaItem) {
-        val id = this.listID
-        val index = playList.indexOfFirst { it.listID == id }
-        if (index < 0) return
-        val new = playList.toMutableList().also {
-            it[index] = it[index].copy(songDataList = it[index].songDataList.toMutableList().apply {
-                removeAll { it == music.uri }
-            })
+        synchronized(this@PlayListLibrary) {
+            val id = this.listID
+            val index = playList.indexOfFirst { it.listID == id }
+            if (index < 0) return
+            val new = playList.toMutableList().also {
+                it[index] = it[index].copy(songDataList = it[index].songDataList.toMutableList().apply {
+                    removeAll { it == music.uri }
+                })
+            }
+            playList = new
         }
-        playList = new
     }
 
     fun PlayList.rename(name: String) {
-        val id = this.listID
-        val index = playList.indexOfFirst { it.listID == id }
-        if (index < 0) return
-        val new = playList.toMutableList().also { it[index] = it[index].copy(name = name) }
-        playList = new
+        synchronized(this@PlayListLibrary) {
+            val id = this.listID
+            val index = playList.indexOfFirst { it.listID == id }
+            if (index < 0) return
+            val new = playList.toMutableList().also { it[index] = it[index].copy(name = name) }
+            playList = new
+        }
     }
 
     fun create(name: String) {
@@ -69,7 +75,9 @@ object PlayListLibrary {
     }
 
     fun remove(list: PlayList) {
-        playList -= list
+        synchronized(this) {
+            playList = playList.filterNot { it.listID == list.listID }
+        }
     }
 }
 
@@ -90,7 +98,7 @@ object FavPlayListLibrary {
     }
 
     fun removeMusic(music: YosMediaItem) {
-        favPlayList -= music
+        favPlayList = favPlayList.filterNot { it.uri == music.uri }
     }
 
     fun isFavorite(music: YosMediaItem): Boolean = favPlayList.any { it.uri == music.uri }

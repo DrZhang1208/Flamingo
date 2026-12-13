@@ -118,9 +118,38 @@ object AudioMetadataUtils {
         }.getOrNull()
     }
 
+    internal fun isLyricsPropertyKey(key: String): Boolean {
+        val normalized = key.uppercase().filter(Char::isLetterOrDigit)
+        return normalized == "LYRICS" || normalized == "LYRIC" || normalized == "LYRICS1" ||
+            normalized.startsWith("LYRICS") || normalized.contains("USLT") ||
+            normalized.contains("SYLT") || normalized.contains("UNSYNCEDLYRICS") ||
+            normalized.contains("SYNCEDLYRICS")
+    }
+
+    /**
+     * 同一音频内嵌多个歌词标签（例如 USLT 纯文本 + LYRICS 同步歌词 / TTML）时，
+     * 优先保留格式更丰富的同步歌词，而非单纯取字符串最长者。
+     */
+    internal fun selectRichestLyricCandidate(candidates: List<String>): String? =
+        candidates.asSequence()
+            .filter { it.isNotBlank() }
+            .maxWithOrNull(compareBy<String>({ lyricRichnessScore(it) }, { it.length }))
+
+    private fun lyricRichnessScore(raw: String): Int = when {
+        raw.contains("<tt", ignoreCase = true) -> 40
+        Regex("""(?m)^\s*\[\d+,\d+]\s*(?:<\d+,\d+|\(\d+,\d+|[^\r\n]+?\(\d+,\d+\))""").containsMatchIn(raw) -> 35
+        Regex("""[<\[]\d{1,3}:\d{2}(?:[.,:]\d{1,6})?[>\]]""").findAll(raw).count() >= 2 &&
+            Regex("""<\d{1,3}:\d{2}(?:[.,:]\d{1,6})?>""").containsMatchIn(raw) -> 30
+        Regex("""\[\d{1,3}:\d{2}(?:[.,:]\d{1,6})?]""").containsMatchIn(raw) -> 20
+        Regex("""\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->""").containsMatchIn(raw) -> 20
+        raw.contains("Dialogue:", ignoreCase = true) -> 20
+        else -> 10
+    }
+
     fun loadLrcFile(context: Context, filePath: String): String? {
         return try {
             val file = File(filePath)
+            if (file.length() > 2L * 1024 * 1024) return null
             val uri = Uri.fromFile(file)
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 inputStream.readBytes().toString(Charset.defaultCharset())
@@ -136,12 +165,14 @@ object AudioMetadataUtils {
         // Method 1: MediaMetadataRetriever (API 33+)
         runCatching {
             val retriever = MediaMetadataRetriever()
-            retriever.setDataSource(filePath)
-            @Suppress("NewApi")
-            val lyrics = retriever.extractMetadata(24)
-            retriever.release()
-            if (!lyrics.isNullOrBlank()) candidates += lyrics
-        }.onFailure {
+            try {
+                retriever.setDataSource(filePath)
+                @Suppress("NewApi")
+                val lyrics = retriever.extractMetadata(24)
+                if (!lyrics.isNullOrBlank()) candidates += lyrics
+            } finally {
+                runCatching { retriever.release() }
+            }
         }
 
         // Method 2: TagLib ID3 parser (properly extracts USLT frame)
@@ -151,18 +182,14 @@ object AudioMetadataUtils {
             val metadata = runWithDetachedFd(file) { fd -> TagLib.getMetadata(fd, false) } ?: return@runCatching null
             val propertyMap = metadata.propertyMap ?: return@runCatching null
             propertyMap.entries.forEach { (key, values) ->
-                val normalizedKey = key.uppercase().filter(Char::isLetterOrDigit)
-                if (
-                    normalizedKey == "LYRICS" || normalizedKey == "LYRICS1" ||
-                    normalizedKey.contains("USLT") || normalizedKey.contains("UNSYNCEDLYRICS")
-                ) {
+                if (isLyricsPropertyKey(key)) {
                     candidates += values.filter { it.isNotBlank() }
                 }
             }
         }.onFailure {
         }
 
-        candidates.maxByOrNull(String::length)?.let { return it }
+        selectRichestLyricCandidate(candidates)?.let { return it }
 
         // Method 3: Scan file for LRC content (fallback)
         return runCatching {
@@ -180,7 +207,7 @@ object AudioMetadataUtils {
 
         // Read head (lyrics often in ID3v2 header at front) and tail (Vorbis/MP4)
         val headSize = minOf(fileLength, 512L * 1024L).toInt() // 512KB head
-        val tailSize = minOf(fileLength, 256L * 1024L).toInt() // 256KB tail
+        val tailSize = minOf((fileLength - headSize).coerceAtLeast(0L), 256L * 1024L).toInt() // 256KB tail
 
         val buffer = ByteArray(headSize + tailSize)
         file.inputStream().use { stream ->
@@ -192,7 +219,12 @@ object AudioMetadataUtils {
                 offset += read; remaining -= read
             }
             if (tailSize > 0 && fileLength > headSize) {
-                stream.skip(fileLength - headSize - tailSize)
+                var toSkip = (fileLength - headSize - tailSize).coerceAtLeast(0L)
+                while (toSkip > 0L) {
+                    val skipped = stream.skip(toSkip)
+                    if (skipped <= 0L) break
+                    toSkip -= skipped
+                }
                 remaining = tailSize
                 while (remaining > 0) {
                     val read = stream.read(buffer, offset, remaining)

@@ -1379,11 +1379,15 @@ fun HomeQuickEntries(
     val scope = rememberCoroutineScope()
     val favCount = FavPlayListLibrary.favPlayList.size
 
-    fun openListPage(title: String, load: () -> List<YosMediaItem>) {
+    fun openListPage(
+        title: String,
+        kind: yos.music.player.data.objects.LibraryListKind = yos.music.player.data.objects.LibraryListKind.SONGS,
+        load: () -> List<YosMediaItem>
+    ) {
         scope.launch(Dispatchers.IO) {
             val list = runCatching { load() }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
-                LibraryObject.setTargetListWithTitle(title, list)
+                LibraryObject.setTargetListWithTitle(title, list, kind)
                 navController.toUI(UI.NormalMusic)
             }
         }
@@ -1429,7 +1433,10 @@ fun HomeQuickEntries(
                 ),
                 modifier = Modifier.weight(1f)
             ) {
-                openListPage(context.getString(R.string.listen_stats_recent_songs)) {
+                openListPage(
+                    context.getString(R.string.listen_stats_recent_songs),
+                    kind = yos.music.player.data.objects.LibraryListKind.RECENT_PLAYED
+                ) {
                     val uriToSong = HashMap<String, YosMediaItem>()
                     for (song in MusicLibrary.songs) {
                         song.uri?.toString()?.let { uriToSong[it] = song }
@@ -1444,7 +1451,10 @@ fun HomeQuickEntries(
                 subtitle = stringResource(id = R.string.home_entry_songs_count, songs.size),
                 modifier = Modifier.weight(1f)
             ) {
-                openListPage(context.getString(R.string.home_quick_recent_added)) {
+                openListPage(
+                    context.getString(R.string.home_quick_recent_added),
+                    kind = yos.music.player.data.objects.LibraryListKind.RECENT_ADDED
+                ) {
                     MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
                 }
             }
@@ -1649,7 +1659,19 @@ fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiDat
 
     Column(Modifier.padding(vertical = 10.dp)) {
         HomeSectionTitle(text = stringResource(id = R.string.listen_stats_recent_songs))
+        // 横屏一页两列：列宽减半后单列信息密度低，每页并排两列（各三行）
+        val columnsPerPage = if (isLandscape()) 2 else 1
         val columns = remember(songs) { songs.chunked(3) }
+        val pages = remember(columns, columnsPerPage) {
+            if (columnsPerPage == 1) columns.map { listOf(it) }
+            else columns.chunked(columnsPerPage)
+        }
+        val rowHeight = 60.dp
+        val rowSpacing = 6.dp
+        // 按实际出现的最大行数（最多 3 行）固定整块横滑区域和每一列的高度，
+        // 避免滑到不足 3 行的尾列时 LazyRow 高度塌陷导致下方区块跳动。
+        val maxRows = songs.size.coerceAtMost(3)
+        val gridHeight = rowHeight * maxRows + rowSpacing * (maxRows - 1)
         val listState = rememberLazyListState()
         val startPadding = rememberAdaptive(20)
         BoxWithConstraints(
@@ -1657,36 +1679,51 @@ fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiDat
                 .fillMaxWidth()
                 .padding(top = 14.dp)
         ) {
-            // 视口贴满屏幕宽，每列自带起始留白：吸附按列布局边界对齐 0，
-            // 吸附后内容左缘（含列内 20dp 留白）与第一列起点一致，且不会把
-            // 前一列的菜单按钮滚进屏幕。条目封面另有 8dp 内边距。
+            // 视口贴满屏幕宽，每页自带起始留白：吸附按页布局边界对齐 0，
+            // 吸附后内容左缘（含页内留白）与第一页起点一致。条目封面另有 8dp 内边距。
             val peek = 24.dp
-            val columnWidth = with(LocalDensity.current) {
-                (constraints.maxWidth - startPadding.roundToPx() - peek.roundToPx())
-                    .coerceAtLeast(0).toDp()
+            val pageWidth = with(LocalDensity.current) {
+                if (columnsPerPage == 1)
+                    (constraints.maxWidth - startPadding.roundToPx() - peek.roundToPx())
+                        .coerceAtLeast(0).toDp()
+                else
+                    (constraints.maxWidth - peek.roundToPx()).coerceAtLeast(0).toDp()
             }
             LazyRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(gridHeight),
                 state = listState,
                 flingBehavior = rememberSnapFlingBehavior(
                     lazyListState = listState,
                     snapPosition = SnapPosition.Start
                 )
             ) {
-                itemsIndexed(columns, key = { _, column -> column.firstOrNull()?.uri ?: column.hashCode().toString() }) { index, column ->
-                    // 尾列仍占满视口宽以保证末列吸附；右侧只留与左侧一致的留白，
-                    // 其余宽度并入歌曲行，菜单按钮比普通列更靠右但不贴边。
-                    val lastColumn = index == columns.lastIndex
-                    Column(
+                itemsIndexed(pages, key = { _, page ->
+                    page.firstOrNull()?.firstOrNull()?.uri ?: page.hashCode().toString()
+                }) { index, page ->
+                    // 尾页仍占满视口宽以保证末页吸附；右侧只留与左侧一致的留白，
+                    // 其余宽度并入歌曲行，菜单按钮比普通页更靠右但不贴边。
+                    val lastPage = index == pages.lastIndex
+                    Row(
                         Modifier
-                            .width(if (lastColumn) maxWidth else columnWidth)
-                            .padding(start = startPadding, end = if (lastColumn) startPadding else 0.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .width(if (lastPage) maxWidth else pageWidth)
+                            .height(gridHeight)
                     ) {
-                        column.forEach { song ->
-                            RecentSongGridItem(song, navController) {
-                                scope.launch(Dispatchers.IO) {
-                                    MediaController.prepare(song, songs)
+                        page.forEach { column ->
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .height(gridHeight)
+                                    .padding(start = startPadding, end = if (lastPage && column === page.last()) startPadding else 0.dp),
+                                verticalArrangement = Arrangement.spacedBy(rowSpacing)
+                            ) {
+                                column.forEach { song ->
+                                    RecentSongGridItem(song, navController) {
+                                        scope.launch(Dispatchers.IO) {
+                                            MediaController.prepare(song, songs)
+                                        }
+                                    }
                                 }
                             }
                         }

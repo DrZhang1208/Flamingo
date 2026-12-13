@@ -94,14 +94,14 @@ object RemoteTagExtractor {
 
     /** 歌词文件正常远小于此，超限视为误配（如同名音频）直接跳过 */
     private const val MAX_SIDECAR_BYTES = 512L * 1024
-    private val SIDECAR_EXTENSIONS = listOf("ttml", "lrc")
+    private val SIDECAR_EXTENSIONS = listOf("ttml", "lrc", "elrc", "lys", "srt")
     private val TRANSLATION_SUFFIXES = listOf("zh.lrc", "trc")
 
     private fun extractFromBytes(header: ByteArray, cacheKey: String): ExtractedResult {
         val tmpFile = java.io.File.createTempFile("tag_", ".tmp")
-        tmpFile.writeBytes(header)
 
         try {
+            tmpFile.writeBytes(header)
             var title: String? = null
             var artist: String? = null
             var album: String? = null
@@ -122,24 +122,13 @@ object RemoteTagExtractor {
             try {
                 val meta = runCatching {
                     ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        val fd = pfd.dup().detachFd()
-                        try {
-                            TagLib.getMetadata(fd, false)
-                        } catch (t: Throwable) {
-                            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
-                            throw t
-                        }
+                        // detachFd() 后 fd 所有权归 TagLib 原生层，绝不重复 adoptFd().close() 防 fdsan SIGABRT
+                        TagLib.getMetadata(pfd.dup().detachFd(), false)
                     }
                 }.getOrNull()
                 val props = runCatching {
                     ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        val fd = pfd.dup().detachFd()
-                        try {
-                            TagLib.getAudioProperties(fd, AudioPropertiesReadStyle.Fast)
-                        } catch (t: Throwable) {
-                            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
-                            throw t
-                        }
+                        TagLib.getAudioProperties(pfd.dup().detachFd(), AudioPropertiesReadStyle.Fast)
                     }
                 }.getOrNull()
                 val map = meta?.propertyMap ?: emptyMap()
@@ -159,10 +148,10 @@ object RemoteTagExtractor {
                 bitrate = AudioMetadataUtils.normalizeBitrateKbps(props?.bitrate)
                 sampleRate = props?.sampleRate
                 channels = props?.channels
-                val uslt = map.entries.firstOrNull { (k, _) ->
-                    k.uppercase().let { it.contains("USLT") || it.contains("LYRICS") }
-                }
-                lyrics = uslt?.value?.lastOrNull()
+                val lyricCandidates = map.entries
+                    .filter { (k, _) -> AudioMetadataUtils.isLyricsPropertyKey(k) }
+                    .flatMap { (_, v) -> v.asList() }
+                lyrics = AudioMetadataUtils.selectRichestLyricCandidate(lyricCandidates)
             } catch (_: Exception) {}
 
             try {
@@ -177,7 +166,7 @@ object RemoteTagExtractor {
                             val coverFile = java.io.File(coverDir, "${cacheKey.hashCode()}.jpg")
                             // 原子写入：先写临时文件再改名。原地覆写会让正在解码该封面的
                             // 图片请求读到半个文件而失败重试，造成切歌时的偶发卡顿
-                            val coverTmp = java.io.File(coverDir, "${cacheKey.hashCode()}.tmp")
+                            val coverTmp = java.io.File(coverDir, "${cacheKey.hashCode()}_${System.nanoTime()}.tmp")
                             try {
                                 coverTmp.writeBytes(coverBytes)
                                 if (!coverTmp.renameTo(coverFile)) {

@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.WindowInsets
@@ -51,22 +52,26 @@ val TabTouchExtensionPx = 12.dp
 /**
  * 横屏侧栏导航：与底栏同源的导航项竖排在左侧，
  * 视觉与底栏一致（30dp 图标 + 12sp Medium 文字，选中珊瑚红）。
+ * contentStartInset：横屏挖孔让位——栏背景保持从屏幕左缘开始的原样式，
+ * 仅图标+文字缩进，避开摄像头开孔。
  */
 @Composable
 fun SideNavigator(
     nowLabel: () -> String,
     onLabelChange: (String) -> Unit,
     items: List<NavItem>,
-    modifier: Modifier
+    modifier: Modifier,
+    contentStartInset: Dp = 0.dp
 ) {
     Column(
         modifier
             .fillMaxHeight()
-            .width(SideNavigatorWidth),
+            // 栏宽随让位增长：文字可用宽度与原样式一致，不换行
+            .width(SideNavigatorWidth + contentStartInset),
         verticalArrangement = Arrangement.Center
     ) {
         items.forEach { item ->
-            SideNavigatorItem(item, nowLabel, onLabelChange)
+            SideNavigatorItem(item, nowLabel, onLabelChange, contentStartInset)
         }
     }
 }
@@ -75,7 +80,8 @@ fun SideNavigator(
 private fun SideNavigatorItem(
     item: NavItem,
     nowLabel: () -> String,
-    onLabelChange: (String) -> Unit
+    onLabelChange: (String) -> Unit,
+    contentStartInset: Dp = 0.dp
 ) =
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -88,6 +94,9 @@ private fun SideNavigatorItem(
             ) {
                 onLabelChange(item.label)
             }
+            // 让位缩进只加 inset 本身：图标自带的 24dp 起始内边距保留，
+            // 避免双重 padding 把文字挤出栏宽；点击热区仍是整行
+            .padding(start = contentStartInset)
     ) {
         val isSelected = remember(item) {
             derivedStateOf {

@@ -53,6 +53,9 @@ internal fun PlaybackVolumeTrack(
             }
         )
     }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxWidth().height(height.value)) { drawPlaybackProgress(state.position) }
+        // 画布取满父 Box 高度：条身在画布内居中，与新签名的居中绘制一致
+        Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+            drawPlaybackProgress(state.position, height.value.toPx())
+        }
     }
 }

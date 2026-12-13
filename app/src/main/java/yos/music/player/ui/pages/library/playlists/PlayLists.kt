@@ -148,7 +148,7 @@ fun PlayLists(
                         if (onOpenPlaylist != null) {
                             withContext(Dispatchers.Main) { onOpenPlaylist(title, targetList) }
                         } else {
-                            LibraryObject.setTargetListWithTitle(title, targetList)
+                            LibraryObject.setTargetListWithTitle(title, targetList, yos.music.player.data.objects.LibraryListKind.PLAYLIST)
                             withContext(Dispatchers.Main) { navController.toUI(UI.NormalMusic) }
                         }
                     }
@@ -163,7 +163,7 @@ fun PlayLists(
                         if (onOpenPlaylist != null) {
                             withContext(Dispatchers.Main) { onOpenPlaylist(pl.name, targetList) }
                         } else {
-                            LibraryObject.setTargetListWithTitle(pl.name, targetList)
+                            LibraryObject.setTargetListWithTitle(pl.name, targetList, yos.music.player.data.objects.LibraryListKind.PLAYLIST)
                             withContext(Dispatchers.Main) { navController.toUI(UI.NormalMusic) }
                         }
                     }
@@ -227,7 +227,10 @@ private fun LazyItemScope.PlayListItem(playList: PlayList, itemClick: () -> Unit
             Text(playList.name, modifier = Modifier.padding(bottom = 1.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, lineHeight = 16.sp)
         }
         Icon(painterResource(R.drawable.ic_nowplaying_more), "菜单",
-            Modifier.size(20.dp).alpha(0.3f).clickable(remember { MutableInteractionSource() }, null) { showMenu = true })
+            Modifier
+                // 横屏挖孔让位：菜单按钮不落在摄像头开孔下
+                .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
+                .size(20.dp).alpha(0.3f).clickable(remember { MutableInteractionSource() }, null) { showMenu = true })
 
         // 菜单对话框 — 参考 SongMenuIcon 的两对话框模式
         if (showMenu) {

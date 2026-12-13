@@ -17,16 +17,19 @@ import java.io.IOException
 class SmbDataSource(
     private val serverConfig: ServerConfig,
     private val remotePath: String
-) : BaseDataSource(false) {
+) : BaseDataSource(true) {
 
+    private var smbFile: jcifs.smb.SmbFile? = null
     private var randomAccessFile: jcifs.smb.SmbRandomAccessFile? = null
     private var bytesRemaining: Long = 0
     private var openedUri: Uri? = null
+    private var responseHeadersMap: Map<String, List<String>> = emptyMap()
 
     @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
+        close()
         val serverId = serverConfig.id
-        val context = RemoteServerManager.getSmbContext(serverId)
+        val context = RemoteServerManager.getOrCreateSmbContext(serverId)
             ?: throw IOException("SMB session not initialized for server $serverId")
 
         val cleanPath = remotePath.trimStart('/')
@@ -36,34 +39,42 @@ class SmbDataSource(
         } catch (e: java.net.MalformedURLException) {
             throw IOException("Invalid SMB URL for $remotePath", e)
         }
+        smbFile = file
 
-        val fileLength = try {
-            file.length()
-        } catch (e: jcifs.smb.SmbException) {
-            throw IOException("SMB open failed for $remotePath", e)
-        }
-        if (fileLength <= 0) {
-            throw IOException("SMB file is empty or missing: $remotePath")
-        }
+        try {
+            val fileLength = try {
+                file.length()
+            } catch (e: jcifs.smb.SmbException) {
+                throw IOException("SMB open failed for $remotePath", e)
+            }
+            if (fileLength <= 0) {
+                throw IOException("SMB file is empty or missing: $remotePath")
+            }
 
-        val raf = try {
-            jcifs.smb.SmbRandomAccessFile(file, "r")
-        } catch (e: jcifs.smb.SmbException) {
-            throw IOException("SMB open failed for $remotePath", e)
-        }
-        if (dataSpec.position > 0) {
-            raf.seek(dataSpec.position)
-        }
-        randomAccessFile = raf
+            val raf = try {
+                jcifs.smb.SmbRandomAccessFile(file, "r")
+            } catch (e: jcifs.smb.SmbException) {
+                throw IOException("SMB open failed for $remotePath", e)
+            }
+            randomAccessFile = raf
+            if (dataSpec.position > 0) {
+                raf.seek(dataSpec.position)
+            }
 
-        bytesRemaining = if (dataSpec.length != -1L) {
-            dataSpec.length
-        } else {
-            fileLength - dataSpec.position
-        }
+            bytesRemaining = if (dataSpec.length != -1L) {
+                minOf(dataSpec.length, (fileLength - dataSpec.position).coerceAtLeast(0L))
+            } else {
+                (fileLength - dataSpec.position).coerceAtLeast(0L)
+            }
 
-        openedUri = Uri.parse(RemoteUri.buildUri(serverId, remotePath, yos.music.player.data.remote.ServerType.SMB))
-        return bytesRemaining
+            val rangeEnd = (dataSpec.position + bytesRemaining - 1).coerceAtLeast(dataSpec.position)
+            responseHeadersMap = mapOf("Content-Range" to listOf("bytes ${dataSpec.position}-$rangeEnd/$fileLength"))
+            openedUri = Uri.parse(RemoteUri.buildUri(serverId, remotePath, yos.music.player.data.remote.ServerType.SMB))
+            return bytesRemaining
+        } catch (t: Throwable) {
+            close()
+            throw t
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -79,15 +90,26 @@ class SmbDataSource(
         } catch (e: jcifs.smb.SmbException) {
             throw IOException("SMB read failed for $remotePath", e)
         }
+        if (bytesRead == -1) {
+            if (bytesRemaining > 0L) {
+                throw java.io.EOFException("SMB stream truncated for $remotePath with $bytesRemaining bytes remaining")
+            }
+            return C.RESULT_END_OF_INPUT
+        }
         if (bytesRead > 0) bytesRemaining -= bytesRead
-        return if (bytesRead <= 0) C.RESULT_END_OF_INPUT else bytesRead
+        return bytesRead
     }
 
     override fun getUri(): Uri? = openedUri
 
+    override fun getResponseHeaders(): Map<String, List<String>> = responseHeadersMap
+
     override fun close() {
         try { randomAccessFile?.close() } catch (_: Exception) {}
+        try { smbFile?.close() } catch (_: Exception) {}
         randomAccessFile = null
+        smbFile = null
+        responseHeadersMap = emptyMap()
         bytesRemaining = 0
     }
 

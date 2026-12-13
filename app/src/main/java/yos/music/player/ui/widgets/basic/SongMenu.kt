@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.ripple
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +47,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,10 +91,14 @@ fun SongMenuIcon(music: YosMediaItem, navController: NavController? = null, show
     val hasMultipleArtists = (music.artistsList?.size ?: 0) > 1
 
     val context = LocalContext.current
+    val menuScope = rememberCoroutineScope()
+    // 横屏挖孔让位：列表行（含横向滚动条目）全宽，仅菜单按钮缩进，
+    // 停驻时按钮不落在摄像头开孔下方
+    val landscapeEnd = yos.music.player.ui.theme.LocalLandscapeEndInset.current
 
     Icon(
         painterResource(R.drawable.ic_nowplaying_more), "菜单",
-        Modifier.size(20.dp).alpha(0.3f)
+        Modifier.padding(end = landscapeEnd).size(20.dp).alpha(0.3f)
             .clickable(remember { MutableInteractionSource() }, null) {
                 showMenu = true; menuOpenCount++
                 menuPage = SongMenuPage.Main
@@ -132,7 +138,8 @@ fun SongMenuIcon(music: YosMediaItem, navController: NavController? = null, show
                                         // 同步更新当前列表，使 UI 立即刷新
                                         val (title, list) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
                                         yos.music.player.data.objects.LibraryObject.setTargetListWithTitle(
-                                            title, list.filter { it.uri != music.uri }
+                                            title, list.filter { it.uri != music.uri },
+                                            yos.music.player.data.objects.LibraryObject.getTargetListKind()
                                         )
                                         Toast.makeText(context, "已从「${targetPlaylist.name}」删除", Toast.LENGTH_SHORT).show()
                                         dismiss()
@@ -183,6 +190,9 @@ fun SongMenuIcon(music: YosMediaItem, navController: NavController? = null, show
                                 dismiss()
                             }))
                             add(Triple("详细信息", Icons.Outlined.Info, { menuPage = SongMenuPage.Detail }))
+                            add(Triple("编辑信息", Icons.Outlined.Edit, {
+                                dismiss.after { SongMetadataEditorHost.open(music, navController) }
+                            }))
                         }
                         items.forEachIndexed { index, (label, icon, onClick) ->
                             if (index > 0) Spacer(Modifier.fillMaxWidth().alpha(0.08f).height(0.5.dp).background(Color.Black withNight Color.White))

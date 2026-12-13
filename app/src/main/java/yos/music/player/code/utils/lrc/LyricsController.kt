@@ -54,7 +54,11 @@ data class LyricLineResolution(
  */
 class LyricLineResolver(entries: List<YosLyricLine>) {
     private val begins = LongArray(entries.size) { entries[it].startMs.toLong() }
-    private val ends = LongArray(entries.size) { entries[it].endMs.toLong() }
+    private val ends = LongArray(entries.size) { index ->
+        val line = entries[index]
+        val childMaxEnd = line.otherLrcEntries.maxOfOrNull { it.endMs } ?: line.endMs
+        maxOf(line.endMs, childMaxEnd).toLong()
+    }
     private val boundaries = (begins.asSequence() + ends.asSequence())
         .distinct()
         .sorted()

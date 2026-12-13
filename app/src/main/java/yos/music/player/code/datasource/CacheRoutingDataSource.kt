@@ -1,9 +1,14 @@
 package yos.music.player.code.datasource
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
+import yos.music.player.data.remote.RemoteUri
 
 /**
  * Routes remote (WebDAV/SMB/http) requests through the playback cache while local
@@ -15,21 +20,55 @@ internal fun shouldRouteToPlaybackCache(rawUri: String, scheme: String?): Boolea
     else -> scheme == null && (rawUri.startsWith("webdav://") || rawUri.startsWith("smb://"))
 }
 
+/**
+ * 从 HTTP/SMB 响应头的 Content-Range（如 `bytes 0-2097151/31457280`）解析文件总长度。
+ * 解析失败或总长未知（`*`）返回 [C.LENGTH_UNSET]。
+ */
+internal fun parseTotalLengthFromContentRange(headers: Map<String, List<String>>): Long {
+    val value = headers.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+        ?.value?.firstOrNull() ?: return C.LENGTH_UNSET.toLong()
+    val slash = value.lastIndexOf('/')
+    if (slash < 0 || slash + 1 >= value.length) return C.LENGTH_UNSET.toLong()
+    val total = value.substring(slash + 1).trim().toLongOrNull() ?: return C.LENGTH_UNSET.toLong()
+    return if (total > 0L) total else C.LENGTH_UNSET.toLong()
+}
+
+internal const val PLAYBACK_CACHE_WINDOW_BYTES = 2L * 1024 * 1024
+
 internal class CacheRoutingDataSourceFactory(
     private val directFactory: DataSource.Factory,
-    private val cachedFactory: DataSource.Factory
+    private val cachedFactory: DataSource.Factory,
+    private val cache: Cache? = null
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource = CacheRoutingDataSource(
         directFactory.createDataSource(),
-        cachedFactory.createDataSource()
+        cachedFactory.createDataSource(),
+        cache
     )
 }
 
+/**
+ * 对远程播放的开放式流（dataSpec.length == LENGTH_UNSET）按 [PLAYBACK_CACHE_WINDOW_BYTES]
+ * 分窗委托给 [CacheDataSource]：
+ *
+ * Media3 SimpleCache 对开放式请求会调用 `lockRange(pos, LENGTH_UNSET)`，锁住 `[pos, +∞)`
+ * 整首歌区间，导致后台尾部整曲缓存任务 100% 撞锁并静默绕开缓存直读网络丢弃（白白消耗流量
+ * 且缓冲条纹丝不动）。改为按 2MB 分窗后，ExoPlayer 每次仅持有当前 2MB 窗口的写锁，
+ * 后方区间完全无锁，后台尾部缓存得以 100% 真正落盘并实时推进缓冲条。
+ */
 private class CacheRoutingDataSource(
     private val direct: DataSource,
-    private val cached: DataSource
+    private val cached: DataSource,
+    private val cache: Cache?
 ) : DataSource {
     private var active: DataSource? = null
+    private var windowed = false
+    private var originalSpec: DataSpec? = null
+    private var cacheKey: String? = null
+    private var currentPos: Long = 0L
+    private var knownTotalLength: Long = C.LENGTH_UNSET.toLong()
+    private var currentWindowLen: Long = 0L
+    private var windowBytesRead: Long = 0L
 
     override fun addTransferListener(transferListener: TransferListener) {
         direct.addTransferListener(transferListener)
@@ -38,14 +77,131 @@ private class CacheRoutingDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
-        active = if (shouldRouteToPlaybackCache(uri.toString(), uri.scheme)) cached else direct
-        return active!!.open(dataSpec)
+        val rawUri = uri.toString()
+        val routeToCache = shouldRouteToPlaybackCache(rawUri, uri.scheme)
+        if (!routeToCache) {
+            windowed = false
+            active = direct
+            return direct.open(dataSpec)
+        }
+
+        val serverId = RemoteUri.parseServerId(rawUri)
+        val canWindow = cache != null &&
+            dataSpec.length == C.LENGTH_UNSET.toLong() &&
+            (serverId == null || !WebDavDataSource.isRangeUnsupported(serverId))
+
+        if (!canWindow) {
+            windowed = false
+            active = cached
+            return cached.open(dataSpec)
+        }
+
+        windowed = true
+        active = cached
+        originalSpec = dataSpec
+        val key = dataSpec.key ?: rawUri
+        cacheKey = key
+        currentPos = dataSpec.position
+        knownTotalLength = runCatching {
+            ContentMetadata.getContentLength(cache!!.getContentMetadata(key))
+        }.getOrDefault(C.LENGTH_UNSET.toLong())
+
+        if (knownTotalLength > 0L && currentPos >= knownTotalLength) {
+            currentWindowLen = 0L
+            windowBytesRead = 0L
+            return 0L
+        }
+
+        openNextWindow()
+        return if (knownTotalLength > 0L) {
+            (knownTotalLength - currentPos).coerceAtLeast(0L)
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        active?.read(buffer, offset, length) ?: -1
+    private fun openNextWindow(): Boolean {
+        val baseSpec = originalSpec ?: return false
+        if (knownTotalLength > 0L && currentPos >= knownTotalLength) return false
+        // 若上一窗口发现该服务端忽略 Range 返回 HTTP 200，立即停止继续分窗，
+        // 退回单次开放式读取，避免后续每 2MB 都从头丢弃造成 O(N^2) 流量与超时
+        val serverId = RemoteUri.parseServerId(baseSpec.uri.toString())
+        if (serverId != null && WebDavDataSource.isRangeUnsupported(serverId)) {
+            windowed = false
+            val openSpec = baseSpec.buildUpon()
+                .setPosition(currentPos)
+                .setLength(C.LENGTH_UNSET.toLong())
+                .build()
+            cached.open(openSpec)
+            return true
+        }
+        val windowLen = if (knownTotalLength > 0L) {
+            minOf(PLAYBACK_CACHE_WINDOW_BYTES, knownTotalLength - currentPos)
+        } else {
+            PLAYBACK_CACHE_WINDOW_BYTES
+        }
+        if (windowLen <= 0L) return false
 
-    override fun getUri(): Uri? = active?.uri
+        val windowSpec = baseSpec.buildUpon()
+            .setPosition(currentPos)
+            .setLength(windowLen)
+            .build()
+        val openedLen = cached.open(windowSpec)
+        currentWindowLen = if (openedLen > 0L) minOf(openedLen, windowLen) else windowLen
+        windowBytesRead = 0L
+
+        if (knownTotalLength <= 0L) {
+            val fromHeader = parseTotalLengthFromContentRange(cached.responseHeaders)
+            val inferred = when {
+                fromHeader > 0L -> fromHeader
+                openedLen in 0L until windowLen -> currentPos + openedLen
+                else -> C.LENGTH_UNSET.toLong()
+            }
+            if (inferred > 0L) {
+                knownTotalLength = inferred
+                cacheKey?.let { key ->
+                    runCatching {
+                        val mutations = ContentMetadataMutations()
+                        ContentMetadataMutations.setContentLength(mutations, inferred)
+                        cache?.applyContentMetadataMutations(key, mutations)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (!windowed) {
+            return active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+        }
+        if (length == 0) return 0
+        if (knownTotalLength > 0L && currentPos >= knownTotalLength) {
+            return C.RESULT_END_OF_INPUT
+        }
+        while (true) {
+            val n = cached.read(buffer, offset, length)
+            if (n > 0) {
+                currentPos += n
+                windowBytesRead += n
+                return n
+            }
+            // 当前窗口读完，立刻关闭释放该 2MB 窗口的缓存锁
+            runCatching { cached.close() }
+            if (knownTotalLength > 0L && currentPos >= knownTotalLength) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (windowBytesRead < currentWindowLen) {
+                // 下层在窗口末尾之前已自然 EOF
+                return C.RESULT_END_OF_INPUT
+            }
+            if (!openNextWindow()) {
+                return C.RESULT_END_OF_INPUT
+            }
+        }
+    }
+
+    override fun getUri(): Uri? = active?.uri ?: originalSpec?.uri
 
     override fun getResponseHeaders(): Map<String, List<String>> =
         active?.responseHeaders ?: emptyMap()
@@ -53,6 +209,13 @@ private class CacheRoutingDataSource(
     override fun close() {
         val current = active
         active = null
+        windowed = false
+        originalSpec = null
+        cacheKey = null
+        currentPos = 0L
+        knownTotalLength = C.LENGTH_UNSET.toLong()
+        currentWindowLen = 0L
+        windowBytesRead = 0L
         current?.close()
     }
 }

@@ -264,9 +264,10 @@ internal fun rememberFrostedBackdrop(backgroundState: () -> NowPlayingBackground
         val texture = assets.flow ?: return@LaunchedEffect
         frosted.value = withContext(Dispatchers.Default) {
             runCatching {
-                // 纹理可能是 F16 配置，Toolkit 模糊需要 8888
-                val software = if (texture.config == Bitmap.Config.RGBA_F16)
-                    texture.copy(Bitmap.Config.ARGB_8888, false) else texture
+                // 纹理可能是 F16 配置（API 26+），Toolkit 模糊需要 8888
+                val software = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                    texture.config == Bitmap.Config.RGBA_F16)
+                    texture.copy(Bitmap.Config.ARGB_8888, false) ?: texture else texture
                 val small = Bitmap.createScaledBitmap(software, 24, 24, true)
                 Toolkit.blur(Toolkit.blur(small, 6), 6).asImageBitmap()
             }.getOrNull()

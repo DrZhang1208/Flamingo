@@ -176,8 +176,8 @@ object RemoteMetadataScanner {
 
                 _scanProgress.value = ScanProgress(serverId, toProcess.size, toProcess.size, "", false)
             } finally {
-                activeScanUrisByServer.remove(serverId)
                 if (scanJobs[serverId] == coroutineContext[Job]) {
+                    activeScanUrisByServer.remove(serverId)
                     scanJobs.remove(serverId)
                 }
                 if (scanJobs.isEmpty()) {

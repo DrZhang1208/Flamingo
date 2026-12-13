@@ -38,8 +38,36 @@ internal fun nativeLyricDocument(entries: List<YosLyricLine>): List<NativeLyricD
     }
 }
 
+/** 忽略整行最前面的空白，但保留行内中间的空格（例如英文单词间距）。 */
+internal fun trimLeadingLyricSpaces(text: String): String =
+    text.trimStart { it.isWhitespace() }
+
+/** 静态多行文本逐行剥离行首空白，保留换行与行内空格。 */
+internal fun trimLeadingLyricLines(text: String): String =
+    text.split('\n').joinToString("\n") { it.trimStart { ch -> ch.isWhitespace() } }
+
+/** 逐字 token 剥离整行最前面的纯空白 token 与首词前导空格，保留词间空格与时间戳。 */
+internal fun trimLeadingLyricTokens(tokens: List<YosLyricToken>): List<YosLyricToken> {
+    if (tokens.isEmpty()) return tokens
+    var firstContent = 0
+    while (firstContent < tokens.size && tokens[firstContent].text.all { it.isWhitespace() }) {
+        firstContent++
+    }
+    if (firstContent >= tokens.size) return emptyList()
+    val first = tokens[firstContent]
+    val trimmedText = first.text.trimStart { it.isWhitespace() }
+    if (firstContent == 0 && trimmedText.length == first.text.length) return tokens
+    return buildList(tokens.size - firstContent) {
+        add(first.copy(text = trimmedText, hasSpace = trimmedText.lastOrNull()?.isWhitespace() == true))
+        for (i in (firstContent + 1) until tokens.size) add(tokens[i])
+    }
+}
+
+internal fun nativeStaticDisplayTokens(line: YosLyricLine): List<YosLyricToken> =
+    listOf(YosLyricToken(line.startMs, line.startMs, trimLeadingLyricLines(line.text)))
+
 /** Never infer word timings from a line's length or duration. */
 internal fun nativeDisplayTokens(line: yos.music.player.code.utils.lrc.YosLyricLine,
     wordByWord: Boolean): List<yos.music.player.code.utils.lrc.YosLyricToken> =
-    if (wordByWord && line.hasWordTiming) line.tokens
-    else listOf(yos.music.player.code.utils.lrc.YosLyricToken(line.startMs, line.startMs, line.text))
+    if (wordByWord && line.hasWordTiming) trimLeadingLyricTokens(line.tokens)
+    else listOf(yos.music.player.code.utils.lrc.YosLyricToken(line.startMs, line.startMs, trimLeadingLyricSpaces(line.text)))
