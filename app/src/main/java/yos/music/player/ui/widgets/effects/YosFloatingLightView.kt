@@ -299,7 +299,7 @@ internal fun prepareArtworkTexture(source: Bitmap): Bitmap {
 /**
  * 单 Pass AGSL 专用预模糊纹理（96×96 ARGB_8888，仅 36KB 常驻 GPU L1 纹理缓存）：
  * 中心裁剪不拉伸、自然饱和度（增益留给 Shader 融合后再做避免过饱和裁切）、
- * 双重 Toolkit.blur(16) 一次性化开封面细节，消除运行时每帧高斯模糊开销。
+ * 单次 Toolkit.blur(13) 化开封面细节同时保留高光色块与区域色彩对比，避免双重模糊把亮部平均成暗灰。
  */
 internal fun prepareSinglePassFlowTexture(source: Bitmap): Bitmap {
     val size = FLOW_SINGLE_PASS_TEXTURE_SIZE.toFloat()
@@ -320,9 +320,7 @@ internal fun prepareSinglePassFlowTexture(source: Bitmap): Bitmap {
             Paint(Paint.FILTER_BITMAP_FLAG)
         )
     }
-    val firstPass = Toolkit.blur(opaque, 16)
-    opaque.recycle()
-    return Toolkit.blur(firstPass, 16).also { firstPass.recycle() }
+    return Toolkit.blur(opaque, 13).also { opaque.recycle() }
 }
 
 /** Legacy soft colour field also used by the separately tuned lyric share card. */
