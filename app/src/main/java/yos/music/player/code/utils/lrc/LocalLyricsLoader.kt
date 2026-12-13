@@ -42,23 +42,35 @@ class LocalLyricsLoader(
         loadJob?.cancel()
         LyricsController.activateTrack(trackKey, currentPositionMs, durationMs)
         loadJob = scope.launch(Dispatchers.IO) {
-            val reportFailure: (Exception) -> Unit = {
-                android.util.Log.w("LocalLyricsLoader", "可选歌词读取失败，继续播放", it)
-            }
-            val selected = selectLyricSource(trackKey, audioPath, reportFailure)
-            if (selected != null) {
-                withContext(Dispatchers.Main.immediate) {
-                    LyricsController.submitRawLyrics(
-                        trackKey = trackKey,
-                        rawLyrics = selected.text,
-                        currentPositionMs = currentPositionMs,
-                        source = selected.source,
-                        durationMs = durationMs,
-                        translationText = selected.translation
-                    )
+            try {
+                val reportFailure: (Exception) -> Unit = {
+                    android.util.Log.w("LocalLyricsLoader", "可选歌词读取失败，继续播放", it)
                 }
-            } else {
-                // 无任何歌词源也要结束 loading，否则依赖歌词 settle 的 UI 会一直等待
+                val selected = selectLyricSource(trackKey, audioPath, reportFailure)
+                if (selected != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        val submitted = LyricsController.submitRawLyrics(
+                            trackKey = trackKey,
+                            rawLyrics = selected.text,
+                            currentPositionMs = currentPositionMs,
+                            source = selected.source,
+                            durationMs = durationMs,
+                            translationText = selected.translation
+                        )
+                        if (!submitted) {
+                            LyricsController.submitNone(trackKey, currentPositionMs)
+                        }
+                    }
+                } else {
+                    // 无任何歌词源也要结束 loading，否则依赖歌词 settle 的 UI 会一直等待
+                    withContext(Dispatchers.Main.immediate) {
+                        LyricsController.submitNone(trackKey, currentPositionMs)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("LocalLyricsLoader", "歌词加载异常，已隔离防止崩溃", e)
                 withContext(Dispatchers.Main.immediate) {
                     LyricsController.submitNone(trackKey, currentPositionMs)
                 }
@@ -74,16 +86,22 @@ class LocalLyricsLoader(
         if (LyricsController.isCached(trackKey)) return
         prefetchJob?.cancel()
         prefetchJob = scope.launch(Dispatchers.IO) {
-            if (LyricsController.isCached(trackKey)) return@launch
-            val selected = selectLyricSource(
-                trackKey,
-                audioPath,
-                { android.util.Log.w("LocalLyricsLoader", "预取歌词失败，忽略", it) }
-            ) ?: return@launch
-            LyricsController.cacheRawLyrics(
-                trackKey, selected.text, selected.source, durationMs,
-                translationText = selected.translation
-            )
+            try {
+                if (LyricsController.isCached(trackKey)) return@launch
+                val selected = selectLyricSource(
+                    trackKey,
+                    audioPath,
+                    { android.util.Log.w("LocalLyricsLoader", "预取歌词失败，忽略", it) }
+                ) ?: return@launch
+                LyricsController.cacheRawLyrics(
+                    trackKey, selected.text, selected.source, durationMs,
+                    translationText = selected.translation
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("LocalLyricsLoader", "歌词预取异常，忽略", e)
+            }
         }
     }
 

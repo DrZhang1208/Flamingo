@@ -98,7 +98,7 @@ class YosLrcFactory(private val formatText: Boolean = true) {
         """LyricContent\s*=\s*(?:"([^"]*)"|'([^']*)')""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
-    private val assHeaderRegex = Regex("""(?m)^\s*\[Script Info]\s*$""", RegexOption.IGNORE_CASE)
+    private val assHeaderRegex = Regex("""(?m)^\s*\[Script Info\]\s*$""", RegexOption.IGNORE_CASE)
     private val assDialogueLineRegex = Regex("""(?m)^\s*Dialogue\s*:""", RegexOption.IGNORE_CASE)
     private val webVttHeaderRegex = Regex("""^\s*WEBVTT(?:\s|$)""")
     private val srtCueTimingRegex = Regex(
@@ -108,38 +108,38 @@ class YosLrcFactory(private val formatText: Boolean = true) {
     // LRC timestamp: [mm:ss], [mm:ss.f..ffffff], [mm:ss,fff], [mm:ss:ff], [hh:mm:ss.fff]
     private val timeExpr = """(?:\d{1,3}:\d{2}:\d{2}[.,]\d{1,6}|\d{1,3}:\d{2}(?:[.,:]\d{1,6})?)"""
     private val timeTextRegex = Regex("""^$timeExpr$""")
-    private val lrcTimeTagRegex = Regex("""\[($timeExpr)]""")
+    private val lrcTimeTagRegex = Regex("""\[($timeExpr)\]""")
     private val inlineTimeTagRegex = Regex("""[<\[]\s*($timeExpr)\s*[>\]]""")
 
     private val agentPrefixRegex = Regex("""^(v\d+)\s*[:：]\s*""", RegexOption.IGNORE_CASE)
     private val backgroundLineRegex = Regex(
-        """^\[bg:\s*(.*)]\s*$""",
+        """^\[bg:\s*(.*)\]\s*$""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
-    private val offsetRegex = Regex("""(?m)^\s*\[offset\s*:\s*([+-]?\d+)\s*]\s*$""", RegexOption.IGNORE_CASE)
+    private val offsetRegex = Regex("""(?m)^\s*\[offset\s*:\s*([+-]?\d+)\s*\]\s*$""", RegexOption.IGNORE_CASE)
     private val metadataRegex = Regex(
-        """^\[(ti|ar|al|au|by|lr|length|offset|re|ve|la|tool|id|hash|sign|qq|total|kana|language|ver|_)\s*:.*]$""",
+        """^\[(ti|ar|al|au|by|lr|length|offset|re|ve|la|tool|id|hash|sign|qq|total|kana|language|ver|_)\s*:.*\]$""",
         RegexOption.IGNORE_CASE
     )
     private val keyValueRegex = Regex("""^[A-Za-z_]+\s*[=＝:：].*""", RegexOption.IGNORE_CASE)
 
     // KRC / YRC / QRC / Lyricify patterns
-    private val krcLineRegex = Regex("""^\s*\[(\d+),(\d+)]""")
+    private val krcLineRegex = Regex("""^\s*\[(\d+),(\d+)\]""")
     private val krcWordRegex = Regex("""<(\d+),(\d+)(?:,\d+)?>([\s\S]*?)(?=(?:<\d+,\d+(?:,\d+)?>)|$)""")
-    private val krcFormattedLineRegex = Regex("""(?m)^\s*\[\d+,\d+]\s*<\d+,\d+(?:,\d+)?>""")
-    private val krcLanguageRegex = Regex("""(?m)^\s*\[language\s*:\s*([A-Za-z0-9+/=_-]+)\s*]\s*$""", RegexOption.IGNORE_CASE)
+    private val krcFormattedLineRegex = Regex("""(?m)^\s*\[\d+,\d+\]\s*<\d+,\d+(?:,\d+)?>""")
+    private val krcLanguageRegex = Regex("""(?m)^\s*\[language\s*:\s*([A-Za-z0-9+/=_-]+)\s*\]\s*$""", RegexOption.IGNORE_CASE)
 
-    private val yrcLineRegex = Regex("""^\s*\[(\d+),(\d+)]""")
+    private val yrcLineRegex = Regex("""^\s*\[(\d+),(\d+)\]""")
     private val yrcWordRegex = Regex("""\((\d+),(\d+)(?:,\d+)?\)([\s\S]*?)(?=(?:\(\d+,\d+(?:,\d+)?\))|$)""")
-    private val yrcFormattedLineRegex = Regex("""(?m)^\s*\[\d+,\d+]\s*\(\d+,\d+(?:,\d+)?\)""")
+    private val yrcFormattedLineRegex = Regex("""(?m)^\s*\[\d+,\d+\]\s*\(\d+,\d+(?:,\d+)?\)""")
 
-    private val qrcLineRegex = Regex("""^\s*\[(\d+),(\d+)]""")
+    private val qrcLineRegex = Regex("""^\s*\[(\d+),(\d+)\]""")
     private val qrcWordRegex = Regex("""(.+?)\((\d+),(\d+)\)""")
-    private val qrcFormattedLineRegex = Regex("""(?m)^\s*\[\d+,\d+]\s*[^\r\n]+?\(\d+,\d+\)""")
+    private val qrcFormattedLineRegex = Regex("""(?m)^\s*\[\d+,\d+\]\s*[^\r\n]+?\(\d+,\d+\)""")
 
-    private val lyricifyLineRegex = Regex("""(?m)^\s*\[(\d+),(\d+)]([^\r\n]*)$""")
-    private val lyricifySyllableLineRegex = Regex("""(?m)^\s*\[[0-8]]\s*[^\r\n]+?\(\d+,\d+\)""")
-    private val lyricifySyllableLineHeadRegex = Regex("""^\s*\[([0-8])]""")
+    private val lyricifyLineRegex = Regex("""(?m)^\s*\[(\d+),(\d+)\]([^\r\n]*)$""")
+    private val lyricifySyllableLineRegex = Regex("""(?m)^\s*\[[0-8]\]\s*[^\r\n]+?\(\d+,\d+\)""")
+    private val lyricifySyllableLineHeadRegex = Regex("""^\s*\[([0-8])\]""")
 
     // TTML regex fallback patterns (only used when DOM XML parsing fails on malformed XML)
     private val ttmlAttrRegex = Regex("""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
@@ -184,7 +184,7 @@ class YosLrcFactory(private val formatText: Boolean = true) {
             // breaking the valid `][` boundary between adjacent timestamps.
             val line = rawLine.trim()
                 .replace(Regex("""\[{2,}"""), "[")
-                .replace(Regex("""]{2,}"""), "]")
+                .replace(Regex("""\]{2,}"""), "]")
             val leadingTags = mutableListOf<MatchResult>()
             var nextStart = 0
             while (nextStart < line.length) {
@@ -657,12 +657,12 @@ class YosLrcFactory(private val formatText: Boolean = true) {
             .replace(Regex("""</?(?:c|i|b|u|v|lang|ruby|rp)\b[^>]*>""", RegexOption.IGNORE_CASE), "")
 
     private fun stripSubtitleMarkup(raw: String): String =
-        raw.replace(Regex("""\{\\[^}]*}"""), "")
+        raw.replace(Regex("""\{\\[^}]*\}"""), "")
             .replace(Regex("""</?(?:i|b|u|s|font|span)\b[^>]*>""", RegexOption.IGNORE_CASE), "")
 
     // ── ASS / SSA ──
 
-    private val assOverrideBlockRegex = Regex("""\{([^}]*)}""")
+    private val assOverrideBlockRegex = Regex("""\{([^}]*)\}""")
     private val assKaraokeTagRegex = Regex("""\\(?:kf|ko|kt|K|k)(\d+)""")
 
     private fun parseAss(text: String): List<YosLyricLine> {

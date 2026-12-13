@@ -137,10 +137,10 @@ object AudioMetadataUtils {
 
     private fun lyricRichnessScore(raw: String): Int = when {
         raw.contains("<tt", ignoreCase = true) -> 40
-        Regex("""(?m)^\s*\[\d+,\d+]\s*(?:<\d+,\d+|\(\d+,\d+|[^\r\n]+?\(\d+,\d+\))""").containsMatchIn(raw) -> 35
+        Regex("""(?m)^\s*\[\d+,\d+\]\s*(?:<\d+,\d+|\(\d+,\d+|[^\r\n]+?\(\d+,\d+\))""").containsMatchIn(raw) -> 35
         Regex("""[<\[]\d{1,3}:\d{2}(?:[.,:]\d{1,6})?[>\]]""").findAll(raw).count() >= 2 &&
             Regex("""<\d{1,3}:\d{2}(?:[.,:]\d{1,6})?>""").containsMatchIn(raw) -> 30
-        Regex("""\[\d{1,3}:\d{2}(?:[.,:]\d{1,6})?]""").containsMatchIn(raw) -> 20
+        Regex("""\[\d{1,3}:\d{2}(?:[.,:]\d{1,6})?\]""").containsMatchIn(raw) -> 20
         Regex("""\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->""").containsMatchIn(raw) -> 20
         raw.contains("Dialogue:", ignoreCase = true) -> 20
         else -> 10

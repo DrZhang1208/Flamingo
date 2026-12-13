@@ -16,11 +16,11 @@ internal object LyricsTextDecoder {
             bytes.size >= 4 &&
                 bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() &&
                 bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte() ->
-                decodeWithCharset(bytes, 4, Charset.forName("UTF-32LE"))
+                decodeWithCharsetName(bytes, 4, "UTF-32LE")
             bytes.size >= 4 &&
                 bytes[0] == 0x00.toByte() && bytes[1] == 0x00.toByte() &&
                 bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte() ->
-                decodeWithCharset(bytes, 4, Charset.forName("UTF-32BE"))
+                decodeWithCharsetName(bytes, 4, "UTF-32BE")
             bytes.size >= 3 &&
                 bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
                 bytes.copyOfRange(3, bytes.size).toString(Charsets.UTF_8)
@@ -32,8 +32,8 @@ internal object LyricsTextDecoder {
         }
     }
 
-    private fun decodeWithCharset(bytes: ByteArray, offset: Int, charset: Charset): String =
-        runCatching { String(bytes, offset, bytes.size - offset, charset) }
+    private fun decodeWithCharsetName(bytes: ByteArray, offset: Int, charsetName: String): String =
+        runCatching { String(bytes, offset, bytes.size - offset, Charset.forName(charsetName)) }
             .getOrElse { bytes.toString(Charsets.UTF_8) }
 
     /**

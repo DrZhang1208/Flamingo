@@ -173,8 +173,12 @@ object LyricsController {
     ): Boolean {
         val content = rawLyrics.takeIf { it.isNotBlank() } ?: return false
         if (isCached(trackKey)) return true
-        val parser = YosLrcFactory()
-        val parsed = parseLyrics(parser, content, translationText)
+        val parsed = runCatching {
+            val parser = YosLrcFactory()
+            parseLyrics(parser, content, translationText)
+        }.getOrElse {
+            return false
+        }
         if (parsed.isEmpty()) return false
         val normalized = parsed.sortedWith(compareBy<YosLyricLine> { it.startMs }.thenBy { it.endMs })
         val document = CachedDocument(
@@ -205,8 +209,12 @@ object LyricsController {
         if (identity == activeDocument?.identity) return true
         if (!canReplaceActiveSource(source)) return false
 
-        val parser = YosLrcFactory()
-        val parsed = parseLyrics(parser, content, translationText)
+        val parsed = runCatching {
+            val parser = YosLrcFactory()
+            parseLyrics(parser, content, translationText)
+        }.getOrElse {
+            return false
+        }
         return submitDocument(identity, parsed, currentPositionMs, source)
     }
 

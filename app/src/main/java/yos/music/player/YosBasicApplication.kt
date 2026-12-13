@@ -34,8 +34,32 @@ class YosBasicApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        Thread.setDefaultUncaughtExceptionHandler { _, e ->
+        val crashMarker = java.io.File(cacheDir, ".last_crash_ts")
+        val nowMs = System.currentTimeMillis()
+        val lastCrashMs = runCatching {
+            crashMarker.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+        }.getOrNull() ?: 0L
+        // 若刚刚在 5 秒内发生过未捕获异常，此次进程拉起大概率是为了展示 CrashActivity：
+        // 消费标记并跳过自动恢复播放/远程扫描，避免启动路径的崩溃在 CrashActivity 进程里再次触发无限重启。
+        val recoveringFromCrash = nowMs - lastCrashMs in 0L..5_000L
+        if (crashMarker.isFile) {
+            runCatching { crashMarker.delete() }
+        }
+
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             e.printStackTrace()
+            val crashNow = System.currentTimeMillis()
+            val prevCrash = runCatching {
+                crashMarker.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+            }.getOrNull() ?: 0L
+            // 若刚刚在恢复/展示 CrashActivity 过程中 2 秒内再次崩溃，直接交给系统终止以彻底阻断崩溃死循环
+            if (recoveringFromCrash || crashNow - prevCrash in 0L..2_000L) {
+                previousHandler?.uncaughtException(thread, e)
+                android.os.Process.killProcess(android.os.Process.myPid())
+                exitProcess(1)
+            }
+            runCatching { crashMarker.writeText(crashNow.toString()) }
             runCatching {
                 // 截断超长堆栈（如 StackOverflowError），防止 Intent 触发 TransactionTooLargeException
                 CrashActivity.startActivity(this, e.stackTraceToString().take(32_768))
@@ -109,6 +133,11 @@ class YosBasicApplication : Application() {
         // earlier makes the second launch crash on values such as `[]`.
         MusicLibrary.initPlaybackPersistence(this)
         MediaViewModelObject.isPlaying.value = false
+
+        if (recoveringFromCrash) {
+            // 崩溃展示页仅需 MMKV/主题配置即可渲染，跳过自动播放恢复与远程扫描以防二次崩溃
+            return
+        }
 
         // The tiny committed preview is available before Activity's first composition.
         val cachedStatus = yos.music.player.data.playback.PlaybackStartupCache.read()

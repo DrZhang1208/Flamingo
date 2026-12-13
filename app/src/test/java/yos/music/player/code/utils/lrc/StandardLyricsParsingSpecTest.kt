@@ -447,4 +447,74 @@ class StandardLyricsParsingSpecTest {
         val selected = AudioMetadataUtils.selectRichestLyricCandidate(listOf(plain, synced))
         assertEquals(synced, selected)
     }
+
+    @Test
+    fun `all YosLrcFactory regexes are compatible with Android ICU4C regex rules`() {
+        // Android ART compiles regexes with ICU4C (PatternNative), which rejects unescaped
+        // '{' or '}' outside character classes and valid quantifiers ({n}, {n,}, {n,m}),
+        // whereas desktop HotSpot JVM silently accepts lone '}'.
+        val factory = YosLrcFactory()
+        val regexFields = YosLrcFactory::class.java.declaredFields
+            .filter { it.type == Regex::class.java }
+            .onEach { it.isAccessible = true }
+
+        assertTrue("Expected compiled Regex fields on YosLrcFactory", regexFields.isNotEmpty())
+        for (field in regexFields) {
+            val regex = field.get(factory) as Regex
+            assertAndroidIcuBraceSafety(field.name, regex.pattern)
+        }
+        // Also exercise inline ASS/SRT tag-stripping paths.
+        val srtWithAssTag = "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>Clean line</i>"
+        assertEquals("Clean line", factory.formatLrcEntries(srtWithAssTag).single().text)
+    }
+
+    private fun assertAndroidIcuBraceSafety(name: String, pattern: String) {
+        var i = 0
+        var inCharClass = false
+        while (i < pattern.length) {
+            val c = pattern[i]
+            if (c == '\\') {
+                // Skip escaped character; also skip \p{...} / \P{...} / \x{...} / \u{...}
+                if (i + 2 < pattern.length && (pattern[i + 1] == 'p' || pattern[i + 1] == 'P') && pattern[i + 2] == '{') {
+                    val close = pattern.indexOf('}', i + 3)
+                    assertTrue("Unclosed \\p{...} in $name: $pattern", close > i + 2)
+                    i = close + 1
+                    continue
+                }
+                i += 2
+                continue
+            }
+            if (inCharClass) {
+                if (c == ']') inCharClass = false
+                i++
+                continue
+            }
+            when (c) {
+                '[' -> {
+                    inCharClass = true
+                    // Handle leading ']' inside [...] or [^...]
+                    if (i + 1 < pattern.length && pattern[i + 1] == '^') i++
+                    if (i + 1 < pattern.length && pattern[i + 1] == ']') i++
+                }
+                '{' -> {
+                    val close = pattern.indexOf('}', i + 1)
+                    val body = if (close > i) pattern.substring(i + 1, close) else ""
+                    val validQuantifier = close > i && Regex("""\d+(?:,\d*)?""").matches(body)
+                    assertTrue(
+                        "Unescaped '{' outside quantifier in $name at index $i: $pattern",
+                        validQuantifier
+                    )
+                    i = close + 1
+                    continue
+                }
+                '}' -> {
+                    assertTrue(
+                        "Unescaped '}' in $name at index $i (rejected by Android ICU PatternNative): $pattern",
+                        false
+                    )
+                }
+            }
+            i++
+        }
+    }
 }
