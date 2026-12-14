@@ -2464,10 +2464,10 @@ private fun PlayerControl(
                                     progress.durationMs = sample.durationMs
                                     progress.updateBufferedTarget(sample.bufferedPositionMs.toFloat())
                                     report = sample.positionMs.toFloat()
-                                    // isPlaying/speed 只在采样点读取：这两个 getter 每帧调用
-                                    // 是跨会话往返，120Hz 下纯浪费，80ms 内的变化无感知差异。
-                                    sampledPlaying = mediaControl?.isPlaying == true
-                                    sampledSpeed = mediaControl?.playbackParameters?.speed ?: 1f
+                                    // isPlaying/speed 只在采样点读取：同进程直读真实 ExoPlayer，
+                                    // 既消除 120Hz 跨会话往返，也避免 3 秒假外推循环。
+                                    sampledPlaying = MediaController.isActivelyPlaying()
+                                    sampledSpeed = MediaController.livePlayer()?.playbackParameters?.speed ?: 1f
                                 }
                                 // Preserve the actual clock while automatic reports animate from
                                 // the last visible progress, including after controls are recreated.

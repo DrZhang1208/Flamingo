@@ -167,7 +167,6 @@ fun YosLyricView(
             var wasSeekPreview = false
             while (isActive) {
                 withFrameMillis { frameTime ->
-                    val controller = MediaController.mediaControl
                     val preview = previewStateRef.value
                     val commit = preview?.committedSeek
                     if (commit != null && commit != lastCommit) {
@@ -186,10 +185,10 @@ fun YosLyricView(
                     // presentation time; it does not query the player 120 times per second.
                     val report = if (frameTime >= nextSampleAt) {
                         nextSampleAt = frameTime + 80L
-                        // isPlaying/speed 一并只在采样点读取，避免每帧的会话往返。
-                        sampledPlaying = controller?.isPlaying == true
-                        sampledSpeed = controller?.playbackParameters?.speed ?: 1f
-                        (controller?.currentPosition?.toFloat() ?: liveTimeLambda().toFloat()) +
+                        val livePlayer = MediaController.livePlayer()
+                        sampledPlaying = MediaController.isActivelyPlaying()
+                        sampledSpeed = livePlayer?.playbackParameters?.speed ?: 1f
+                        (livePlayer?.currentPosition?.toFloat() ?: liveTimeLambda().toFloat()) +
                             effectiveLyricTimingOffsetMs()
                     } else null
                     val livePosition = clock.frame(frameTime, sampledPlaying, sampledSpeed, report)

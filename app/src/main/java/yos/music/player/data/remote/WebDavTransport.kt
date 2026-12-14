@@ -21,6 +21,7 @@ internal class WebDavTransport : RemoteTransport {
         .build()
 
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
+    private val playbackClients = ConcurrentHashMap<String, OkHttpClient>()
 
     var lastListBody: String = ""
         private set
@@ -34,6 +35,16 @@ internal class WebDavTransport : RemoteTransport {
         return clients.putIfAbsent(config.id, created) ?: created
     }
 
+    /** 音频流播放专用客户端：收敛弱网连/读超时（10s/12s）以更快触发重连，共享连接池且不影响目录/上传操作 */
+    fun getOrCreatePlaybackClient(config: ServerConfig): OkHttpClient {
+        playbackClients[config.id]?.let { return it }
+        val created = getOrCreateClient(config).newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+        return playbackClients.putIfAbsent(config.id, created) ?: created
+    }
+
     /** 网络切换/恢复时驱逐连接池中可能已半开失效的 TCP 连接 */
     fun evictConnections() {
         clients.values.forEach { client ->
@@ -45,10 +56,12 @@ internal class WebDavTransport : RemoteTransport {
         val client = buildClient(config, password)
         verifyClient(config, client)
         clients[config.id] = client
+        playbackClients.remove(config.id)
     }
 
     override fun disconnect(serverId: String) {
         clients.remove(serverId)
+        playbackClients.remove(serverId)
     }
 
     override fun hasClient(serverId: String): Boolean = clients.containsKey(serverId)

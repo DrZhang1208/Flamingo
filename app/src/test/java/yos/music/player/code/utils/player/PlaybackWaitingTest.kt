@@ -14,11 +14,12 @@ class PlaybackWaitingTest {
     @Test fun bufferAndNetworkRetryBothShowLoadingWithoutRequiringActualPlaying() {
         assertTrue(playbackIsWaiting(true, false, true, false))
         assertTrue(playbackIsWaiting(true, false, false, true))
+        assertTrue(playbackIsWaiting(true, false, false, false, stalled = true))
         assertFalse(playbackIsWaiting(true, false, false, false))
     }
     @Test fun userPauseSuppressesLoadingImmediatelyEvenDuringFadeOut() {
-        assertFalse(playbackIsWaiting(true, true, true, true))
-        assertFalse(playbackIsWaiting(false, false, true, true))
+        assertFalse(playbackIsWaiting(true, true, true, true, stalled = true))
+        assertFalse(playbackIsWaiting(false, false, true, true, stalled = true))
     }
     @Test fun remoteConnectionFailuresAreRetryableButLocalAndTerminalErrorsAreNot() {
         val failed = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED

@@ -69,6 +69,8 @@ import yos.music.player.code.utils.lrc.LyricTrackInfo
 import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.code.utils.lrc.StatusBarLyricsPublisher
 import yos.music.player.code.utils.player.FadeExo
+import yos.music.player.code.utils.player.PlaybackStallAction
+import yos.music.player.code.utils.player.PlaybackStallWatchdog
 import yos.music.player.code.utils.player.playbackIsWaiting
 import yos.music.player.code.utils.player.retryableNetworkPlaybackFailure
 import yos.music.player.code.utils.player.networkPlaybackRetryDelayMs
@@ -203,8 +205,16 @@ object MediaController {
 
     internal val restoredPlayStatus = mutableStateOf<PlayStatus?>(null)
 
+    internal fun livePlayer(): Player? =
+        YosPlaybackService.instance?.currentPlayerForUi() ?: mediaControl
+
+    internal fun isActivelyPlaying(): Boolean {
+        val p = livePlayer() ?: return false
+        return p.isPlaying && YosPlaybackService.instance?.isPlaybackStalled != true
+    }
+
     internal fun playbackProgress(): yos.music.player.code.utils.player.PlaybackProgressSnapshot {
-        val live = mediaControl?.takeIf { it.currentMediaItem != null }
+        val live = livePlayer()?.takeIf { it.currentMediaItem != null }
         val song = musicPlaying.value
         val restored = restoredPlayStatus.value?.takeIf { it.music?.uri == song?.uri }
         val uriStr = song?.uri?.toString()
@@ -524,6 +534,9 @@ private class TickerMediaNotificationProvider(
 
 class YosPlaybackService : MediaSessionService() {
     private var focusPlayer: ExoPlayer? = null
+    @Volatile internal var isPlaybackStalled: Boolean = false
+
+    internal fun currentPlayerForUi(): Player? = focusPlayer
     // 下一首音频预热用：与播放同一份缓存/上游工厂，预热进缓存后正式播放直接命中
     private var playbackCache: androidx.media3.datasource.cache.Cache? = null
     private var cacheWarmUpstreamFactory: androidx.media3.datasource.DataSource.Factory? = null
@@ -567,6 +580,39 @@ class YosPlaybackService : MediaSessionService() {
         cacheRemainingTrack(uriString)
     }
 
+    private fun pauseFullTrackCacheForBuffering() {
+        fullTrackCacheJob?.cancel()
+        fullTrackCacheResumeJob?.cancel()
+    }
+
+    private fun scheduleFullTrackCacheResume(uriString: String, delayMs: Long = 2000L) {
+        if (yos.music.player.data.remote.RemoteUri.parseServerId(uriString) == null) return
+        val len = cachedContentLength(uriString)
+        if (len > 0L && cachedTotalBytes(uriString) >= len) return
+        if (fullTrackCacheJob?.isActive == true || fullTrackCacheResumeJob?.isActive == true) return
+        fullTrackCacheResumeJob = serviceScope.launch {
+            delay(delayMs)
+            val p = focusPlayer ?: return@launch
+            if (uriString == musicPlaying.value?.uri?.toString() &&
+                p.playbackState == Player.STATE_READY &&
+                !isPlaybackStalled &&
+                networkRetryUri == null
+            ) {
+                cacheRemainingTrack(uriString)
+            }
+        }
+    }
+
+    private fun updateWaitingUi(player: Player) {
+        MediaViewModelObject.isBuffering.value = playbackIsWaiting(
+            player.playWhenReady,
+            FadeExo.isPausePending,
+            player.playbackState == Player.STATE_BUFFERING,
+            networkRetryUri != null,
+            isPlaybackStalled
+        )
+    }
+
     @OptIn(UnstableApi::class)
     fun updateAudioFocusHandling(enabled: Boolean) {
         focusPlayer?.let { it.setAudioAttributes(it.audioAttributes, enabled) }
@@ -581,6 +627,9 @@ class YosPlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + serviceJob)
     private var networkPlaybackRetry: Job? = null
     private var listenDurationJob: Job? = null
+    private val stallWatchdog = PlaybackStallWatchdog()
+    private var stallWatchdogJob: Job? = null
+    private var stallRecoveryJob: Job? = null
     private var networkRetryUri: String? = null
     private var networkRetryAttempt = 0
     private var connectivityManager: android.net.ConnectivityManager? = null
@@ -1739,6 +1788,9 @@ class YosPlaybackService : MediaSessionService() {
                     fullTrackCacheResumeJob?.cancel()
                     tagExtractJob?.cancel()
                     cancelNetworkPlaybackRetry()
+                    stallWatchdog.reset()
+                    isPlaybackStalled = false
+                    stallRecoveryJob?.cancel()
                     yos.music.player.data.remote.RemoteRetryManager.onTrackChanged(
                         mediaItem?.localConfiguration?.uri?.toString()
                     )
@@ -2037,9 +2089,14 @@ class YosPlaybackService : MediaSessionService() {
                         player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
                         cancelNetworkPlaybackRetry()
                     }
-                    MediaViewModelObject.isBuffering.value = playbackIsWaiting(
-                        player.playWhenReady, FadeExo.isPausePending,
-                        player.playbackState == Player.STATE_BUFFERING, networkRetryUri != null)
+                    if (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !FadeExo.isPausePending) {
+                        pauseFullTrackCacheForBuffering()
+                    } else if (player.playbackState == Player.STATE_READY && !isPlaybackStalled && networkRetryUri == null) {
+                        player.currentMediaItem?.localConfiguration?.uri?.toString()?.let {
+                            scheduleFullTrackCacheResume(it)
+                        }
+                    }
+                    updateWaitingUi(player)
                     super.onEvents(player, events)
 
                     // 定时关闭: 检测歌曲播放完毕(STATE_ENDED)
@@ -2110,6 +2167,70 @@ class YosPlaybackService : MediaSessionService() {
                 if (++persistTicks >= 5) {
                     persistTicks = 0
                     saveStatusOnlyAsync(delayMs = 0)
+                }
+            }
+        }
+
+        // 弱网欠载僵尸态看门狗：打破高延迟设备下 AudioTrackPositionTracker.hasPendingData() 误判
+        // 导致的「STATE_READY 却零声响、进度停滞并每 3 秒回弹」闭环
+        stallWatchdogJob?.cancel()
+        stallWatchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(500L)
+                val uri = player.currentMediaItem?.localConfiguration?.uri
+                val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+                val shouldMonitor = player.playWhenReady &&
+                    player.playbackState == Player.STATE_READY &&
+                    !FadeExo.isPausePending
+                val decision = stallWatchdog.onTick(
+                    nowMs = android.os.SystemClock.elapsedRealtime(),
+                    trackUri = uri?.toString(),
+                    isRemote = isRemote,
+                    shouldMonitor = shouldMonitor,
+                    positionMs = player.currentPosition,
+                    bufferedPositionMs = player.bufferedPosition,
+                    isLoading = player.isLoading
+                )
+                when (decision.action) {
+                    PlaybackStallAction.ENTER_STALLED -> {
+                        isPlaybackStalled = true
+                        updateWaitingUi(player)
+                        pauseFullTrackCacheForBuffering()
+                    }
+                    PlaybackStallAction.RECOVER_STREAM -> {
+                        isPlaybackStalled = true
+                        updateWaitingUi(player)
+                        pauseFullTrackCacheForBuffering()
+                        if (uri != null && stallRecoveryJob?.isActive != true) {
+                            stallRecoveryJob = serviceScope.launch {
+                                android.util.Log.w(
+                                    "Flamingo",
+                                    "Playback stalled at ${decision.seekPositionMs}ms, forcing reconnect"
+                                )
+                                withContext(Dispatchers.IO) {
+                                    yos.music.player.data.remote.RemoteServerManager.onNetworkRestored()
+                                }
+                                if (player.currentMediaItem?.localConfiguration?.uri == uri &&
+                                    player.playWhenReady &&
+                                    !FadeExo.isPausePending
+                                ) {
+                                    player.seekTo(decision.seekPositionMs)
+                                    player.prepare()
+                                }
+                            }
+                        }
+                    }
+                    PlaybackStallAction.RECOVERED -> {
+                        isPlaybackStalled = false
+                        updateWaitingUi(player)
+                        uri?.toString()?.let { scheduleFullTrackCacheResume(it) }
+                    }
+                    PlaybackStallAction.NONE -> {
+                        if (isPlaybackStalled != decision.isStalled) {
+                            isPlaybackStalled = decision.isStalled
+                            updateWaitingUi(player)
+                        }
+                    }
                 }
             }
         }
@@ -2328,6 +2449,10 @@ class YosPlaybackService : MediaSessionService() {
         tagExtractJob?.cancel()
         cancelNetworkPlaybackRetry()
         listenDurationJob?.cancel()
+        stallWatchdogJob?.cancel()
+        stallRecoveryJob?.cancel()
+        stallWatchdog.reset()
+        isPlaybackStalled = false
         yos.music.player.data.libraries.ListenStatsLibrary.flush()
         if (::statusBarLyricsPublisher.isInitialized) statusBarLyricsPublisher.stop()
         localLyricsLoader.cancel()

@@ -216,6 +216,11 @@ object RemoteServerManager {
         return webDavTransport.getOrCreateClient(cfg)
     }
 
+    fun getOrCreateWebDavPlaybackClient(serverId: String): okhttp3.OkHttpClient? {
+        val cfg = getServer(serverId)?.takeIf { it.type == ServerType.WEBDAV } ?: return null
+        return webDavTransport.getOrCreatePlaybackClient(cfg)
+    }
+
     fun getSmbContext(serverId: String): jcifs.CIFSContext? = smbTransport.contextFor(serverId)
 
     fun getOrCreateSmbContext(serverId: String): jcifs.CIFSContext? {

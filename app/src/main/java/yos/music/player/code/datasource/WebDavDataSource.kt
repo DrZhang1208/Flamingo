@@ -35,7 +35,7 @@ class WebDavDataSource(
         }
         val serverId = serverConfig.id
 
-        val client = RemoteServerManager.getOrCreateWebDavClient(serverId)
+        val client = RemoteServerManager.getOrCreateWebDavPlaybackClient(serverId)
             ?: throw IOException("WebDAV client not initialized for server $serverId")
 
         // 对路径中的特殊字符进行编码

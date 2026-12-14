@@ -12,8 +12,12 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 internal fun playbackIsWaiting(
-    playWhenReady: Boolean, pausePending: Boolean, buffering: Boolean, networkRetry: Boolean
-): Boolean = playWhenReady && !pausePending && (buffering || networkRetry)
+    playWhenReady: Boolean,
+    pausePending: Boolean,
+    buffering: Boolean,
+    networkRetry: Boolean,
+    stalled: Boolean = false
+): Boolean = playWhenReady && !pausePending && (buffering || networkRetry || stalled)
 
 /** Retry transport failures only, not missing files, HTTP errors or bad decoders. */
 internal fun retryableNetworkPlaybackFailure(code: Int, scheme: String?, cause: Throwable?): Boolean {

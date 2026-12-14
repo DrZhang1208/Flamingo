@@ -244,7 +244,7 @@ internal class SmbTransport : RemoteTransport {
     companion object {
         const val DEFAULT_PORT = 445
         private const val CONN_TIMEOUT_MS = 8_000
-        private const val IO_TIMEOUT_MS = 30_000
+        private const val IO_TIMEOUT_MS = 15_000
 
         /** 供 SmbDataSource 构建真实 jcifs URL：smb://host[:port]/path；445 端口省略。
          *  路径必须保持原始字符：jcifs 不做百分号解码，中文/空格按原样走 SMB 的 UTF-16 编码。 */
