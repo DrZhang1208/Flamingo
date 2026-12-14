@@ -14,6 +14,7 @@ import com.google.gson.stream.JsonWriter
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
@@ -31,6 +32,8 @@ import yos.music.player.data.objects.MediaViewModelObject
 import kotlin.system.exitProcess
 
 class YosBasicApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
 
@@ -69,7 +72,7 @@ class YosBasicApplication : Application() {
         }
 
         // 异步清理上次进程异常退出可能遗留在 cacheDir/tag_edit/ 的大号临时音频文件
-        CoroutineScope(Dispatchers.IO).launch {
+        appScope.launch {
             runCatching {
                 java.io.File(cacheDir, "tag_edit").listFiles()?.forEach { f ->
                     runCatching { f.delete() }
@@ -150,7 +153,7 @@ class YosBasicApplication : Application() {
         }
         cachedStatus?.let(::showStartupStatus)
         // Read current status independently of service binding and before the potentially large queue.
-        val startupStatus = CoroutineScope(Dispatchers.IO).async {
+        val startupStatus = appScope.async {
             MusicLibrary.loadPlayStatus().also { status ->
                 withContext(Dispatchers.Main) {
                     if (mediaControl?.currentMediaItem == null &&
@@ -174,7 +177,7 @@ class YosBasicApplication : Application() {
                     return@addListener
                 }
 
-                CoroutineScope(Dispatchers.IO).launch {
+                appScope.launch {
                     try {
                         val playStatusData = startupStatus.await()
                         val playListData = MusicLibrary.loadPlayList()
