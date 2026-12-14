@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.ripple
+import yos.music.player.ui.widgets.basic.UnboundedRippleIndication
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -402,7 +402,7 @@ internal fun MiniPlayerOverlay(
                                                         .size(rememberAdaptive(34))
                                                         .clickable(
                                                             interactionSource = remember { MutableInteractionSource() },
-                                                            indication = ripple(bounded = false),
+                                                            indication = UnboundedRippleIndication,
                                                             onClick = {
                                                                 Vibrator.click(context)
                                                                 isPlaying.value =
@@ -451,7 +451,7 @@ internal fun MiniPlayerOverlay(
                                                         .size(rememberAdaptive(36))
                                                         .clickable(
                                                             interactionSource = remember { MutableInteractionSource() },
-                                                            indication = ripple(bounded = false),
+                                                            indication = UnboundedRippleIndication,
                                                             onClick = {
                                                                 Vibrator.click(context)
                                                                 MediaController.skipToNext()

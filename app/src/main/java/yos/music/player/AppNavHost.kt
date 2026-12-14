@@ -3,7 +3,6 @@
 
 package yos.music.player
 
-import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloatAsState
@@ -45,9 +44,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
-import com.google.accompanist.navigation.animation.AnimatedNavHost
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
@@ -86,7 +85,6 @@ import yos.music.player.ui.widgets.basic.SideNavigator
 import yos.music.player.ui.widgets.basic.SideNavigatorWidth
 import yos.music.player.ui.widgets.basic.YosWrapper
 
-@OptIn(ExperimentalAnimationApi::class)
 @Composable
 internal fun SharedTransitionScope.AppNavHost(
     navController: NavHostController,
@@ -99,7 +97,7 @@ internal fun SharedTransitionScope.AppNavHost(
     val context = LocalContext.current
     YosWrapper {
         val offsetSpec = spring<IntOffset>(stiffness = 300f, dampingRatio = 0.85f)
-        AnimatedNavHost(
+        NavHost(
             // haze 内容源常驻，不随播放页展开/收起挂摘：
             // 否则底栏模糊背景会在切换帧采样不到内容源，出现底部闪条
             modifier = Modifier

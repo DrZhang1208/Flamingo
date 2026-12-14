@@ -23,23 +23,24 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.blankj.utilcode.util.AppUtils
 import com.blankj.utilcode.util.ClipboardUtils
 import com.blankj.utilcode.util.DeviceUtils
-import com.google.accompanist.insets.ProvideWindowInsets
-import com.google.accompanist.systemuicontroller.rememberSystemUiController
 import yos.music.player.code.utils.others.subStringX
 import yos.music.player.ui.theme.YosMusicTheme
 import yos.music.player.ui.theme.YosRoundedCornerShape
@@ -72,27 +73,31 @@ class CrashActivity : ComponentActivity() {
         val crashInfo = getCrashInfo(true, intent)
         setContent {
             YosMusicTheme {
-                ProvideWindowInsets {
-
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Color.White withNight Color.Black,
                     contentColor = Color.Black withNight Color.White
                 ) {
-                        val isNight = isFlamingoInDarkMode()
-
-                        rememberSystemUiController().run {
-                            setNavigationBarColor(Color.Transparent, darkIcons = !isNight)
-                            setStatusBarColor(Color.Transparent, darkIcons = !isNight)
+                    val isNight = isFlamingoInDarkMode()
+                    val view = LocalView.current
+                    DisposableEffect(view, isNight) {
+                        val window = (view.context as? Activity)?.window
+                        if (window != null) {
+                            window.statusBarColor = android.graphics.Color.TRANSPARENT
+                            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                            WindowCompat.getInsetsController(window, view).apply {
+                                isAppearanceLightStatusBars = !isNight
+                                isAppearanceLightNavigationBars = !isNight
+                            }
                         }
+                        onDispose { }
+                    }
 
-                        CrashUI(context = this@CrashActivity, crashInfo = crashInfo) {
-                            val intent =
-                                Intent(this@CrashActivity, MainActivity::class.java)
-                            startActivity(intent)
-                            finish()
-                        }
-
+                    CrashUI(context = this@CrashActivity, crashInfo = crashInfo) {
+                        val intent =
+                            Intent(this@CrashActivity, MainActivity::class.java)
+                        startActivity(intent)
+                        finish()
                     }
                 }
             }

@@ -34,7 +34,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.ripple
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -493,7 +493,7 @@ fun Modifier.songMenuTrigger(
     onLongClick: () -> Unit
 ): Modifier = this.combinedClickable(
     interactionSource = remember { MutableInteractionSource() },
-    indication = ripple(),
+    indication = LocalIndication.current,
     onClick = onClick,
     onLongClick = onLongClick
 )

@@ -39,11 +39,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -56,8 +54,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.google.accompanist.insets.ProvideWindowInsets
-import com.google.accompanist.systemuicontroller.rememberSystemUiController
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -116,8 +112,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { }
             }
             YosMusicTheme {
-                ProvideWindowInsets {
-                    val density = LocalDensity.current
+                val density = LocalDensity.current
 
                     val offsetY = remember("MainActivity_offsetY") { Animatable(0f) }
                     val parentHeight = remember("MainActivity_parentHeight") { mutableIntStateOf(0) }
@@ -216,31 +211,29 @@ class MainActivity : ComponentActivity() {
 
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
-                        if (showNowPlaying.value) {
-                            rememberSystemUiController().run {
-                                setNavigationBarColor(
-                                    Color.Transparent,
-                                    darkIcons = false,
-                                    navigationBarContrastEnforced = false
-                                )
-                                setStatusBarColor(Color.Transparent, darkIcons = false)
-                                var activity = LocalContext.current as? Activity
-                                DisposableEffect(Unit) {
-                                    activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                    onDispose {
-                                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                        activity = null
-                                    }
+                        val useDarkIcons = !showNowPlaying.value && !isNight
+                        DisposableEffect(drawingView, useDarkIcons) {
+                            val window = (drawingView.context as? Activity)?.window
+                            if (window != null) {
+                                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    window.isNavigationBarContrastEnforced = false
+                                }
+                                WindowCompat.getInsetsController(window, drawingView).apply {
+                                    isAppearanceLightStatusBars = useDarkIcons
+                                    isAppearanceLightNavigationBars = useDarkIcons
                                 }
                             }
-                        } else {
-                            rememberSystemUiController().run {
-                                setNavigationBarColor(
-                                    color = Color.Transparent,
-                                    darkIcons = !isNight,
-                                    navigationBarContrastEnforced = false
-                                )
-                                setStatusBarColor(Color.Transparent, darkIcons = !isNight)
+                            onDispose { }
+                        }
+                        if (showNowPlaying.value) {
+                            DisposableEffect(drawingView) {
+                                val window = (drawingView.context as? Activity)?.window
+                                window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                onDispose {
+                                    window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
                             }
                         }
                     }
@@ -360,7 +353,6 @@ class MainActivity : ComponentActivity() {
                         playerDragSpec = playerDragSpec,
                         navSpec = navSpec
                     )
-                }
             }
         }
     }

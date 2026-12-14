@@ -38,7 +38,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.ripple
+import yos.music.player.ui.widgets.basic.UnboundedRippleIndication
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -687,7 +687,7 @@ internal fun PlayerControl(
                                     .size(if (compactWindow) 44.dp else rememberAdaptive(61))
                                     .clickable(
                                         enabled = previousEnabled && interactionEnabled,
-                                        indication = ripple(bounded = false),
+                                        indication = UnboundedRippleIndication,
                                         interactionSource = remember { MutableInteractionSource() }
                                     ) {
                                         onPrevious()
@@ -712,7 +712,7 @@ internal fun PlayerControl(
                                     .size(if (compactWindow) 44.dp else rememberAdaptive(58))
                                     .clickable(
                                         enabled = interactionEnabled,
-                                        indication = ripple(bounded = false),
+                                        indication = UnboundedRippleIndication,
                                         interactionSource = remember { MutableInteractionSource() }
                                     ) {
                                         val nowPlaying = isPlayingLambda() || MediaViewModelObject.isBuffering.value
@@ -734,7 +734,7 @@ internal fun PlayerControl(
                                     .size(if (compactWindow) 44.dp else rememberAdaptive(61))
                                     .clickable(
                                         enabled = interactionEnabled,
-                                        indication = ripple(bounded = false),
+                                        indication = UnboundedRippleIndication,
                                         interactionSource = remember { MutableInteractionSource() }
                                     ) {
                                         onNext()
