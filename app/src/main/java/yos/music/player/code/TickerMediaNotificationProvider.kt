@@ -57,8 +57,8 @@ internal fun buildMediaSessionCustomButtons(
     } else {
         if (useSmallerIcon) R.drawable.ic_mini_shuffle_off else R.drawable.ic_shuffle_off
     }
-    val shuffleButton = CommandButton.Builder()
-        .setIconResId(shuffleButtonIcon)
+    val shuffleButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+        .setCustomIconResId(shuffleButtonIcon)
         .setDisplayName(shuffleAction)
         .setSessionCommand(SessionCommand(shuffleAction, Bundle()))
         .build()
@@ -68,8 +68,8 @@ internal fun buildMediaSessionCustomButtons(
         Player.REPEAT_MODE_ALL -> if (useSmallerIcon) R.drawable.ic_mini_repeat else R.drawable.ic_repeat
         else -> if (useSmallerIcon) R.drawable.ic_mini_repeat_off else R.drawable.ic_repeat_off
     }
-    val repeatButton = CommandButton.Builder()
-        .setIconResId(repeatButtonIcon)
+    val repeatButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+        .setCustomIconResId(repeatButtonIcon)
         .setDisplayName(repeatAction)
         .setSessionCommand(SessionCommand(repeatAction, Bundle()))
         .build()
