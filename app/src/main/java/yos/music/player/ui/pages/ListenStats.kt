@@ -1,20 +1,14 @@
 package yos.music.player.ui.pages
 
-import android.content.Context
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -22,10 +16,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,22 +27,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.gestures.snapping.SnapPosition
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import yos.music.player.ui.theme.isLandscape
-import yos.music.player.ui.widgets.basic.PaneDivider
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +39,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,7 +53,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -98,248 +76,34 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
-import io.github.alexzhirkevich.cupertino.icons.outlined.CalendarBadgePlus
-import io.github.alexzhirkevich.cupertino.icons.outlined.Flame
+import io.github.alexzhirkevich.cupertino.icons.outlined.ClockArrowCirclepath
 import io.github.alexzhirkevich.cupertino.icons.outlined.MusicNote
 import io.github.alexzhirkevich.cupertino.icons.outlined.MusicNoteList
 import io.github.alexzhirkevich.cupertino.icons.outlined.Person2
-import io.github.alexzhirkevich.cupertino.icons.outlined.ClockArrowCirclepath
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
-import yos.music.player.data.libraries.FavPlayListLibrary
-import yos.music.player.data.libraries.ListenStatsLibrary
-import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
-import yos.music.player.data.libraries.defaultAlbum
-import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.rememberAdaptive
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
-import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
-// 数据模型与计算
-// ---------------------------------------------------------------------------
-
-@androidx.compose.runtime.Stable
-data class TopSongEntry(val song: YosMediaItem, val plays: Int, val durationMs: Long)
-
-@androidx.compose.runtime.Stable
-data class TopArtistEntry(val name: String, val plays: Int, val thumb: Uri?, val durationMs: Long = 0L)
-
-@androidx.compose.runtime.Stable
-data class TopAlbumEntry(val name: String, val plays: Int, val representative: YosMediaItem)
-
-@androidx.compose.runtime.Stable
-data class ListenStatsUiData(
-    val totalDurationMs: Long,
-    val totalPlays: Int,
-    val totalDistinctSongs: Int,
-    val weekDurationMs: Long,
-    val lastWeekDurationMs: Long,
-    val weekPlays: Int,
-    val weekDistinctSongs: Int,
-    val weekDaily: List<Pair<Long, Long>>,
-    val listenStreakDays: Int,
-    val hourHistogramWeek: List<Int>,
-    val hourHistogramAll: List<Int>,
-    val recentSongs: List<YosMediaItem>,
-    val recentAlbums: List<TopAlbumEntry>,
-    val recentSongCount: Int,
-    val topSongsAll: List<TopSongEntry>,
-    val topSongsWeek: List<TopSongEntry>,
-    val topArtistsAll: List<TopArtistEntry>,
-    val topArtistsWeek: List<TopArtistEntry>,
-    val topAlbumsAll: List<TopAlbumEntry>,
-    val topAlbumsWeek: List<TopAlbumEntry>
-)
-
-/** 在后台线程计算全部统计数据；没有任何数据时返回 null（UI 隐藏相关区块） */
-fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
-    val uriToSong = HashMap<String, YosMediaItem>(songs.size * 2)
-    for (song in songs) {
-        song.uri?.toString()?.let { uriToSong[it] = song }
-    }
-
-    val recentUris = ListenStatsLibrary.getRecentUris(200)
-    val weekCounts = ListenStatsLibrary.getPlayCountsInRecentDays(7)
-
-    // 全时段播放次数（沿用 incrementPlayCount 的历史数据；一次快照避免逐首加锁）
-    val playCountSnapshot = MusicLibrary.getPlayCountSnapshot()
-    val countedAll = ArrayList<Pair<YosMediaItem, Int>>(64)
-    for (song in songs) {
-        val count = song.uri?.toString()?.let { playCountSnapshot[it] } ?: 0
-        if (count > 0) countedAll.add(song to count)
-    }
-    val totalDurationMs = ListenStatsLibrary.getTotalDuration()
-    if (countedAll.isEmpty() && recentUris.isEmpty() && totalDurationMs <= 0L) return null
-
-    val countedWeek = ArrayList<Pair<YosMediaItem, Int>>(32)
-    for ((uri, count) in weekCounts) {
-        uriToSong[uri]?.let { countedWeek.add(it to count) }
-    }
-
-    fun buildTopSongs(
-        counted: List<Pair<YosMediaItem, Int>>,
-        durationOf: (String) -> Long
-    ): List<TopSongEntry> =
-        counted.sortedByDescending { it.second }
-            .take(10)
-            .map { (song, count) ->
-                TopSongEntry(
-                    song = song,
-                    plays = count,
-                    durationMs = durationOf(song.uri?.toString() ?: "")
-                )
-            }
-
-    fun buildTopArtists(
-        counted: List<Pair<YosMediaItem, Int>>,
-        durationOf: (String) -> Long
-    ): List<TopArtistEntry> {
-        val playsByArtist = LinkedHashMap<String, Int>()
-        val durationByArtist = HashMap<String, Long>()
-        // 代表曲目：优先取有封面的最高播放次数歌曲，否则取最高播放次数歌曲
-        val best = HashMap<String, Pair<YosMediaItem, Int>>()
-        val bestWithArt = HashMap<String, Pair<YosMediaItem, Int>>()
-        for ((song, count) in counted) {
-            val songDuration = durationOf(song.uri?.toString() ?: "")
-            for (artist in song.artistsList ?: defaultArtists) {
-                playsByArtist[artist] = (playsByArtist[artist] ?: 0) + count
-                durationByArtist[artist] = (durationByArtist[artist] ?: 0L) + songDuration
-                val current = best[artist]
-                if (current == null || count > current.second) best[artist] = song to count
-                if (song.thumb != null) {
-                    val currentArt = bestWithArt[artist]
-                    if (currentArt == null || count > currentArt.second) bestWithArt[artist] = song to count
-                }
-            }
-        }
-        return playsByArtist.entries
-            .sortedByDescending { it.value }
-            .take(10)
-            .map { (artist, count) ->
-                TopArtistEntry(
-                    name = artist,
-                    plays = count,
-                    thumb = bestWithArt[artist]?.first?.thumb ?: best[artist]?.first?.thumb,
-                    durationMs = durationByArtist[artist] ?: 0L
-                )
-            }
-    }
-
-    fun buildTopAlbums(counted: List<Pair<YosMediaItem, Int>>): List<TopAlbumEntry> {
-        val playsByAlbum = LinkedHashMap<String, Int>()
-        val best = HashMap<String, Pair<YosMediaItem, Int>>()
-        val bestWithArt = HashMap<String, Pair<YosMediaItem, Int>>()
-        for ((song, count) in counted) {
-            val album = song.album ?: defaultAlbum
-            playsByAlbum[album] = (playsByAlbum[album] ?: 0) + count
-            val current = best[album]
-            if (current == null || count > current.second) best[album] = song to count
-            if (song.thumb != null) {
-                val currentArt = bestWithArt[album]
-                if (currentArt == null || count > currentArt.second) bestWithArt[album] = song to count
-            }
-        }
-        return playsByAlbum.entries
-            .sortedByDescending { it.value }
-            .take(10)
-            .map { (album, count) ->
-                TopAlbumEntry(
-                    name = album,
-                    plays = count,
-                    representative = bestWithArt[album]?.first ?: best[album]?.first ?: counted.first().first
-                )
-            }
-    }
-
-    // 最近播放：歌曲（去重、最新在前，主页两列卡片最多 6 首）与专辑（按最近播放顺序）
-    val recentSongs = recentUris.mapNotNull { uriToSong[it] }
-    val recentAlbums = ArrayList<TopAlbumEntry>(10)
-    val seenAlbums = HashSet<String>()
-    for (song in recentSongs) {
-        val album = song.album ?: defaultAlbum
-        if (seenAlbums.add(album)) {
-            recentAlbums.add(TopAlbumEntry(album, 0, song))
-            if (recentAlbums.size >= 10) break
-        }
-    }
-
-    val weekUriDurations = ListenStatsLibrary.getUriDurationsInRecentDays(7)
-    val allDurationOf: (String) -> Long = { uri -> ListenStatsLibrary.getListenDuration(uri) }
-    // 周时长按天分桶数据从启用日起积累；未积累的歌曲先回退累计时长，
-    // 列表不出现空时长行，积累后自然切换为周内真实值
-    val weekDurationOf: (String) -> Long = { uri ->
-        weekUriDurations[uri]?.takeIf { it > 0L } ?: ListenStatsLibrary.getListenDuration(uri)
-    }
-
-    return ListenStatsUiData(
-        totalDurationMs = totalDurationMs,
-        totalPlays = countedAll.sumOf { it.second },
-        totalDistinctSongs = countedAll.size,
-        weekDurationMs = ListenStatsLibrary.getDurationInRecentDays(7),
-        lastWeekDurationMs = ListenStatsLibrary.getDailyDurations(14).take(7).sumOf { it.second },
-        weekPlays = countedWeek.sumOf { it.second },
-        weekDistinctSongs = countedWeek.size,
-        weekDaily = ListenStatsLibrary.getDailyDurations(7),
-        listenStreakDays = ListenStatsLibrary.getActiveDayStreak(),
-        hourHistogramWeek = ListenStatsLibrary.getHourHistogram(7).toList(),
-        hourHistogramAll = ListenStatsLibrary.getHourHistogram(0).toList(),
-        recentSongs = recentSongs.take(12),
-        recentAlbums = recentAlbums,
-        recentSongCount = recentSongs.size,
-        topSongsAll = buildTopSongs(countedAll, allDurationOf),
-        topSongsWeek = buildTopSongs(countedWeek, weekDurationOf),
-        topArtistsAll = buildTopArtists(countedAll, allDurationOf),
-        topArtistsWeek = buildTopArtists(countedWeek, weekDurationOf),
-        topAlbumsAll = buildTopAlbums(countedAll),
-        topAlbumsWeek = buildTopAlbums(countedWeek)
-    )
-}
-
-/** 进程级统计缓存：返回主页重建组合时作为首帧数据，避免区块先消失一帧再出现造成的底部闪烁 */
-@Volatile
-private var listenStatsCache: ListenStatsUiData? = null
-
-/** 订阅歌曲库与统计版本号，在后台线程计算；无数据时为 null */
-@Composable
-fun rememberListenStatsUiData(): ListenStatsUiData? {
-    val songs = MusicLibrary.songs
-    val version = ListenStatsLibrary.version
-    return produceState<ListenStatsUiData?>(listenStatsCache, version, songs) {
-        val fresh = withContext(Dispatchers.Default) {
-            runCatching { computeListenStatsUiData(songs) }.getOrNull()
-        }
-        // 重算结果为 null（无任何数据）时保留旧缓存意义不大，但也不用刻意清除：
-        // 版本号再变化时会重新计算覆盖
-        if (fresh != null) {
-            listenStatsCache = fresh
-        }
-        value = fresh
-    }.value
-}
-
-// ---------------------------------------------------------------------------
-// 格式化
+// 格式化与听歌统计详情页
 // ---------------------------------------------------------------------------
 
 /** 时长数字动画：首次从 0 数到目标值，之后目标变化时平滑过渡；单位按目标值锁定 */
@@ -372,10 +136,6 @@ fun AnimatedListenDurationText(
         modifier = modifier
     )
 }
-
-// ---------------------------------------------------------------------------
-// 听歌统计详情页
-// ---------------------------------------------------------------------------
 
 @Composable
 fun ListenStatsPage(navController: NavController) {
@@ -783,322 +543,13 @@ private fun ListenDeltaChip(deltaPercent: Int) {
         Text(
             text = stringResource(
                 id = if (up) R.string.listen_stats_vs_last_week_up else R.string.listen_stats_vs_last_week_down,
-                kotlin.math.abs(deltaPercent)
+                abs(deltaPercent)
             ),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
             modifier = Modifier.padding(start = 3.dp)
         )
-    }
-}
-
-@Composable
-private fun ListenWeekChartCard(stats: ListenStatsUiData) {
-    val context = LocalContext.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Text(
-                text = stringResource(id = R.string.listen_stats_last_7_days),
-                fontSize = 14.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.55f)
-            )
-            Text(
-                text = stringResource(
-                    id = R.string.listen_stats_daily_avg,
-                    formatHoursMinutes(context, stats.weekDurationMs / 7)
-                ),
-                fontSize = 11.5.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.45f)
-            )
-        }
-        ListenBarsChart(
-            daily = stats.weekDaily,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 14.dp),
-            barHeight = 130.dp,
-            showLabels = true
-        )
-    }
-}
-
-/** 最近 7 天柱状图；每根柱子以弹性动画从底部生长，逐个错开 */
-@Composable
-fun ListenBarsChart(
-    daily: List<Pair<Long, Long>>,
-    modifier: Modifier = Modifier,
-    barHeight: Dp = 44.dp,
-    barWidth: Dp = 6.dp,
-    showLabels: Boolean = false
-) {
-    val maxMs = remember(daily) { daily.maxOfOrNull { it.second } ?: 0L }
-    val todayIndex = daily.size - 1
-    val labelFormat = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
-
-    val progresses = remember(daily) { List(daily.size) { Animatable(0f) } }
-    LaunchedEffect(daily) {
-        progresses.forEachIndexed { index, animatable ->
-            launch {
-                delay(index * 45L)
-                animatable.animateTo(
-                    1f,
-                    spring(dampingRatio = 0.8f, stiffness = 380f)
-                )
-            }
-        }
-    }
-
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        daily.forEachIndexed { index, (_, ms) ->
-            val fraction = if (maxMs > 0) 0.10f + 0.90f * (ms.toFloat() / maxMs) else 0.10f
-            val isToday = index == todayIndex
-            val color = if (isToday) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
-
-            Column(
-                Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    Modifier
-                        .height(barHeight)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        Modifier
-                            .width(barWidth)
-                            .fillMaxHeight(fraction)
-                            .graphicsLayer {
-                                scaleY = progresses[index].value
-                                transformOrigin = TransformOrigin(0.5f, 1f)
-                            }
-                            .background(
-                                color,
-                                RoundedCornerShape(topStart = barWidth / 2, topEnd = barWidth / 2)
-                            )
-                    )
-                }
-                if (showLabels) {
-                    Text(
-                        text = labelFormat.format(Date(daily[index].first)).uppercase(Locale.getDefault()),
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        maxLines = 1,
-                        color = if (isToday) MaterialTheme.colorScheme.primary
-                        else (Color.Black withNight Color.White).copy(alpha = 0.45f),
-                        modifier = Modifier.padding(top = 7.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** 事实胶囊：本周最投入的一天 + 连续在听天数 */
-@Composable
-private fun ListenFactChips(stats: ListenStatsUiData) {
-    val context = LocalContext.current
-    val busiest = stats.weekDaily.maxByOrNull { it.second }?.takeIf { it.second > 0L }
-    val streak = stats.listenStreakDays
-    if (busiest == null && streak < 2) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (busiest != null) {
-            ListenFactChip(
-                painter = rememberVectorPainter(CupertinoIcons.Outlined.Flame),
-                text = stringResource(
-                    id = R.string.listen_stats_best_day,
-                    dayLabel(busiest.first),
-                    formatHoursMinutes(context, busiest.second)
-                ),
-                modifier = Modifier.weight(1f)
-            )
-        }
-        if (streak >= 2) {
-            ListenFactChip(
-                painter = rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
-                text = stringResource(id = R.string.listen_stats_streak_days, streak),
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ListenFactChip(painter: Painter, text: String, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(YosRoundedCornerShape(9.dp))
-            .background((Color.Black withNight Color.White).copy(alpha = 0.06f))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            painter = painter,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(12.dp)
-        )
-        Text(
-            text = text,
-            fontSize = 11.5.sp,
-            color = (Color.Black withNight Color.White).copy(alpha = 0.55f),
-            maxLines = 1,
-            modifier = Modifier.padding(start = 5.dp)
-        )
-    }
-}
-
-/** 在听时段：24 小时有效播放分布，直读高峰时段的结论 */
-@Composable
-private fun ListenTimeOfDayCard(histogram: List<Int>) {
-    val total = histogram.sum()
-    if (total <= 0) return
-    val max = histogram.max()
-    if (max <= 0) return
-    val peakHour = histogram.indexOfMax()
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .clip(YosRoundedCornerShape(20.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
-                    )
-                )
-            )
-            .padding(horizontal = 20.dp, vertical = 16.dp)
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Text(
-                text = stringResource(id = R.string.listen_stats_time_of_day),
-                fontSize = 14.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.55f)
-            )
-            Text(
-                text = stringResource(
-                    id = R.string.listen_stats_time_of_day_desc,
-                    stringResource(id = timeOfDayLabelRes(peakHour))
-                ),
-                fontSize = 11.5.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.45f)
-            )
-        }
-        // 与周柱状图同一语言：6dp 细柱、顶部半圆、平底，居中在等宽槽位（槽位与刻度行一致）
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .padding(top = 14.dp)
-        ) {
-            histogram.forEachIndexed { hour, count ->
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        Modifier
-                            .width(6.dp)
-                            .fillMaxHeight(if (max > 0) 0.10f + 0.90f * (count.toFloat() / max) else 0.10f)
-                            .background(
-                                if (count == max) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
-                                RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)
-                            )
-                    )
-                }
-            }
-        }
-        // 24 个等宽槽位让刻度对齐实际柱子：0 点贴左、24 点贴右，明确全天范围
-        Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
-            repeat(24) { slot ->
-                Box(Modifier.weight(1f)) {
-                    val tick = when (slot) {
-                        0, 6, 12, 18 -> slot
-                        23 -> 24
-                        else -> null
-                    }
-                    if (tick != null) {
-                        Text(
-                            text = tick.toString(),
-                            fontSize = 10.sp,
-                            color = (Color.Black withNight Color.White).copy(alpha = 0.45f),
-                            modifier = Modifier.align(
-                                when {
-                                    slot == 0 -> Alignment.CenterStart
-                                    slot == 23 -> Alignment.CenterEnd
-                                    else -> Alignment.Center
-                                }
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun List<Int>.indexOfMax(): Int {
-    var index = 0
-    for (i in indices) if (this[i] > this[index]) index = i
-    return index
-}
-
-private fun timeOfDayLabelRes(hour: Int): Int = when (hour) {
-    in 0..4, 23 -> R.string.listen_stats_period_late_night
-    in 5..7 -> R.string.listen_stats_period_dawn
-    in 8..11 -> R.string.listen_stats_period_morning
-    in 12..17 -> R.string.listen_stats_period_afternoon
-    else -> R.string.listen_stats_period_evening
-}
-
-/** 周几标签，与柱状图的 EEE 大写风格一致 */
-private fun dayLabel(timeMs: Long): String =
-    rememberDayFormat().format(Date(timeMs))
-
-private val dayFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE", Locale.getDefault()) }
-private fun rememberDayFormat(): SimpleDateFormat = dayFormat.get()!!
-
-/** "xx 小时 xx 分钟"；整小时省略分钟，不足一小时只给分钟 */
-internal fun formatHoursMinutes(context: Context, ms: Long): String {
-    val totalMinutes = (ms / 60_000L).toInt()
-    val hours = totalMinutes / 60
-    val minutes = totalMinutes % 60
-    return when {
-        hours > 0 && minutes > 0 ->
-            context.getString(R.string.listen_stats_hours_minutes, hours, minutes)
-        hours > 0 -> context.getString(R.string.listen_stats_hours_only, hours)
-        else -> context.getString(R.string.listen_stats_minutes_only, minutes)
     }
 }
 
@@ -1298,7 +749,7 @@ private fun ArtistCircleAvatar(thumb: Uri?, diameter: Dp, modifier: Modifier = M
 }
 
 @Composable
-private fun TopAlbumRow(
+internal fun TopAlbumRow(
     navController: NavController,
     albums: List<TopAlbumEntry>,
     showPlays: Boolean,
@@ -1361,435 +812,5 @@ private fun TopAlbumRow(
                 }
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 主页区块
-// ---------------------------------------------------------------------------
-
-/** 主页快捷入口：两列渐变卡片（漫游 / 收藏 / 最近播放 / 最近添加） */
-@Composable
-fun HomeQuickEntries(
-    navController: NavController,
-    songs: List<YosMediaItem>,
-    stats: ListenStatsUiData?
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val favCount = FavPlayListLibrary.favPlayList.size
-
-    fun openListPage(
-        title: String,
-        kind: yos.music.player.data.objects.LibraryListKind = yos.music.player.data.objects.LibraryListKind.SONGS,
-        load: () -> List<YosMediaItem>
-    ) {
-        scope.launch(Dispatchers.IO) {
-            val list = runCatching { load() }.getOrDefault(emptyList())
-            withContext(Dispatchers.Main) {
-                LibraryObject.setTargetListWithTitle(title, list, kind)
-                navController.toUI(UI.NormalMusic)
-            }
-        }
-    }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickCard(
-                colors = listOf(Color(0xFFF54047), Color(0xFFFF7A6B)),
-                painter = painterResource(id = R.drawable.button_icon_shuffle),
-                title = stringResource(id = R.string.home_quick_shuffle),
-                subtitle = stringResource(id = R.string.home_quick_shuffle_desc),
-                modifier = Modifier.weight(1f)
-            ) {
-                scope.launch(Dispatchers.IO) {
-                    MediaController.startWander()
-                }
-            }
-            QuickCard(
-                colors = listOf(Color(0xFFFF375F), Color(0xFFFF7B9C)),
-                painter = painterResource(id = R.drawable.ic_nowplaying_favorite),
-                title = stringResource(id = R.string.home_quick_favorites),
-                subtitle = stringResource(id = R.string.home_entry_songs_count, favCount),
-                modifier = Modifier.weight(1f)
-            ) {
-                openListPage(context.getString(R.string.page_library_playlists_fav_title)) {
-                    FavPlayListLibrary.favPlayList
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickCard(
-                colors = listOf(Color(0xFF5E5CE6), Color(0xFF8E7CFF)),
-                painter = rememberVectorPainter(CupertinoIcons.Outlined.ClockArrowCirclepath),
-                title = stringResource(id = R.string.listen_stats_recent_songs),
-                subtitle = stringResource(
-                    id = R.string.home_entry_songs_count, stats?.recentSongCount ?: 0
-                ),
-                modifier = Modifier.weight(1f)
-            ) {
-                openListPage(
-                    context.getString(R.string.listen_stats_recent_songs),
-                    kind = yos.music.player.data.objects.LibraryListKind.RECENT_PLAYED
-                ) {
-                    val uriToSong = HashMap<String, YosMediaItem>()
-                    for (song in MusicLibrary.songs) {
-                        song.uri?.toString()?.let { uriToSong[it] = song }
-                    }
-                    ListenStatsLibrary.getRecentUris(200).mapNotNull { uriToSong[it] }
-                }
-            }
-            QuickCard(
-                colors = listOf(Color(0xFF30B94C), Color(0xFF5ED8A6)),
-                painter = rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
-                title = stringResource(id = R.string.home_quick_recent_added),
-                subtitle = stringResource(id = R.string.home_entry_songs_count, songs.size),
-                modifier = Modifier.weight(1f)
-            ) {
-                openListPage(
-                    context.getString(R.string.home_quick_recent_added),
-                    kind = yos.music.player.data.objects.LibraryListKind.RECENT_ADDED
-                ) {
-                    MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
-                }
-            }
-        }
-    }
-}
-
-/** 渐变色块 + 图标 + 标题/数量副标题 的入口卡片 */
-@Composable
-private fun QuickCard(
-    colors: List<Color>,
-    painter: Painter,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = modifier
-            .height(rememberAdaptive(64))
-            .clip(YosRoundedCornerShape(14.dp))
-            .background((Color.Black withNight Color.White).copy(alpha = 0.05f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .width(rememberAdaptive(64))
-                .background(Brush.linearGradient(colors)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = painter,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-        Column(
-            Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp)
-                .padding(vertical = 4.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                lineHeight = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = Color.Black withNight Color.White
-            )
-            Text(
-                text = subtitle,
-                fontSize = 11.5.sp,
-                lineHeight = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(top = 3.dp)
-                    .alpha(0.5f),
-                color = Color.Black withNight Color.White
-            )
-        }
-    }
-}
-
-/** 入场动画只在进程首次进入主页时播放；之后返回主页直接呈现，避免区块重复淡入被看成闪烁 */
-private var homeEntrancePlayed = false
-
-/** 区块入场动画：淡入 + 轻微上移，按顺序错开（仅首次） */
-@Composable
-fun HomeSectionEntrance(index: Int, content: @Composable () -> Unit) {
-    if (homeEntrancePlayed) {
-        content()
-        return
-    }
-    val state = remember { MutableTransitionState(false).apply { targetState = true } }
-    LaunchedEffect(Unit) {
-        // 最后一项动画结束后置位，之后返回主页不再重播
-        delay(600L + index * 90L)
-        homeEntrancePlayed = true
-    }
-    AnimatedVisibility(
-        visibleState = state,
-        enter = fadeIn(
-            animationSpec = tween(durationMillis = 400, delayMillis = index * 90, easing = FastOutSlowInEasing)
-        ) + slideInVertically(
-            animationSpec = tween(durationMillis = 400, delayMillis = index * 90, easing = FastOutSlowInEasing),
-            initialOffsetY = { it / 10 }
-        )
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun HomeSectionTitle(text: String) {
-    Text(
-        text = text,
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 20.sp,
-        modifier = Modifier.padding(horizontal = 20.dp)
-    )
-}
-
-/** 主页听歌统计概览卡片 */
-@Composable
-fun HomeListenStatsCard(navController: NavController, stats: ListenStatsUiData) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 10.dp)
-            .clip(YosRoundedCornerShape(20.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
-                    )
-                )
-            )
-            .border(0.5.dp, Color.DarkGray.copy(alpha = 0.10f), YosRoundedCornerShape(20.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                navController.toUI(UI.ListenStats)
-            }
-            .padding(18.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(id = R.string.listen_stats_title),
-                fontSize = 15.sp,
-                lineHeight = 15.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.60f),
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                painter = painterResource(id = R.drawable.ic_action_next),
-                contentDescription = null,
-                modifier = Modifier
-                    .height(12.dp)
-                    .alpha(0.30f),
-                tint = MaterialTheme.colorScheme.primary
-            )
-        }
-        Row(
-            Modifier.padding(top = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                AnimatedListenDurationText(
-                    ms = stats.totalDurationMs,
-                    fontSize = 26.sp
-                )
-                val weekDurationText = formatHoursMinutes(
-                    LocalContext.current, stats.weekDurationMs
-                )
-                Text(
-                    text = stringResource(
-                        id = R.string.listen_stats_week_and_plays,
-                        weekDurationText,
-                        stats.weekPlays
-                    ),
-                    fontSize = 12.sp,
-                    lineHeight = 12.sp,
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .alpha(0.50f),
-                    color = Color.Black withNight Color.White
-                )
-            }
-            ListenBarsChart(
-                daily = stats.weekDaily,
-                modifier = Modifier.width(rememberAdaptive(110)),
-                barHeight = 44.dp,
-                barWidth = rememberAdaptive(6)
-            )
-        }
-    }
-}
-
-/**
- * 主页“最近播放”歌曲：横向滑动的分列布局——每列 3 行（从上到下、从左到右），
- * 仅露出下一列封面起始侧的 12–16dp，所有列均吸附到相同的起始位置（RTL 镜像）
- */
-@Composable
-fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiData) {
-    val songs = stats.recentSongs
-    if (songs.isEmpty()) return
-    val scope = rememberCoroutineScope()
-
-    Column(Modifier.padding(vertical = 10.dp)) {
-        HomeSectionTitle(text = stringResource(id = R.string.listen_stats_recent_songs))
-        // 横屏一页两列：列宽减半后单列信息密度低，每页并排两列（各三行）
-        val columnsPerPage = if (isLandscape()) 2 else 1
-        val columns = remember(songs) { songs.chunked(3) }
-        val pages = remember(columns, columnsPerPage) {
-            if (columnsPerPage == 1) columns.map { listOf(it) }
-            else columns.chunked(columnsPerPage)
-        }
-        val rowHeight = 60.dp
-        val rowSpacing = 6.dp
-        // 按实际出现的最大行数（最多 3 行）固定整块横滑区域和每一列的高度，
-        // 避免滑到不足 3 行的尾列时 LazyRow 高度塌陷导致下方区块跳动。
-        val maxRows = songs.size.coerceAtMost(3)
-        val gridHeight = rowHeight * maxRows + rowSpacing * (maxRows - 1)
-        val listState = rememberLazyListState()
-        val startPadding = rememberAdaptive(20)
-        BoxWithConstraints(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 14.dp)
-        ) {
-            // 视口贴满屏幕宽，每页自带起始留白：吸附按页布局边界对齐 0，
-            // 吸附后内容左缘（含页内留白）与第一页起点一致。条目封面另有 8dp 内边距。
-            val peek = 24.dp
-            val pageWidth = with(LocalDensity.current) {
-                if (columnsPerPage == 1)
-                    (constraints.maxWidth - startPadding.roundToPx() - peek.roundToPx())
-                        .coerceAtLeast(0).toDp()
-                else
-                    (constraints.maxWidth - peek.roundToPx()).coerceAtLeast(0).toDp()
-            }
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(gridHeight),
-                state = listState,
-                flingBehavior = rememberSnapFlingBehavior(
-                    lazyListState = listState,
-                    snapPosition = SnapPosition.Start
-                )
-            ) {
-                itemsIndexed(pages, key = { _, page ->
-                    page.firstOrNull()?.firstOrNull()?.uri ?: page.hashCode().toString()
-                }) { index, page ->
-                    // 尾页仍占满视口宽以保证末页吸附；右侧只留与左侧一致的留白，
-                    // 其余宽度并入歌曲行，菜单按钮比普通页更靠右但不贴边。
-                    val lastPage = index == pages.lastIndex
-                    Row(
-                        Modifier
-                            .width(if (lastPage) maxWidth else pageWidth)
-                            .height(gridHeight)
-                    ) {
-                        page.forEach { column ->
-                            Column(
-                                Modifier
-                                    .weight(1f)
-                                    .height(gridHeight)
-                                    .padding(start = startPadding, end = if (lastPage && column === page.last()) startPadding else 0.dp),
-                                verticalArrangement = Arrangement.spacedBy(rowSpacing)
-                            ) {
-                                column.forEach { song ->
-                                    RecentSongGridItem(song, navController) {
-                                        scope.launch(Dispatchers.IO) {
-                                            MediaController.prepare(song, songs)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentSongGridItem(song: YosMediaItem, navController: NavController?, onClick: () -> Unit) {
-    val isPlaying = MediaController.musicPlaying.value?.uri == song.uri
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(60.dp)
-            .clip(YosRoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ShadowImageWithCache(
-            dataLambda = { song.thumb }, contentDescription = null,
-            modifier = Modifier.size(46.dp), cornerRadius = 8.dp,
-            shadowAlpha = 0f, imageQuality = ImageQuality.HIGH
-        )
-        Column(
-            Modifier
-                .weight(1f)
-                .padding(start = 10.dp, end = 2.dp)
-        ) {
-            Text(
-                text = song.title ?: defaultTitle,
-                fontSize = 13.5.sp,
-                lineHeight = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (isPlaying) MaterialTheme.colorScheme.primary else (Color.Black withNight Color.White)
-            )
-            Text(
-                text = song.artistsName ?: defaultArtistsName,
-                fontSize = 11.sp,
-                lineHeight = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(top = 3.dp)
-                    .alpha(0.45f),
-                color = if (isPlaying) MaterialTheme.colorScheme.primary else (Color.Black withNight Color.White)
-            )
-        }
-        SongMenuIcon(music = song, navController = navController)
-    }
-}
-
-/** 主页“最近播放的专辑”横滑列表 */
-@Composable
-fun HomeRecentAlbumsSection(navController: NavController, stats: ListenStatsUiData) {
-    Column(Modifier.padding(vertical = 10.dp)) {
-        HomeSectionTitle(text = stringResource(id = R.string.listen_stats_recent_albums))
-        TopAlbumRow(navController, stats.recentAlbums, showPlays = false, topPadding = 12.dp)
     }
 }

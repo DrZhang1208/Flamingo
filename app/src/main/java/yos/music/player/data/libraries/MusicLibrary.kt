@@ -5,7 +5,6 @@ package yos.music.player.data.libraries
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
-import android.os.Parcelable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,7 +18,6 @@ import com.google.gson.reflect.TypeToken
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.parcelize.Parcelize
 import uk.akane.libphonograph.constructor.ItemConstructor
 import uk.akane.libphonograph.reader.Reader
 import uk.akane.libphonograph.reader.ReaderConfiguration
@@ -30,76 +28,10 @@ import yos.music.player.data.NormalSaver
 import yos.music.player.data.SongListSaver
 import yos.music.player.data.playback.PlaybackPersistence
 import yos.music.player.data.playback.RoomPlaybackPersistence
-
-@Stable
-data class Time(
-    val min: String,
-    val sec: String
-)
-@Parcelize
-@Stable
-data class PlayListV1(
-    val mainMusicList: List<String>?,
-    val playingMusicList: List<YosMediaItem>?,
-    val sourceMusicList: List<YosMediaItem>? = null  // 打乱前的原始顺序
-) : Parcelable
-
-@Parcelize
-@Stable
-data class PlayStatus(
-    val music: YosMediaItem?,
-    val position: Long,
-    val shuffleModeEnabled: Boolean,
-    val repeatMode: Int
-) : Parcelable
-
-@Parcelize
-@Stable
-data class Folder(val name: String, val path: String, val songs: List<YosMediaItem>, val source: String? = null, val serverId: String? = null) : Parcelable
-
-@Parcelize
-@Stable
-data class YosMediaItem(
-    val uri: Uri?,
-    val mediaId: String?,
-    val mimeType: String?,
-    val title: String?,
-    val writer: String?,
-    val compilation: String?,
-    val composer: String?,
-    val artists: String?,
-    val album: String?,
-    val albumArtists: String?,
-    val thumb: Uri?,
-    val trackNumber: Int?,
-    val discNumber: Int?,
-    val genre: String?,
-    val recordingDay: Int?,
-    val recordingMonth: Int?,
-    val recordingYear: Int?,
-    val releaseYear: Int?,
-    val artistId: Long?,
-    val albumId: Long?,
-    val genreId: Long?,
-    val author: String?,
-    val addDate: Long?,
-    val duration: Long,
-    val modifiedDate: Long?,
-    val cdTrackNumber: Int?,
-    val serverId: String? = null,
-    val tagScanStatus: String? = null,  // "PENDING"/"SCANNING"/"COMPLETE"/"FAILED"，null 等同于 COMPLETE
-    val bitrate: Int? = null,   // kbps，远程扫描填充
-    val sampleRate: Int? = null, // Hz，远程扫描填充
-    val channels: Int? = null,   // 声道数，远程扫描填充
-    val fileSize: Long? = null   // bytes，远程文件列表填充
-) : Parcelable {
-
-    val effectiveTagScanStatus: String get() = tagScanStatus ?: "COMPLETE"
-}
-
-@Stable
-@Parcelize
-data class YosStringWrapper(val value: String) : Parcelable
+import yos.music.player.data.remote.RemoteTagDatabase
+import yos.music.player.data.remote.RemoteUri
+import java.util.Collections
+import java.util.concurrent.Executors
 
 @Stable
 object MusicLibrary {
@@ -150,6 +82,15 @@ object MusicLibrary {
         dataSaverInterface = SongListSaver, key = "songs", initialValue = listOf<YosMediaItem>()
     )
 
+    internal fun getSongSaverRaw(): List<YosMediaItem> = songSaver
+    internal fun setSongSaverRaw(songs: List<YosMediaItem>) {
+        songSaver = songs
+    }
+
+    internal fun setFoldersRaw(nextFolders: List<Folder>) {
+        folders = nextFolders
+    }
+
     // 缓存过滤结果，使用版本号避免 O(n) hashCode 计算
     @Volatile private var songsCacheVersion = -1L
     @Volatile private var songsCache: List<YosMediaItem> = emptyList()
@@ -192,8 +133,8 @@ object MusicLibrary {
 
             val result = songSaver.filter {
                 it !in hideSongSet.value &&
-                it.uri !in hiddenUris.value &&
-                (it.serverId != null || !excludeShort || it.duration >= 60000)
+                    it.uri !in hiddenUris.value &&
+                    (it.serverId != null || !excludeShort || it.duration >= 60000)
             }
 
             songsCache = result
@@ -206,13 +147,13 @@ object MusicLibrary {
     /** 简单自增版本号，替代 O(n) 的 songSaver.hashCode() */
     @Volatile private var songsDataVersion = 0L
 
-    private fun bumpSongsVersion() {
+    internal fun bumpSongsVersion() {
         songsDataVersion++
         invalidateSongsCache()
     }
 
     val artists
-        get() = songs/*.distinctBy { it.artist }.map { it.artist }*/.flatMap {
+        get() = songs.flatMap {
             it.artistsList ?: defaultArtists
         }
             .distinct()
@@ -253,7 +194,7 @@ object MusicLibrary {
     fun MediaItem.toYosMediaItem(): YosMediaItem {
         // 从 URI 提取远程 serverId（webdav:// 或 smb://）
         val rawUri = this.localConfiguration?.uri?.toString() ?: ""
-        val serverId = yos.music.player.data.remote.RemoteUri.parseServerId(rawUri)
+        val serverId = RemoteUri.parseServerId(rawUri)
         return YosMediaItem(
             uri = this.localConfiguration?.uri,
             mediaId = this.mediaId,
@@ -289,7 +230,7 @@ object MusicLibrary {
     fun YosMediaItem.toMediaItem(): MediaItem {
         // 远程文件：优先从标签数据库加载缓存标签
         val cachedTags = if (serverId != null) {
-            yos.music.player.data.remote.RemoteTagDatabase.get(this.uri?.toString() ?: "")
+            RemoteTagDatabase.get(this.uri?.toString() ?: "")
         } else null
 
         val displayTitle = cachedTags?.title ?: this.title
@@ -333,8 +274,6 @@ object MusicLibrary {
                         this@toMediaItem.modifiedDate?.let { putLong("ModifiedDate", it) }
                         this@toMediaItem.cdTrackNumber?.let { putInt("CdTrackNumber", it) }
                         this@toMediaItem.fileSize?.let { putLong("FileSize", it) }
-                        //this@toMediaItem.samplingRate?.let { putInt("SamplingRate", it) }
-                        //this@toMediaItem.bitrate?.let { putInt("Bitrate", it) }
                     })
                     .build()
             )
@@ -354,10 +293,10 @@ object MusicLibrary {
         val converted: MutableMap<String, Int> = raw.mapValues { (_, v) ->
             (v as? Double)?.toInt() ?: (v as? Int) ?: 0
         }.toMutableMap()
-        java.util.Collections.synchronizedMap(converted)
+        Collections.synchronizedMap(converted)
     }
 
-    private val playCountPersistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    private val playCountPersistExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "Flamingo-PlayCountIO").apply { isDaemon = true }
     }
 
@@ -389,7 +328,10 @@ object MusicLibrary {
         return loadData<String>(remoteServersKey)
     }
 
-    fun updateSongSaver(songs: List<YosMediaItem>) { songSaver = songs; bumpSongsVersion() }
+    fun updateSongSaver(songs: List<YosMediaItem>) {
+        songSaver = songs
+        bumpSongsVersion()
+    }
 
     /** 直接更新 songSaver 中某首歌，绕过 hideSongs/hideFolders 过滤 */
     fun updateSongInFullList(updated: YosMediaItem) {
@@ -398,7 +340,11 @@ object MusicLibrary {
         synchronized(this) {
             val all = songSaver.toMutableList()
             val i = all.indexOfFirst { it.uri == updated.uri }
-            if (i >= 0) { all[i] = updated; songSaver = all; bumpSongsVersion() }
+            if (i >= 0) {
+                all[i] = updated
+                songSaver = all
+                bumpSongsVersion()
+            }
         }
     }
 
@@ -419,23 +365,21 @@ object MusicLibrary {
     }
 
     var folderListVersion by mutableIntStateOf(0)
-        private set
+        internal set
 
     // 远程文件夹独立追踪（绕开 mutableDataSaverListStateOf 的 Gson 序列化问题）
-    private val remoteFolders = mutableListOf<Folder>()
-    val allFolders: List<Folder> get() {
-        val remoteSnapshot = synchronized(this) { remoteFolders.toList() }
-        val remotePaths = remoteSnapshot.map { normalizePath(it.path) }.toSet()
-        // 去重安全网：确保任何来源的重复都不会出现在最终结果中
-        return (remoteSnapshot + folders.filter { normalizePath(it.path) !in remotePaths })
-            .distinctBy { it.serverId to normalizePath(it.path) }
-    }
-
-    // 远程文件夹元数据持久化结构（独立于 songSaver，防止竞态导致丢失）
-    data class RemoteFolderMeta(val serverId: String, val name: String, val path: String)
+    internal val remoteFolders = mutableListOf<Folder>()
+    val allFolders: List<Folder>
+        get() {
+            val remoteSnapshot = synchronized(this) { remoteFolders.toList() }
+            val remotePaths = remoteSnapshot.map { normalizePath(it.path) }.toSet()
+            // 去重安全网：确保任何来源的重复都不会出现在最终结果中
+            return (remoteSnapshot + folders.filter { normalizePath(it.path) !in remotePaths })
+                .distinctBy { it.serverId to normalizePath(it.path) }
+        }
 
     /** 统一路径格式，去除前后斜杠 */
-    private fun normalizePath(path: String) = path.trim('/')
+    internal fun normalizePath(path: String) = path.trim('/')
 
     private fun normalizeHiddenFolderKey(key: String): String {
         return if (key.startsWith("remote:")) key else normalizePath(key)
@@ -452,163 +396,25 @@ object MusicLibrary {
         return hideFolders.any { normalizeHiddenFolderKey(it) == key }
     }
 
-    private fun saveRemoteFoldersMeta() {
-        // 按 (serverId, normalizedPath) 去重，防止重复保存
-        val metas = remoteFolders
-            .distinctBy { it.serverId to normalizePath(it.path) }
-            .map { RemoteFolderMeta(it.serverId ?: "", it.name, normalizePath(it.path)) }
+    internal fun saveRemoteFoldersMetaList(metas: List<RemoteFolderMeta>) {
         updateData(remoteFoldersMetaKey, metas)
     }
 
-    private fun loadRemoteFoldersMeta(): List<RemoteFolderMeta> {
+    internal fun loadRemoteFoldersMetaList(): List<RemoteFolderMeta> {
         return loadData<List<RemoteFolderMeta>>(remoteFoldersMetaKey) ?: emptyList()
     }
 
-    fun mountRemoteFolder(folder: Folder) {
-        synchronized(this) {
-            val serverId = folder.serverId ?: return
-            val normalizedPath = normalizePath(folder.path)
-            // 同一路径的远程文件夹只挂载一次：已存在则更新歌曲列表，不存在则新增
-            val existingIdx = remoteFolders.indexOfFirst {
-                it.serverId == serverId && normalizePath(it.path) == normalizedPath
-            }
-            if (existingIdx >= 0) {
-                // 更新：合并新增歌曲到已有文件夹
-                val existing = remoteFolders[existingIdx]
-                val existingUris = existing.songs.mapNotNull { it.uri?.toString() }.toSet()
-                val newSongs = folder.songs.filter { it.uri?.toString() !in existingUris }
-                val updated = existing.copy(songs = existing.songs + newSongs)
-                remoteFolders[existingIdx] = updated
-                songSaver = songSaver + newSongs
-                removeLegacyRemoteFolderMirror(serverId, normalizedPath)
-            } else {
-                remoteFolders.add(folder.copy(path = normalizedPath))
-                songSaver = songSaver + folder.songs
-                removeLegacyRemoteFolderMirror(serverId, normalizedPath)
-            }
-            saveRemoteFoldersMeta()
-            folderListVersion++
-            bumpSongsVersion()
-        }
-    }
+    fun mountRemoteFolder(folder: Folder) = mountRemoteFolderInternal(folder)
 
-    fun rebuildRemoteFolders() {
-        synchronized(this) {
-            remoteFolders.clear()
-            val remoteSongs = songSaver.filter { it.serverId != null }
+    fun rebuildRemoteFolders() = rebuildRemoteFoldersInternal()
 
-            val metaByKey = loadRemoteFoldersMeta().associateBy { it.serverId to normalizePath(it.path) }
-            val grouped = remoteSongs.groupBy { song ->
-                val path = normalizePath(song.uri?.path?.substringBeforeLast('/') ?: "")
-                song.serverId to path
-            }
-            val keysFromSongs = grouped.keys.toSet()
+    fun unmountRemoteFolder(serverId: String, folderPath: String): Boolean =
+        unmountRemoteFolderInternal(serverId, folderPath)
 
-            // [DEBUG-REMOTE-RESURRECT] 诊断：卸载的文件夹为何复活
-            android.util.Log.w("RemoteResurrect", "rebuild: songSaver remoteSongs=${remoteSongs.size}, " +
-                "songKeys=${grouped.keys}, metaKeys=${metaByKey.keys}")
-            for (s in remoteSongs) {
-                android.util.Log.w("RemoteResurrect", "  song: serverId=${s.serverId} uri=${s.uri} path=${s.uri?.path}")
-            }
-            for ((k, m) in metaByKey) {
-                android.util.Log.w("RemoteResurrect", "  meta: key=$k serverId=${m.serverId} path=${m.path} name=${m.name}")
-            }
+    fun unmountRemoteServer(serverId: String): Int =
+        unmountRemoteServerInternal(serverId)
 
-            for ((key, songs) in grouped) {
-                val (sid, path) = key
-                if (sid != null && path.isNotEmpty()) {
-                    val name = path.substringAfterLast('/').ifEmpty { path }
-                    if (remoteFolders.none { it.serverId == sid && normalizePath(it.path) == path }) {
-                        remoteFolders.add(Folder(name, path, songs, serverId = sid))
-                    }
-                }
-            }
-
-            for ((key, meta) in metaByKey) {
-                val (_, path) = key
-                if (key !in keysFromSongs && remoteFolders.none {
-                    it.serverId == meta.serverId && normalizePath(it.path) == path
-                }) {
-                    remoteFolders.add(Folder(meta.name, path, emptyList(), serverId = meta.serverId))
-                }
-            }
-            saveRemoteFoldersMeta()
-            folderListVersion++
-        }
-    }
-
-    fun unmountRemoteFolder(serverId: String, folderPath: String): Boolean {
-        // remoteFolders 的读改写必须与 mount/rebuild/refresh 共用同一把锁，否则
-        // 卸载与刷新并发时会出现"卸载完又立即被后台扫描回调复活"等竞态。
-        synchronized(this) {
-            val normalizedPath = normalizePath(folderPath)
-            val rf = remoteFolders.find { it.serverId == serverId && normalizePath(it.path) == normalizedPath } ?: run {
-                android.util.Log.w("RemoteResurrect", "unmount: folder NOT FOUND in remoteFolders! serverId=$serverId path=$folderPath norm=$normalizedPath")
-                android.util.Log.w("RemoteResurrect", "unmount: current remoteFolders=${remoteFolders.map { it.serverId to it.path }}")
-                return false
-            }
-            val urisToRemove = rf.songs.mapNotNull { it.uri?.toString() }
-            android.util.Log.w("RemoteResurrect", "unmount: removing serverId=$serverId path=$folderPath, urisToRemove=${urisToRemove.size}, songSaver size before=${songSaver.size}")
-            yos.music.player.data.remote.RemoteMetadataScanner.cancelScanForUris(urisToRemove)
-            yos.music.player.data.remote.RemoteRetryManager.clearRetriesForUris(urisToRemove)
-            clearRemoteCachedArtifacts(urisToRemove)
-            remoteFolders.removeAll { it.serverId == serverId && normalizePath(it.path) == normalizedPath }
-            removeLegacyRemoteFolderMirror(serverId, normalizedPath)
-            removeHiddenFolderPath(serverId, normalizedPath)
-            val beforeCount = songSaver.size
-            songSaver = songSaver.filter { it.uri?.toString() !in urisToRemove }
-            android.util.Log.w("RemoteResurrect", "unmount: songSaver after=${songSaver.size} (removed ${beforeCount - songSaver.size}), remaining remote=${songSaver.count { it.serverId != null }}")
-            saveRemoteFoldersMeta()
-            android.util.Log.w("RemoteResurrect", "unmount: meta after save=${loadRemoteFoldersMeta().map { it.serverId to it.path }}")
-            folderListVersion++
-            bumpSongsVersion()
-            return true
-        }
-    }
-
-    fun unmountRemoteServer(serverId: String): Int {
-        synchronized(this) {
-            val foldersToRemove = remoteFolders.filter { it.serverId == serverId }
-            val urisToRemove = songSaver
-                .filter { it.serverId == serverId }
-                .mapNotNull { it.uri?.toString() }
-                .toSet()
-            if (foldersToRemove.isEmpty() && urisToRemove.isEmpty()) return 0
-
-            yos.music.player.data.remote.RemoteMetadataScanner.cancelScanForServer(serverId)
-            yos.music.player.data.remote.RemoteRetryManager.clearRetriesForServer(serverId)
-            clearRemoteCachedArtifacts(urisToRemove)
-            remoteFolders.removeAll { it.serverId == serverId }
-            foldersToRemove.forEach { removeHiddenFolderPath(serverId, normalizePath(it.path)) }
-            folders = folders.filterNot { folder ->
-                folder.songs.any { it.serverId == serverId || it.uri?.toString() in urisToRemove }
-            }
-            songSaver = songSaver.filter { it.serverId != serverId && it.uri?.toString() !in urisToRemove }
-            saveRemoteFoldersMeta()
-            folderListVersion++
-            bumpSongsVersion()
-            return foldersToRemove.size
-        }
-    }
-
-    private fun clearRemoteCachedArtifacts(resourceKeys: Collection<String>) {
-        val keys = resourceKeys.filter { it.isNotBlank() }.toSet()
-        if (keys.isEmpty()) return
-
-        yos.music.player.code.YosPlaybackService.removeCachedResources(keys)
-        keys.forEach { uri ->
-            runCatching { yos.music.player.data.remote.RemoteTagDatabase.delete(uri) }
-        }
-    }
-
-    private fun removeLegacyRemoteFolderMirror(serverId: String, normalizedPath: String) {
-        folders = folders.filterNot { folder ->
-            normalizePath(folder.path) == normalizedPath &&
-                folder.songs.any { it.serverId == serverId }
-        }
-    }
-
-    private fun removeHiddenFolderPath(serverId: String?, normalizedPath: String) {
+    internal fun removeHiddenFolderPath(serverId: String?, normalizedPath: String) {
         val remoteKey = serverId?.let { "remote:$it:$normalizedPath" }
         hideFoldersSaver = hideFoldersSaver.filterNot {
             val value = normalizeHiddenFolderKey(it.value)
@@ -673,7 +479,6 @@ object MusicLibrary {
                           recordingDay, recordingMonth, recordingYear, releaseYear,
                           artistId, albumId, genreId, author, addDate,
                           duration, modifiedDate ->
-            //val audioProperties = getAudioProperties(uri.path!!)
             return@ItemConstructor MediaItem
                 .Builder()
                 .setUri(uri)
@@ -764,7 +569,7 @@ object MusicLibrary {
                     PlayListV1(
                         MediaController.mainMusicList.toUriStrings(),
                         playing,
-                        yos.music.player.code.MediaController.sourceMusicList
+                        MediaController.sourceMusicList
                     )
                 )
             }
@@ -777,108 +582,7 @@ object MusicLibrary {
         }
     }
 
-    /**
-     * 刷新所有已挂载的远程文件夹：重新 PROPFIND 列出文件，合并新增/删除。
-     * 返回更新后的远程歌曲列表。新文件统一汇总后启动一次后台标签扫描。
-     *
-     * 用 Result 承载结果：成功时返回真实的远程歌曲（可能为空，代表远端无音频），
-     * 失败时由调用方决定是否回退到已有歌曲，避免"empty 视同失败"造成的误清空。
-     */
-    private suspend fun refreshRemoteFolders(): Result<List<YosMediaItem>> = runCatching {
-        // 每次刷新前从持久化数据重建，确保状态干净、去重
-        rebuildRemoteFolders()
-        val savedConfigs = loadRemoteServers()
-        if (savedConfigs.isNullOrBlank()) return@runCatching songSaver.filter { it.serverId != null }
-        yos.music.player.data.remote.RemoteServerManager.loadConfigs(savedConfigs)
-
-        val result = mutableListOf<YosMediaItem>()
-        val foldersToRefresh = synchronized(this) { remoteFolders.toList() }
-        // 汇总所有文件夹的歌曲，统一启动一次后台标签扫描（避免多次 startBackgroundScan 互相取消）
-        val allSongsByServer = mutableMapOf<String, MutableList<YosMediaItem>>()
-        val folderPathByUri = mutableMapOf<String, Pair<String, String>>()
-
-        for (folder in foldersToRefresh) {
-            val serverId = folder.serverId ?: continue
-            val path = folder.path
-            if (isFolderHidden(folder)) {
-                result.addAll(folder.songs)
-                continue
-            }
-
-            runCatching {
-                yos.music.player.data.remote.RemoteServerManager.connect(serverId)
-                val remoteFiles = yos.music.player.data.remote.RemoteServerManager.listAudioFilesOrThrow(serverId, path)
-                val currentUris = folder.songs.mapNotNull { it.uri?.toString() }.toSet()
-                val remoteUris = remoteFiles.map { it.toRemoteUri(serverId) }.toSet()
-
-                // 保留仍然存在的歌曲
-                val retained = folder.songs.filter { it.uri?.toString() in remoteUris }
-                retained.forEach { song ->
-                    song.uri?.toString()?.let { folderPathByUri[it] = serverId to path }
-                }
-                result.addAll(retained)
-                allSongsByServer.getOrPut(serverId) { mutableListOf() }.addAll(retained)
-
-                // 更新 remoteFolders 中的歌曲列表（synchronized 防止并发挂载/卸载竞态）
-                synchronized(this) {
-                    val idx = remoteFolders.indexOfFirst { it.serverId == serverId && normalizePath(it.path) == normalizePath(path) }
-                    if (idx >= 0) remoteFolders[idx] = remoteFolders[idx].copy(songs = retained)
-                }
-
-                // 新文件：远程有但本地没有
-                val newFiles = remoteFiles.filter { it.toRemoteUri(serverId) !in currentUris }
-                if (newFiles.isNotEmpty()) {
-                    val config = yos.music.player.data.remote.RemoteServerManager.getServer(serverId) ?: return@runCatching
-                    val newSongs = yos.music.player.data.remote.RemoteMetadataScanner.quickListAudioFiles(
-                        serverId, path, config
-                    ).filter { it.uri?.toString() !in currentUris }
-                    newSongs.forEach { song ->
-                        song.uri?.toString()?.let { folderPathByUri[it] = serverId to path }
-                    }
-                    result.addAll(newSongs)
-
-                    synchronized(this) {
-                        val idx = remoteFolders.indexOfFirst { it.serverId == serverId && normalizePath(it.path) == normalizePath(path) }
-                        if (idx >= 0) remoteFolders[idx] = remoteFolders[idx].copy(songs = retained + newSongs)
-                    }
-
-                    allSongsByServer.getOrPut(serverId) { mutableListOf() }.addAll(newSongs)
-                }
-            }.getOrElse {
-                // 连接失败时保留原有歌曲
-                result.addAll(folder.songs)
-            }
-        }
-
-        // 汇总所有歌曲，按 serverId 统一启动后台标签扫描（强制重扫全部歌曲）
-        for ((serverId, songs) in allSongsByServer) {
-            if (songs.isNotEmpty()) {
-                yos.music.player.data.remote.RemoteMetadataScanner.startBackgroundScan(
-                    songs, serverId
-                ) { updated ->
-                    updateSongInFullList(updated)
-                    val uri = updated.uri?.toString() ?: return@startBackgroundScan
-                    val (_, path) = folderPathByUri[uri] ?: return@startBackgroundScan
-                    updateFolderSongs(serverId, path, updated)
-                }
-            }
-        }
-
-        synchronized(this) { saveRemoteFoldersMeta() }
-        folderListVersion++
-        result
-    }
-
-    /** 将 RemoteFile 按所属服务器的协议类型转为远程 URI 字符串（webdav:// 或 smb://） */
-    private fun yos.music.player.data.remote.RemoteFile.toRemoteUri(serverId: String): String {
-        val type = yos.music.player.data.remote.RemoteServerManager.getServer(serverId)?.type
-            ?: yos.music.player.data.remote.ServerType.WEBDAV
-        return yos.music.player.data.remote.RemoteUri.buildUri(serverId, path, type)
-    }
-
     fun findSongByUri(uri: String): YosMediaItem? = synchronized(this) {
         songSaver.firstOrNull { it.uri?.toString() == uri }
     }
 }
-
-fun List<YosMediaItem>.toUriStrings() = mapNotNull { it.uri?.toString() }
