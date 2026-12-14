@@ -4,8 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import androidx.compose.runtime.Stable
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.session.MediaController
+import androidx.media3.common.Player
 import yos.music.player.data.objects.MediaViewModelObject.isPlaying
 
 @Stable
@@ -18,7 +17,7 @@ object FadeExo {
         get() = targetStatus == 0 && fadeVolumeAnimator?.isRunning == true
 
     private fun fadeVolume(
-        player: ExoPlayer,
+        player: Player,
         from: Float,
         to: Float,
         duration: Long,
@@ -47,37 +46,7 @@ object FadeExo {
         fadeVolumeAnimator?.start()
     }
 
-    private fun fadeVolume(
-        player: MediaController,
-        from: Float,
-        to: Float,
-        duration: Long,
-        targetStatus: Int,
-        onEnd: (() -> Unit)? = null
-    ) {
-        FadeExo.targetStatus = targetStatus
-        fadeVolumeAnimator?.removeAllListeners()
-        fadeVolumeAnimator?.removeAllUpdateListeners()
-        fadeVolumeAnimator?.cancel()
-        fadeVolumeAnimator = ValueAnimator.ofFloat(from, to)
-        fadeVolumeAnimator?.duration = duration
-        fadeVolumeAnimator?.addUpdateListener { animation ->
-            val volume = animation.animatedValue as Float
-            try {
-                player.volume = volume
-            } catch (e: Exception) {
-                animation.cancel()
-            }
-        }
-        fadeVolumeAnimator?.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                onEnd?.invoke()
-            }
-        })
-        fadeVolumeAnimator?.start()
-    }
-
-    fun MediaController.fadePause() {
+    fun Player.fadePause() {
         setPlaying(0)
         if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay) {
             this.pause()
@@ -90,35 +59,9 @@ object FadeExo {
         }
     }
 
-    fun MediaController.fadePlay() {
+    fun Player.fadePlay() {
         setPlaying(1)
-        if ((playbackState == androidx.media3.common.Player.STATE_IDLE || playerError != null) && mediaItemCount > 0) prepare()
-        if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay) {
-            this.play()
-            this.volume = 1f
-            return
-        }
-        val currentVolume = this.volume
-        this.play()
-        fadeVolume(this, currentVolume, 1f, fadeAnimationDuration, 1)
-    }
-
-    fun ExoPlayer.fadePause() {
-        setPlaying(0)
-        if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay) {
-            this.pause()
-            this.volume = 0f
-            return
-        }
-        val currentVolume = this.volume
-        fadeVolume(this, currentVolume, 0f, fadeAnimationDuration, 0) {
-            this.pause()
-        }
-    }
-
-    fun ExoPlayer.fadePlay() {
-        setPlaying(1)
-        if ((playbackState == androidx.media3.common.Player.STATE_IDLE || playerError != null) && mediaItemCount > 0) prepare()
+        if ((playbackState == Player.STATE_IDLE || playerError != null) && mediaItemCount > 0) prepare()
         if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay) {
             this.play()
             this.volume = 1f
@@ -140,7 +83,6 @@ object FadeExo {
         fadeVolumeAnimator?.cancel()
         fadeVolumeAnimator = null
     }
-
 }
 
 internal fun shouldPublishPlaybackState(

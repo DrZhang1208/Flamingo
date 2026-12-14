@@ -39,7 +39,7 @@ fun NotificationSetting(navController: NavController, onBack: (() -> Unit)? = nu
                                     SettingsLibrary.NotificationEnableIcon =
                                         !SettingsLibrary.NotificationEnableIcon
                                     MediaController.mediaControl?.let {
-                                        YosPlaybackService().setCustomButtons(
+                                        YosPlaybackService.instance?.setCustomButtons(
                                             it
                                         )
                                     }
@@ -59,7 +59,7 @@ fun NotificationSetting(navController: NavController, onBack: (() -> Unit)? = nu
                                 onClick = {
                                     SettingsLibrary.NotificationSmallerIcon =
                                         !SettingsLibrary.NotificationSmallerIcon
-                                    mediaControl?.let { YosPlaybackService().setCustomButtons(it) }
+                                    mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
                                 },
                                 checkedLambda = { SettingsLibrary.NotificationSmallerIcon }
                             )

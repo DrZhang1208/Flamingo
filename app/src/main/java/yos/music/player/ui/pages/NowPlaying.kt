@@ -256,8 +256,6 @@ import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
-import yos.music.player.data.models.MainViewModel
-import yos.music.player.data.models.MediaViewModel
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.objects.NowPlayingBackgroundState
 import yos.music.player.data.objects.NowPlayingLyricState
@@ -307,24 +305,6 @@ object NowPlayingPage {
 
 private const val AnimDurationMillis = 300
 
-/*
-private val MaterialFadeInTransitionSpec
-    get() = SharedElementsTransitionSpec(
-        pathMotionFactory = LinearMotionFactory,
-        durationMillis = AnimDurationMillis,
-        fadeMode = FadeMode.In,
-        easing = EaseOutQuart
-    )
-
-private val MaterialFadeOutTransitionSpec
-    get() = SharedElementsTransitionSpec(
-        pathMotionFactory = LinearMotionFactory,
-        durationMillis = AnimDurationMillis,
-        fadeMode = FadeMode.Out,
-        easing = EaseOutQuart
-    )
-*/
-
 @ExperimentalSharedTransitionApi
 @OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -332,8 +312,6 @@ private val MaterialFadeOutTransitionSpec
 fun NowPlaying(
     artwork: Painter,
     artworkBridge: PlayerArtworkBridge,
-    mainViewModel: MainViewModel,
-    mediaViewModel: MediaViewModel,
     navController: NavController,
     isPlayingStatusLambda: () -> Boolean,
     isPlayingOnChanged: (Boolean) -> Unit,
@@ -538,12 +516,6 @@ fun NowPlaying(
             }
         }
 
-
-        /*val nowPage = rememberSaveable(key = "NowPlaying_nowPage") {
-            MainViewModelObject.nowPage
-        }*/
-
-
         // 触摸超时：仅在歌词页面、播放中且开启自动隐藏时隐藏控件
         YosWrapper {
             LaunchedEffect(splitWindow, showControl.value, nowPageLambda(), lastClickTime.longValue,
@@ -592,12 +564,6 @@ fun NowPlaying(
 
         // 背景流光
         YosWrapper {
-            /*BlendBackgroundView(
-        bitmapLambda = { bitmap.value },
-        isPlayingLambda = { isPlaying.value },
-        nowPage = { nowPage.value }
-    )*/
-
             YosFloatingLight(
                   backgroundState = { backgroundState.value },
                 isPlaying = isPlayingStatusLambda,
@@ -611,20 +577,6 @@ fun NowPlaying(
 
         // 实际显示区
         YosWrapper {
-            /*
-        val controlAlpha = animateFloatAsState(
-            targetValue = if (showControl.value) 1f else 0f,
-            tween(200)
-        )
-
-        val buttonEnabled = remember("NowPlaying_buttonEnabled") {
-            derivedStateOf { controlAlpha.value != 0f }
-        }
-
-        val translationButtonEnabled = remember("NowPlaying_translationButtonEnabled") {
-            derivedStateOf { buttonEnabled.value && alpha.value != 0f }
-        }*/
-
             val artworkPainter = artwork
             val artworkPauseProgress = rememberArtworkPauseProgress(isPlayingStatusLambda())
             SideEffect { artworkBridge.pauseProgress = { artworkPauseProgress.value } }
@@ -762,8 +714,7 @@ fun NowPlaying(
                                                 lyricState = { lyricState.value }, weightLambda = { false },
                                                 onViewportInsetChanged = {}, splitWindow = true, insetsHandled = true,
                                                 translationLambda = { translationVisible }, romajiLambda = { romajiVisible }, seekPreviewState = lyricSeekPreview,
-                                                shouldRenderContent = true, mainViewModel = mainViewModel,
-                                                mediaViewModel = mediaViewModel, showMiniPlayer = showMiniPlayer,
+                                                shouldRenderContent = true, showMiniPlayer = showMiniPlayer,
                                                 userScrollEnabled = interactive, renderActive = interactive,
                                                 onLineLongPress = { index ->
                                                     lyricShareInitialIndex.intValue = index
@@ -854,8 +805,7 @@ fun NowPlaying(
                                     // 时机=展开一开始（!fullyCollapsed）而非完全展开后：
                                     // 准备工作与上滑动画重叠，面板到位时内容已就绪，
                                     // 不会先空一拍（展开动画纯绘制相位，不与其争主线程）
-                                    shouldRenderContent = !fullyCollapsed, mainViewModel = mainViewModel,
-                                    mediaViewModel = mediaViewModel, showMiniPlayer = showMiniPlayer,
+                                    shouldRenderContent = !fullyCollapsed, showMiniPlayer = showMiniPlayer,
                                     userScrollEnabled = visible,
                                     // 渲染激活不等完全展开（visible 被 interactionEnabled=
                                     // progress>=1 绑死）：竖屏 renderActive 走 progress>0，
@@ -921,9 +871,7 @@ fun NowPlaying(
                             showControl.value = true
                             lastClickTime.longValue =
                                 TimeUtils.getNowMills()
-                        },
-                        mainViewModel = mainViewModel,
-                        mediaViewModel = mediaViewModel
+                        }
                     )
                     }
                 }
@@ -1254,11 +1202,6 @@ fun NowPlaying(
                                             lastClickTime.longValue = TimeUtils.getNowMills()
                                         },
                                         modifier = Modifier
-                                            /*.graphicsLayer {
-                                                compositingStrategy =
-                                                    CompositingStrategy.Offscreen
-                                                //this.alpha = controlAlpha.value
-                                            }*/
                                             .padding(top = controlsTopPadding)
                                             .onSizeChanged { controlsHeightPx.intValue = it.height }
                                             .onGloballyPositioned { headerAnchors.record("controls", it) },
@@ -1602,7 +1545,7 @@ private fun PlayingList(
                                                 else -> REPEAT_MODE_OFF
                                             }
                                             mediaControl?.repeatMode = targetMode
-                                            mediaControl?.let { YosPlaybackService().setCustomButtons(it) }
+                                            mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
                                             repeatModeOnChanged(targetMode)
                                         }
                                     },
@@ -1803,8 +1746,6 @@ private fun Lyric(
     romajiLambda: () -> Boolean = { true },
     seekPreviewState: LyricSeekPreviewState,
     shouldRenderContent: Boolean,
-    mainViewModel: MainViewModel,
-    mediaViewModel: MediaViewModel,
     showMiniPlayer: () -> Boolean,
     userScrollEnabled: Boolean = true,
     renderActive: Boolean = true,
@@ -1835,7 +1776,6 @@ private fun Lyric(
               // 若用户直接切到歌词页，则立即渲染，避免和页面展开动画争主线程。
               if (shouldRenderContent) {
                   YosLyricView(
-                      //mediaViewModel = mediaViewModel,
                       lyricStateLambda = lyricState,
                       liveTimeLambda = {
                           (mediaControl?.currentPosition ?: 0).toInt()

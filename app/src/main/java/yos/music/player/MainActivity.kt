@@ -20,7 +20,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
@@ -35,8 +34,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -73,7 +70,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -118,7 +114,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -142,8 +138,6 @@ import yos.music.player.code.utils.player.FadeExo.fadePlay
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.defaultTitle
-import yos.music.player.data.models.MainViewModel
-import yos.music.player.data.models.MediaViewModel
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.UI.Settings.Companion.ExoplayerSetting
@@ -186,13 +180,7 @@ import yos.music.player.ui.widgets.basic.YosWrapper
 import java.io.File
 import kotlin.math.abs
 
-/*//MediaPlayer全局控制器
-var mediaController = yos.music.player.code.MediaController*/
-
 class MainActivity : androidx.activity.ComponentActivity() {
-
-    private val mediaViewModel: MediaViewModel by viewModels()
-    private val mainViewModel: MainViewModel by viewModels()
 
     @Suppress("DEPRECATION")
     @OptIn(
@@ -252,20 +240,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     // 实时导航栏高度（底栏留白显式求和用）
                     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-                    /*val parentHeightDp = remember(parentHeight.intValue) {
-                        with(density) {
-                            parentHeight.intValue.toDp()
-                        }
-                    }*/
-
-
-                    /*Surface(
-                        modifier = Modifier
-                            .fillMaxSize(),
-                        color = Color.Transparent,
-                        contentColor = Color.Black withNight Color.White
-                    ) {*/
-                        val miniPlayerHeight = rememberAdaptive(62)
+                    val miniPlayerHeight = rememberAdaptive(62)
                         val height = remember("MainActivity_height") { mutableIntStateOf(0) }
 
                         // 横屏：底部 tab 栏移到左侧，页面内容右移让位；
@@ -950,24 +925,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                         }
                                     }
 
-                                    /*.graphicsLayer {
-                                        if (yosBottomSheetConfig.barShowCorner) {
-                                            shadowElevation = 7.5.dp.toPx()
-                                            spotShadowColor = Color.Black.copy(alpha = 0.2f)
-
-                                            *//*compositingStrategy =
-                                                        CompositingStrategy.Offscreen*//*
-                                                }
-                                            }*/
-                                    /*.drawWithContent {
-                                        drawContent()
-                                        drawOutline(
-                                            outline = navShape.createOutline(size, layoutDirection, this),
-                                            color = color.copy(alpha = yosBottomSheetConfig.menuAlpha),
-                                            style = Stroke(width = 0.3.dp.toPx())
-                                        )
-                                    }*/
-
                                     Surface(
                                         modifier = Modifier.graphicsLayer {
                                             translationY =
@@ -1068,8 +1025,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                             NowPlaying(
                                                 artwork = playerArtwork,
                                                 artworkBridge = artworkBridge,
-                                                mainViewModel = mainViewModel,
-                                                mediaViewModel = mediaViewModel,
                                                 navController = navController,
                                                 isPlayingStatusLambda = { isPlaying.value },
                                                 isPlayingOnChanged = {
@@ -1169,18 +1124,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                                                             overflow = TextOverflow.Ellipsis,
                                                                             color = Color.Black withNight Color.White
                                                                         )
-                                                                        /*Text(
-                                                                text = musicPlaying.value?.Artist
-                                                                    ?: "未知艺术家",
-                                                                fontSize = 13.5.sp,
-                                                                lineHeight = 13.5.sp,
-                                                                modifier = Modifier.alpha(
-                                                                    0.6f
-                                                                ),
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                color = Color.Black withNight Color.White
-                                                            )*/
                                                                     }
                                                                 }
                                                                 Row(
@@ -1388,7 +1331,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val needRefresh = SettingsLibrary.RefreshEveryTime
         if (needRefresh || enforce) {
             val appContext = context.applicationContext
-            mediaViewModel.viewModelScope.launch(Dispatchers.Main) {
+            lifecycleScope.launch(Dispatchers.Main) {
                 val scanningToast = Toast.makeText(
                     appContext,
                     R.string.tip_scanning,
