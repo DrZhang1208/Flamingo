@@ -82,12 +82,12 @@ import yos.music.player.ui.widgets.basic.YosWrapper
 import yos.music.player.ui.widgets.rememberNowPlayingArtwork
 
 internal class PlayerSheetState(
-    val offsetY: Animatable<Float, AnimationVector1D>,
+    val sheetProgress: Animatable<Float, AnimationVector1D>,
     val parentHeight: MutableIntState,
     val screenCorner: Int
 ) {
     val progress: Float
-        get() = offsetY.value.coerceIn(0f, 1f)
+        get() = sheetProgress.value.coerceIn(0f, 1f)
     val menuAlpha: Float
         get() = 1f - progress
     val mainContainerCardScale: Float
@@ -122,7 +122,7 @@ internal fun MiniPlayerOverlay(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val offsetY = sheetState.offsetY
+    val sheetProgress = sheetState.sheetProgress
     val parentHeight = sheetState.parentHeight
 
     // 播放条&播放界面
@@ -178,7 +178,7 @@ internal fun MiniPlayerOverlay(
                     val h = parentHeight.intValue
                     if (h > 0) {
                         scope.launch {
-                            offsetY.snapTo((offsetY.value + delta / h).coerceIn(0f, 1f))
+                            sheetProgress.snapTo((sheetProgress.value + delta / h).coerceIn(0f, 1f))
                         }
                     }
                 }
@@ -238,13 +238,13 @@ internal fun MiniPlayerOverlay(
                                 val normalizedVelocity = velocity / parentHeight.intValue.coerceAtLeast(1)
                                 scope.launch {
                                     if (velocity < 0f) {
-                                        offsetY.animateTo(
+                                        sheetProgress.animateTo(
                                             0f,
                                             animationSpec = playerDragSpec,
                                             initialVelocity = normalizedVelocity
                                         )
                                     } else {
-                                        offsetY.animateTo(
+                                        sheetProgress.animateTo(
                                             1f,
                                             animationSpec = playerDragSpec,
                                             initialVelocity = normalizedVelocity
@@ -272,7 +272,7 @@ internal fun MiniPlayerOverlay(
                             },
                             nowPageLambda = { nowPageNowPlaying.value },
                             showMiniPlayer = { sheetState.showMenu },
-                            closeSheet = { scope.launch { offsetY.animateTo(0f, animationSpec = navSpec) } }
+                            closeSheet = { scope.launch { sheetProgress.animateTo(0f, animationSpec = navSpec) } }
                         ) {
                             nowPageNowPlaying.value = it
                         }
@@ -317,7 +317,7 @@ internal fun MiniPlayerOverlay(
                                                 indication = null,
                                                 onClick = {
                                                     scope.launch {
-                                                        offsetY.animateTo(
+                                                        sheetProgress.animateTo(
                                                             1f,
                                                             animationSpec = playerOpenSpec
                                                         )
@@ -459,7 +459,7 @@ internal fun MiniPlayerOverlay(
                                 nowPageNowPlaying.value = Album
                             } else {
                                 scope.launch {
-                                    offsetY.animateTo(0f, animationSpec = navSpec)
+                                    sheetProgress.animateTo(0f, animationSpec = navSpec)
                                 }
                             }
                         }

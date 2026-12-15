@@ -85,6 +85,32 @@ internal fun pausedArtworkBounds(bounds: Rect, progress: Float, maxInset: Float)
     return Rect(bounds.left + inset, bounds.top + inset, bounds.right - inset, bounds.bottom - inset)
 }
 
+private fun resolveFullArtworkRect(
+    bridge: PlayerArtworkBridge,
+    endpoint: String,
+    previousEndpoint: String?,
+    initialized: Boolean,
+    source: Rect,
+    transitionProgress: Float,
+    lastFull: Rect,
+    maxPauseInsetPx: Float
+): Rect {
+    val mini = bridge.bounds[MINI_ARTWORK_ENDPOINT]
+    val liveTarget = bridge.bounds[endpoint]?.let {
+        if (endpoint == ALBUM_ARTWORK_ENDPOINT || endpoint == LANDSCAPE_ARTWORK_ENDPOINT)
+            pausedArtworkBounds(it, bridge.pauseProgress(), maxPauseInsetPx) else it
+    }
+    val isWindowModeSwitch =
+        previousEndpoint == LANDSCAPE_ARTWORK_ENDPOINT || endpoint == LANDSCAPE_ARTWORK_ENDPOINT
+    return when {
+        initialized && endpoint != previousEndpoint && !isWindowModeSwitch -> lastFull
+        initialized && liveTarget != null ->
+            playerArtworkBounds(source, liveTarget, if (isWindowModeSwitch) 1f else transitionProgress)
+        initialized && lastFull.width > 0f -> lastFull
+        else -> mini ?: Rect.Zero
+    }
+}
+
 @Composable
 internal fun PlayerArtworkBridgeOverlay(
     bridge: PlayerArtworkBridge, artwork: Painter, destination: () -> String,
@@ -139,21 +165,16 @@ internal fun PlayerArtworkBridgeOverlay(
             .graphicsLayer {
                 val progress = bridge.progress().coerceIn(0f, 1f)
                 val mini = bridge.bounds[MINI_ARTWORK_ENDPOINT]
-                val endpoint = destination()
-                val measuredTarget = bridge.bounds[endpoint]
-                val liveTarget = measuredTarget?.let {
-                    if (endpoint == ALBUM_ARTWORK_ENDPOINT || endpoint == LANDSCAPE_ARTWORK_ENDPOINT)
-                        pausedArtworkBounds(it, bridge.pauseProgress(), 37.dp.toPx()) else it
-                }
-                val isWindowModeSwitch =
-                    previousEndpoint == LANDSCAPE_ARTWORK_ENDPOINT || endpoint == LANDSCAPE_ARTWORK_ENDPOINT
-                val destinationRect = when {
-                    initialized && endpoint != previousEndpoint && !isWindowModeSwitch -> lastFull[0]
-                    initialized && liveTarget != null ->
-                        playerArtworkBounds(source, liveTarget, if (isWindowModeSwitch) 1f else transition.value)
-                    initialized && lastFull[0].width > 0f -> lastFull[0]
-                    else -> mini ?: Rect.Zero
-                }
+                val destinationRect = resolveFullArtworkRect(
+                    bridge = bridge,
+                    endpoint = destination(),
+                    previousEndpoint = previousEndpoint,
+                    initialized = initialized,
+                    source = source,
+                    transitionProgress = transition.value,
+                    lastFull = lastFull[0],
+                    maxPauseInsetPx = 37.dp.toPx()
+                )
                 lastFull[0] = destinationRect
                 val rect = if (mini != null) playerArtworkBounds(mini, destinationRect, progress) else destinationRect
                 val scale = (rect.width / size.width).coerceAtLeast(0.00001f)
@@ -173,20 +194,16 @@ internal fun PlayerArtworkBridgeOverlay(
                 // Use the exact rectangle from the visible artwork transform.
                 // Shadow and cover now share one node, origin and animation clock.
                 val mini = bridge.bounds[MINI_ARTWORK_ENDPOINT]
-                val endpoint = destination()
-                val liveTarget = bridge.bounds[endpoint]?.let {
-                    if (endpoint == ALBUM_ARTWORK_ENDPOINT || endpoint == LANDSCAPE_ARTWORK_ENDPOINT)
-                        pausedArtworkBounds(it, bridge.pauseProgress(), 37.dp.toPx()) else it
-                }
-                val isWindowModeSwitch =
-                    previousEndpoint == LANDSCAPE_ARTWORK_ENDPOINT || endpoint == LANDSCAPE_ARTWORK_ENDPOINT
-                val fullRect = when {
-                    initialized && endpoint != previousEndpoint && !isWindowModeSwitch -> lastFull[0]
-                    initialized && liveTarget != null ->
-                        playerArtworkBounds(source, liveTarget, if (isWindowModeSwitch) 1f else transition.value)
-                    initialized && lastFull[0].width > 0f -> lastFull[0]
-                    else -> mini ?: Rect.Zero
-                }
+                val fullRect = resolveFullArtworkRect(
+                    bridge = bridge,
+                    endpoint = destination(),
+                    previousEndpoint = previousEndpoint,
+                    initialized = initialized,
+                    source = source,
+                    transitionProgress = transition.value,
+                    lastFull = lastFull[0],
+                    maxPauseInsetPx = 37.dp.toPx()
+                )
                 val visible = if (mini != null) playerArtworkBounds(mini, fullRect, progress) else fullRect
                 val scale = (visible.width / size.width).coerceAtLeast(0.00001f)
                 val radius = 6.dp.toPx() / scale * (1f - progress) + size.minDimension * 0.04f * progress

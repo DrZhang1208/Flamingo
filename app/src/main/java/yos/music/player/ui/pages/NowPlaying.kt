@@ -11,6 +11,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOutQuart
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +42,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -163,6 +162,7 @@ import yos.music.player.ui.widgets.playerWindowLayout
 import yos.music.player.ui.widgets.playerWindowPane
 import yos.music.player.ui.widgets.rememberArtworkPauseProgress
 import yos.music.player.ui.widgets.rememberPlaybackAudioOutput
+import yos.music.player.ui.widgets.rememberStableTopInsetDp
 import yos.music.player.ui.widgets.verticalEdgeFade
 import kotlin.math.roundToInt
 
@@ -177,7 +177,7 @@ object NowPlayingPage {
 private const val AnimDurationMillis = 300
 
 @ExperimentalSharedTransitionApi
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun NowPlaying(
@@ -252,23 +252,7 @@ fun NowPlaying(
         val window = playerWindowLayout(maxWidth.value, windowHeight)
         val compactWindow = window.compact
         val splitWindow = window.split
-        // 切入小窗过渡期，系统会先清空 statusBars 并在自由窗口动画结束后（约 450–650ms）才挂上 captionBar；
-        // 叠加 systemBarsIgnoringVisibility 与随窗口尺寸重计时的 900ms 保持期，避免动画途中回落到 0 后再弹回。
-        val rawTopInsetPx = if (splitWindow) statusBarTopPx
-            else maxOf(statusBarTopPx, WindowInsets.systemBarsIgnoringVisibility.getTop(density))
-        val heldTopInsetPx = remember { mutableIntStateOf(rawTopInsetPx) }
-        if (rawTopInsetPx > 0 || splitWindow) {
-            heldTopInsetPx.intValue = rawTopInsetPx
-        }
-        LaunchedEffect(rawTopInsetPx, splitWindow, maxWidth, maxHeight) {
-            if (rawTopInsetPx == 0 && !splitWindow && heldTopInsetPx.intValue > 0) {
-                delay(900L)
-                heldTopInsetPx.intValue = 0
-            }
-        }
-        val effectiveTopInsetDp = with(density) {
-            (if (rawTopInsetPx > 0 || splitWindow) rawTopInsetPx else heldTopInsetPx.intValue).toDp()
-        }
+        val effectiveTopInsetDp = rememberStableTopInsetDp(splitWindow, maxWidth, maxHeight)
         val tabletLandscape = window.tabletLandscape
         val tabletPage = remember(tabletLandscape) { mutableStateOf(Lyric) }
         LaunchedEffect(tabletLandscape, fullyCollapsed) {
@@ -724,15 +708,26 @@ fun NowPlaying(
             } else {
             // 歌词
             YosWrapper {
+                val lyricBottomMaskAlpha = animateFloatAsState(
+                    targetValue = if (!splitWindow && showControl.value) 1f else 0f,
+                    animationSpec = if (showControl.value) {
+                        tween(durationMillis = 140, easing = EaseOutQuart)
+                    } else {
+                        // EaseOutQuart 在 120ms 时按钮已淡出 ~95%，先保遮罩再平滑淡入下方歌词，避免透过半透明按钮提前看到底下歌词
+                        tween(durationMillis = 160, delayMillis = 120, easing = EaseOutQuart)
+                    },
+                    label = "LyricBottomMaskAlpha"
+                )
 
                 Column(
                     Modifier
                         .playerWindowPane(if (splitWindow) 0.5f else 0f, if (splitWindow) 0.5f else 1f)
                         .fillMaxSize()
                         .clipPlayerLyrics(
-                            enabled = { !splitWindow && showControl.value },
+                            enabled = { !splitWindow && (showControl.value || controlsPresent.value) },
                             controlsTop = { headerAnchors.bounds["controls"]?.top },
-                            lyricsTop = { lyricViewportInsetPx.intValue.takeIf { it > 0 }?.toFloat() }
+                            lyricsTop = { lyricViewportInsetPx.intValue.takeIf { it > 0 }?.toFloat() },
+                            bottomMaskAlpha = { lyricBottomMaskAlpha.value }
                         )
                         .graphicsLayer {
                             compositingStrategy =
@@ -831,10 +826,6 @@ fun NowPlaying(
                                         ) {
                                             YosWrapper {
                                                 Column(Modifier.fillMaxSize()) {
-                                                    // Shared element 的可见性只跟页内状态走，避免播放页展开动画未完全 settle 时
-                                                    // showMiniPlayer() 仍为 true，导致从歌词页快速返回封面页缺少共享元素动画。
-                                                    val isVisible = nowPageLambda() == Album
-
                                                     Album(
                                                         modifier = Modifier,
                                                         artwork = artworkPainter,

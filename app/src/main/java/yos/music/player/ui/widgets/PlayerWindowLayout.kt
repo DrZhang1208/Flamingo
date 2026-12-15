@@ -1,5 +1,16 @@
 package yos.music.player.ui.widgets
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
@@ -10,10 +21,44 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.layout
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+private const val FREEFORM_TOP_INSET_SETTLE_MS = 900L
+
+/**
+ * 自由小窗切入过渡期，部分系统会先清空 statusBars 并在窗口过渡结束后再挂载 captionBar。
+ * 在非分栏模式下对瞬时归零做短暂保持，避免顶部抓手条与专辑封面先上窜再下弹。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun rememberStableTopInsetDp(
+    splitWindow: Boolean,
+    windowWidth: Dp,
+    windowHeight: Dp
+): Dp {
+    val density = LocalDensity.current
+    val visibleTopPx = WindowInsets.systemBars.getTop(density)
+    val rawTopPx = if (splitWindow) visibleTopPx
+        else maxOf(visibleTopPx, WindowInsets.systemBarsIgnoringVisibility.getTop(density))
+
+    var heldTopPx by remember { mutableIntStateOf(rawTopPx) }
+    SideEffect {
+        if (rawTopPx > 0 || splitWindow) heldTopPx = rawTopPx
+    }
+    LaunchedEffect(rawTopPx, splitWindow, windowWidth, windowHeight) {
+        if (rawTopPx == 0 && !splitWindow && heldTopPx > 0) {
+            delay(FREEFORM_TOP_INSET_SETTLE_MS)
+            heldTopPx = 0
+        }
+    }
+    val effectivePx = if (rawTopPx > 0 || splitWindow) rawTopPx else heldTopPx
+    return with(density) { effectivePx.toDp() }
+}
 
 /** Use actual player constraints, including freeform and split-screen windows. */
 internal data class PlayerWindowLayout(val compact: Boolean, val split: Boolean) {
@@ -90,34 +135,38 @@ internal fun Modifier.lyricPaneEdgeFade(
 internal fun Modifier.clipPlayerLyrics(
     enabled: () -> Boolean,
     controlsTop: () -> Float?,
-    lyricsTop: () -> Float? = { null }
+    lyricsTop: () -> Float? = { null },
+    bottomMaskAlpha: () -> Float = { if (enabled()) 1f else 0f }
 ): Modifier = drawWithCache {
-    val controls = controlsTop().takeIf { enabled() }
+    val maskAlpha = bottomMaskAlpha().coerceIn(0f, 1f)
+    val controls = controlsTop().takeIf { maskAlpha > 0f }
     val bottom = controls?.let { (it - 8.dp.toPx()).coerceIn(0f, size.height) } ?: size.height
     val fadeStart = if (controls != null) (bottom - 48.dp.toPx()).coerceAtLeast(0f) else bottom
     val top = lyricsTop()?.coerceIn(0f, fadeStart)
     val topEnd = top?.let { (it + 32.dp.toPx()).coerceAtMost(fadeStart) }
     val maskHeight = size.height.coerceAtLeast(1f)
+    val bottomColor = Color.Black.copy(alpha = 1f - maskAlpha)
     val stops = buildList {
-        add(0f to if (top == null) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.Transparent)
+        add(0f to if (top == null) Color.Black else Color.Transparent)
         if (top != null && topEnd != null) {
-            add(top / maskHeight to androidx.compose.ui.graphics.Color.Transparent)
-            add(topEnd / maskHeight to androidx.compose.ui.graphics.Color.Black)
+            add(top / maskHeight to Color.Transparent)
+            add(topEnd / maskHeight to Color.Black)
         }
-        add(fadeStart / maskHeight to androidx.compose.ui.graphics.Color.Black)
-        add(bottom / maskHeight to if (controls == null) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.Transparent)
-        add(1f to if (controls == null) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.Transparent)
+        add(fadeStart / maskHeight to Color.Black)
+        add(bottom / maskHeight to if (controls == null) Color.Black else bottomColor)
+        add(1f to if (controls == null) Color.Black else bottomColor)
     }
-    val brush = androidx.compose.ui.graphics.Brush.verticalGradient(colorStops = stops.toTypedArray())
-    val paint = androidx.compose.ui.graphics.Paint()
-    val bounds = androidx.compose.ui.geometry.Rect(0f, 0f, size.width, bottom)
+    val brush = Brush.verticalGradient(colorStops = stops.toTypedArray())
+    val paint = Paint()
+    val clipBottom = if (controls != null && maskAlpha >= 1f) bottom else size.height
+    val bounds = Rect(0f, 0f, size.width, clipBottom)
     onDrawWithContent {
         if (controls == null && top == null) drawContent() else {
             val canvas = drawContext.canvas
             canvas.saveLayer(bounds, paint)
             try {
-                clipRect(bottom = bottom) { this@onDrawWithContent.drawContent() }
-                drawRect(brush, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                clipRect(bottom = clipBottom) { this@onDrawWithContent.drawContent() }
+                drawRect(brush, blendMode = BlendMode.DstIn)
             } finally { canvas.restore() }
         }
     }

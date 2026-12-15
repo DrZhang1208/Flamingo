@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
             YosMusicTheme {
                 val density = LocalDensity.current
 
-                    val offsetY = remember("MainActivity_offsetY") {
+                    val sheetProgress = remember("MainActivity_sheetProgress") {
                         Animatable(0f).apply { updateBounds(0f, 1f) }
                     }
                     val parentHeight = remember("MainActivity_parentHeight") { mutableIntStateOf(0) }
@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
                             navController = navController,
                             closeNowPlaying = {
                                 scope.launch {
-                                    offsetY.animateTo(0f, animationSpec = navSpec)
+                                    sheetProgress.animateTo(0f, animationSpec = navSpec)
                                 }
                             }
                         )
@@ -193,8 +193,8 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // 显示控制区域
-                    val sheetState = remember(offsetY, parentHeight, screenCorner) {
-                        PlayerSheetState(offsetY, parentHeight, screenCorner)
+                    val sheetState = remember(sheetProgress, parentHeight, screenCorner) {
+                        PlayerSheetState(sheetProgress, parentHeight, screenCorner)
                     }
 
                     val showNowPlaying = remember("MainActivity_showNowPlaying") {
@@ -361,16 +361,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        ViewCompat.requestApplyInsets(window.decorView)
+        applyEdgeToEdgeInsets()
         // 仅回全屏时下一帧补一次（部分系统会延后重置 edge-to-edge 标志）；
         // 切入小窗不再异步二次 requestApplyInsets，避免多一帧高度重算导致封面闪一下。
         if (!isInMultiWindowMode) {
-            Handler(Looper.getMainLooper()).post {
-                WindowCompat.setDecorFitsSystemWindows(window, false)
-                ViewCompat.requestApplyInsets(window.decorView)
-            }
+            Handler(Looper.getMainLooper()).post(::applyEdgeToEdgeInsets)
         }
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.requestApplyInsets(window.decorView)
     }
 
     private fun loadMusic(context: Context, enforce: Boolean = false) {
