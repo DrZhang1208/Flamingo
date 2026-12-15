@@ -272,18 +272,20 @@ fun NowPlaying(
         val mainTopPadding = if (compactWindow) 8.dp else 22.dp
         val mainContentHeight = (maxHeight - with(density) { statusBarTopPx.toDp() } - mainTopPadding)
             .coerceAtLeast(0.dp)
-        // 控件顶距（标题行→进度条）：紧凑，只留 16dp 视觉间隙
-        val controlsTopPadding = if (compactWindow) 0.dp else 16.dp
+        // 控件顶距（标题行→进度条触摸区）：PlaybackSeekTrack 内置 24dp 触摸区（可见条高 7dp），
+        // 上半留白已有 8.5dp；再叠加 6dp 顶距可得约 14.5dp 视觉间距，同时保证
+        // playerOverlayBox 的触摸屏蔽层完全落在歌手点击区下方。
+        val controlsTopPadding = if (compactWindow) 0.dp else 6.dp
         val controlsBottomDp = with(density) { navBarBottomPx.toDp() }
         // 控件完整占用高度（内容 + 顶距 + 导航栏）
         val controlsFullDp = if (!splitWindow && controlsHeightPx.intValue > 0)
             with(density) { controlsHeightPx.intValue.toDp() } + controlsTopPadding + controlsBottomDp
         else 0.dp
-        // 封面区填满控件上方全部空间（含 compact），中间不留空隙；
+        // 封面区填满控件上方全部空间（含 compact），紧贴控件面板顶边，中间不再额外扣空隙；
         // 封面图自身受 minOf(maxWidth, maxHeight) 约束，不会无限放大，
         // 多余高度表现为封面在区域内垂直居中
         val availableMainHeight = if (controlsFullDp > 0.dp)
-            (mainContentHeight - controlsFullDp - 8.dp).coerceAtLeast(0.dp)
+            (mainContentHeight - controlsFullDp).coerceAtLeast(0.dp)
         else mainContentHeight
         val albumHeight = if (splitWindow) mainContentHeight else availableMainHeight
         val albumPage = nowPageLambda() == Album
