@@ -114,7 +114,9 @@ class MainActivity : ComponentActivity() {
             YosMusicTheme {
                 val density = LocalDensity.current
 
-                    val offsetY = remember("MainActivity_offsetY") { Animatable(0f) }
+                    val offsetY = remember("MainActivity_offsetY") {
+                        Animatable(0f).apply { updateBounds(0f, 1f) }
+                    }
                     val parentHeight = remember("MainActivity_parentHeight") { mutableIntStateOf(0) }
                     val screenCorner = remember("MainActivity_screenCorner") {
                         val corner = SettingsLibrary.ScreenCorner.toIntOrNull() ?: 1
@@ -152,7 +154,7 @@ class MainActivity : ComponentActivity() {
                     val navSpec = spring(
                         stiffness = 400f,
                         dampingRatio = 1f,
-                        visibilityThreshold = 0.001f
+                        visibilityThreshold = 0.0002f
                     )
                     DisposableEffect(navController) {
                         SongMetadataEditorHost.bindNavController(
@@ -172,14 +174,14 @@ class MainActivity : ComponentActivity() {
                     val playerOpenSpec = spring<Float>(
                         stiffness = 320f,
                         dampingRatio = 1f,
-                        visibilityThreshold = 0.001f
+                        visibilityThreshold = 0.0002f
                     )
                     // Gesture settling must respond equally in both directions;
                     // click and drag both preserve velocity and interruption.
                     val playerDragSpec = spring<Float>(
                         stiffness = 300f,
                         dampingRatio = 1f,
-                        visibilityThreshold = 0.001f
+                        visibilityThreshold = 0.0002f
                     )
                     val route = rememberSaveable(key = "MainActivity_route") {
                         mutableStateOf(UI.HomePage)
@@ -359,11 +361,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // 小窗/分屏切回全屏时，系统可能重置 edge-to-edge 标志。
-        // post 到下一帧执行，等系统完成窗口过渡后再重新应用，避免时序冲突。
-        Handler(Looper.getMainLooper()).post {
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            ViewCompat.requestApplyInsets(window.decorView)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.requestApplyInsets(window.decorView)
+        // 仅回全屏时下一帧补一次（部分系统会延后重置 edge-to-edge 标志）；
+        // 切入小窗不再异步二次 requestApplyInsets，避免多一帧高度重算导致封面闪一下。
+        if (!isInMultiWindowMode) {
+            Handler(Looper.getMainLooper()).post {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                ViewCompat.requestApplyInsets(window.decorView)
+            }
         }
     }
 

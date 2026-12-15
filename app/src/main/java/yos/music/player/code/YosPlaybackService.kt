@@ -67,6 +67,7 @@ import yos.music.player.data.remote.RemoteRetryManager
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.ui.widgets.effects.preloadNowPlayingBackground
 import yos.music.player.ui.widgets.nowPlayingArtworkRequest
+import yos.music.player.ui.widgets.nowPlayingArtworkWidth
 import java.io.File
 
 class YosPlaybackService : MediaSessionService() {
@@ -163,7 +164,7 @@ class YosPlaybackService : MediaSessionService() {
             ?: return
         val key = next.uri?.toString() ?: return
         val thumb = next.thumb ?: return
-        val width = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val width = nowPlayingArtworkWidth(this)
         Coil.imageLoader(this).enqueue(nowPlayingArtworkRequest(this, thumb, width))
         preloadNowPlayingBackground(this, key, thumb)
         if (next.serverId == null) {

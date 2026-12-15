@@ -9,9 +9,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import coil.ImageLoader
 import coil.compose.AsyncImagePainter
@@ -21,7 +19,6 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import yos.music.player.R
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /** Resolved images only: drawing at two shared-element sizes cannot restart loading. */
 internal class ArtworkBlendPainter(
@@ -62,6 +59,11 @@ private data class ArtworkLayers(
     val progress: Animatable<Float, AnimationVector1D> = Animatable(1f)
 )
 
+internal fun nowPlayingArtworkWidth(context: android.content.Context): Int =
+    context.applicationContext.resources.displayMetrics
+        .let { minOf(it.widthPixels, it.heightPixels) }
+        .coerceAtLeast(1)
+
 internal fun nowPlayingArtworkRequest(context: android.content.Context, data: Any?, width: Int): ImageRequest =
     ImageRequest.Builder(context)
         .data(data ?: R.drawable.placeholder_music_default_artwork)
@@ -77,7 +79,7 @@ internal fun rememberNowPlayingArtwork(
     data: Any?, imageLoader: ImageLoader = LocalContext.current.imageLoader
 ): Painter {
     val context = LocalContext.current
-    val width = (LocalConfiguration.current.screenWidthDp * LocalDensity.current.density).roundToInt().coerceAtLeast(1)
+    val width = remember(context) { nowPlayingArtworkWidth(context) }
     val request = remember(context, data, width) {
         nowPlayingArtworkRequest(context, data, width)
     }

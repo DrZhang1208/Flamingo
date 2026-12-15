@@ -146,7 +146,7 @@ class YosBasicApplication : Application() {
             MediaViewModelObject.setNowPlayingBackground(music.uri?.toString(), music.thumb)
             music.thumb?.takeIf { it != prefetchedArtwork }?.let {
                 prefetchedArtwork = it
-                val width = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                val width = yos.music.player.ui.widgets.nowPlayingArtworkWidth(this)
                 coil.Coil.imageLoader(this).enqueue(
                     yos.music.player.ui.widgets.nowPlayingArtworkRequest(this, it, width))
             }

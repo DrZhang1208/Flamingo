@@ -21,7 +21,7 @@ internal data class PlayerWindowLayout(val compact: Boolean, val split: Boolean)
 }
 internal fun playerWindowLayout(widthDp: Float, heightDp: Float) = PlayerWindowLayout(
     compact = heightDp < 600f,
-    split = widthDp > heightDp
+    split = widthDp >= 480f && widthDp > heightDp
 )
 
 /** Keep the host coordinate space so shared-element bounds remain comparable. */

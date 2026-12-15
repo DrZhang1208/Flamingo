@@ -50,7 +50,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -81,7 +80,6 @@ import yos.music.player.ui.widgets.PlayerArtworkBridgeOverlay
 import yos.music.player.ui.widgets.basic.SideNavigatorWidth
 import yos.music.player.ui.widgets.basic.YosWrapper
 import yos.music.player.ui.widgets.rememberNowPlayingArtwork
-import kotlin.math.abs
 
 internal class PlayerSheetState(
     val offsetY: Animatable<Float, AnimationVector1D>,
@@ -89,10 +87,7 @@ internal class PlayerSheetState(
     val screenCorner: Int
 ) {
     val progress: Float
-        get() = if (parentHeight.intValue == 0) 0f else abs(offsetY.value / parentHeight.intValue).coerceIn(
-            0f,
-            1f
-        )
+        get() = offsetY.value.coerceIn(0f, 1f)
     val menuAlpha: Float
         get() = 1f - progress
     val mainContainerCardScale: Float
@@ -145,18 +140,8 @@ internal fun MiniPlayerOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged {
-                    val previousHeight = parentHeight.intValue
-                    val nextHeight = it.height
-                    if (previousHeight != nextHeight && nextHeight > 0) {
-                        val progress = if (previousHeight > 0)
-                            (offsetY.value / previousHeight).coerceIn(0f, 1f) else 0f
-                        parentHeight.intValue = nextHeight
-                        if (previousHeight > 0) scope.launch {
-                            // Preserve expanded/collapsed/dragged state when
-                            // a freeform window or split-screen changes size.
-                            offsetY.updateBounds(0f, nextHeight.toFloat())
-                            offsetY.snapTo(progress * nextHeight)
-                        }
+                    if (it.height > 0 && parentHeight.intValue != it.height) {
+                        parentHeight.intValue = it.height
                     }
                 }
                 .graphicsLayer {
@@ -175,13 +160,13 @@ internal fun MiniPlayerOverlay(
             contentAlignment = Alignment.BottomCenter
         ) {
             YosWrapper {
-                val miniPlayerHeightPx = remember("MainActivity_miniPlayerHeightPx") {
+                val miniPlayerHeightPx = remember(density, miniPlayerHeight) {
                     with(density) {
                         miniPlayerHeight.toPx()
                     }
                 }
 
-                val miniPlayerShadow = remember("MainActivity_miniPlayerShadow") {
+                val miniPlayerShadow = remember(density) {
                     with(density) {
                         7.5.dp.toPx()
                     }
@@ -190,15 +175,18 @@ internal fun MiniPlayerOverlay(
                 val color = Color.White withNight Color(0xFF1C1C1E)
 
                 val dragState = rememberDraggableState { delta ->
-                    scope.launch {
-                        offsetY.snapTo(offsetY.value + delta)
+                    val h = parentHeight.intValue
+                    if (h > 0) {
+                        scope.launch {
+                            offsetY.snapTo((offsetY.value + delta / h).coerceIn(0f, 1f))
+                        }
                     }
                 }
 
                 Surface(
                     modifier = Modifier.graphicsLayer {
                         translationY =
-                            ((parentHeight.intValue - miniPlayerHeightPx) * (1 - sheetState.progress))
+                            ((size.height - miniPlayerHeightPx) * (1 - sheetState.progress))
 
                         // 横屏让位侧栏：形状左缘随展开从侧栏宽平滑收拢到 0，
                         // 与竖屏共用同一套逐帧变形形状（纯绘制相位，零重排）
@@ -210,7 +198,7 @@ internal fun MiniPlayerOverlay(
                                 roundSize = sheetState.barShapeValue.dp,
                                 mSize = Size(
                                     width = size.width - railInset,
-                                    height = (miniPlayerHeightPx + (parentHeight.intValue - miniPlayerHeightPx) * sheetState.progress)
+                                    height = (miniPlayerHeightPx + (size.height - miniPlayerHeightPx) * sheetState.progress)
                                 ),
                                 mOffset = Offset(railInset, 0f)
                             )
@@ -233,7 +221,7 @@ internal fun MiniPlayerOverlay(
                                     roundSize = sheetState.barShapeValue.dp,
                                     mSize = Size(
                                         width = size.width - railInset,
-                                        height = (miniPlayerHeightPx + (parentHeight.intValue - miniPlayerHeightPx) * sheetState.progress)
+                                        height = (miniPlayerHeightPx + (size.height - miniPlayerHeightPx) * sheetState.progress)
                                     ),
                                     mOffset = Offset(railInset, 0f)
                                 )
@@ -247,41 +235,25 @@ internal fun MiniPlayerOverlay(
                             orientation = Orientation.Vertical,
                             state = dragState,
                             onDragStopped = { velocity ->
-                                offsetY.updateBounds(
-                                    0f,
-                                    parentHeight.intValue.toFloat()
-                                )
+                                val normalizedVelocity = velocity / parentHeight.intValue.coerceAtLeast(1)
                                 scope.launch {
                                     if (velocity < 0f) {
                                         offsetY.animateTo(
                                             0f,
                                             animationSpec = playerDragSpec,
-                                            initialVelocity = velocity
+                                            initialVelocity = normalizedVelocity
                                         )
                                     } else {
                                         offsetY.animateTo(
-                                            parentHeight.intValue.toFloat(),
+                                            1f,
                                             animationSpec = playerDragSpec,
-                                            initialVelocity = velocity
+                                            initialVelocity = normalizedVelocity
                                         )
                                     }
                                 }
                             }
                         )
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(
-                                constraints.copy(
-                                    minHeight = parentHeight.intValue,
-                                    maxHeight = parentHeight.intValue
-                                )
-                            )
-                            layout(
-                                placeable.width,
-                                placeable.height
-                            ) {
-                                placeable.placeRelative(0, 0)
-                            }
-                        },
+                        .fillMaxSize(),
                     color = Color.Transparent
                 ) {
                     val isPlaying = MediaViewModelObject.isPlaying
@@ -346,7 +318,7 @@ internal fun MiniPlayerOverlay(
                                                 onClick = {
                                                     scope.launch {
                                                         offsetY.animateTo(
-                                                            parentHeight.intValue.toFloat(),
+                                                            1f,
                                                             animationSpec = playerOpenSpec
                                                         )
                                                     }

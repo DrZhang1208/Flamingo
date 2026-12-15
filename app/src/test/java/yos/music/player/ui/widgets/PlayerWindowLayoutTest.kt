@@ -11,6 +11,7 @@ class PlayerWindowLayoutTest {
 
     @Test fun shortPortraitWindowKeepsSingleColumnWithCompactControls() {
         assertEquals(PlayerWindowLayout(compact = true, split = false), playerWindowLayout(360f, 540f))
+        assertEquals(PlayerWindowLayout(compact = true, split = false), playerWindowLayout(361f, 320f))
     }
 
     @Test fun fullPhoneAndTallTabletKeepExistingPresentation() {

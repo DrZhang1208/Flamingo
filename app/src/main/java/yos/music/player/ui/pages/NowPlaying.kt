@@ -27,20 +27,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -78,8 +81,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -174,7 +177,7 @@ object NowPlayingPage {
 private const val AnimDurationMillis = 300
 
 @ExperimentalSharedTransitionApi
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun NowPlaying(
@@ -206,6 +209,7 @@ fun NowPlaying(
         // foundation 实时 insets：accompanist 的 LocalWindowInsets 在旋转/状态栏显隐后
         // 不再更新，导致顶栏高度取决于打开时的方向（横屏过高、竖屏被状态栏裁剪）
         val systemBars = WindowInsets.systemBars
+        val systemBarBottomInsets = systemBars.only(WindowInsetsSides.Bottom)
         val layoutDir = LocalLayoutDirection.current
         val statusBarTopPx = systemBars.getTop(density)
         val navBarLeftPx = systemBars.getLeft(density, layoutDir)
@@ -237,7 +241,6 @@ fun NowPlaying(
         val fullyCollapsed by remember(artworkBridge) {
             derivedStateOf { artworkBridge.progress() == 0f }
         }
-        val controlsHeightPx = remember { mutableIntStateOf(0) }
         // 悬浮工具行定位用的两个实测值（root 坐标，px；-1 = 尚未测得）：
         // 进度条触摸区顶边、控件 overlay 底边。工具行贴 overlay 底边对齐，
         // 上移两者之差即到达进度条顶边，不依赖控件内部结构与 padding。
@@ -249,6 +252,23 @@ fun NowPlaying(
         val window = playerWindowLayout(maxWidth.value, windowHeight)
         val compactWindow = window.compact
         val splitWindow = window.split
+        // 切入小窗过渡期，系统会先清空 statusBars 并在自由窗口动画结束后（约 450–650ms）才挂上 captionBar；
+        // 叠加 systemBarsIgnoringVisibility 与随窗口尺寸重计时的 900ms 保持期，避免动画途中回落到 0 后再弹回。
+        val rawTopInsetPx = if (splitWindow) statusBarTopPx
+            else maxOf(statusBarTopPx, WindowInsets.systemBarsIgnoringVisibility.getTop(density))
+        val heldTopInsetPx = remember { mutableIntStateOf(rawTopInsetPx) }
+        if (rawTopInsetPx > 0 || splitWindow) {
+            heldTopInsetPx.intValue = rawTopInsetPx
+        }
+        LaunchedEffect(rawTopInsetPx, splitWindow, maxWidth, maxHeight) {
+            if (rawTopInsetPx == 0 && !splitWindow && heldTopInsetPx.intValue > 0) {
+                delay(900L)
+                heldTopInsetPx.intValue = 0
+            }
+        }
+        val effectiveTopInsetDp = with(density) {
+            (if (rawTopInsetPx > 0 || splitWindow) rawTopInsetPx else heldTopInsetPx.intValue).toDp()
+        }
         val tabletLandscape = window.tabletLandscape
         val tabletPage = remember(tabletLandscape) { mutableStateOf(Lyric) }
         LaunchedEffect(tabletLandscape, fullyCollapsed) {
@@ -270,25 +290,10 @@ fun NowPlaying(
             }
         }
         val mainTopPadding = if (compactWindow) 8.dp else 22.dp
-        val mainContentHeight = (maxHeight - with(density) { statusBarTopPx.toDp() } - mainTopPadding)
-            .coerceAtLeast(0.dp)
         // 控件顶距（标题行→进度条触摸区）：PlaybackSeekTrack 内置 24dp 触摸区（可见条高 7dp），
         // 上半留白已有 8.5dp；再叠加 6dp 顶距可得约 14.5dp 视觉间距，同时保证
         // playerOverlayBox 的触摸屏蔽层完全落在歌手点击区下方。
         val controlsTopPadding = if (compactWindow) 0.dp else 6.dp
-        val controlsBottomDp = with(density) { navBarBottomPx.toDp() }
-        // 控件完整占用高度（内容 + 顶距 + 导航栏）
-        val controlsFullDp = if (!splitWindow && controlsHeightPx.intValue > 0)
-            with(density) { controlsHeightPx.intValue.toDp() } + controlsTopPadding + controlsBottomDp
-        else 0.dp
-        // 封面区填满控件上方全部空间（含 compact），紧贴控件面板顶边，中间不再额外扣空隙；
-        // 封面图自身受 minOf(maxWidth, maxHeight) 约束，不会无限放大，
-        // 多余高度表现为封面在区域内垂直居中
-        val availableMainHeight = if (controlsFullDp > 0.dp)
-            (mainContentHeight - controlsFullDp).coerceAtLeast(0.dp)
-        else mainContentHeight
-        val albumHeight = if (splitWindow) mainContentHeight else availableMainHeight
-        val albumPage = nowPageLambda() == Album
         val context = LocalContext.current
         val audioOutput = rememberPlaybackAudioOutput()
         val outputResolver = remember(context) { SystemMediaControlResolver(context) }
@@ -765,7 +770,8 @@ fun NowPlaying(
                             showControl.value = true
                             lastClickTime.longValue =
                                 TimeUtils.getNowMills()
-                        }
+                        },
+                        topInsetDp = effectiveTopInsetDp
                     )
                     }
                 }
@@ -777,8 +783,8 @@ fun NowPlaying(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(top = 20.dp), contentAlignment = Alignment.Center
+                            .padding(top = effectiveTopInsetDp + if (compactWindow) 3.dp else 20.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Box(
                             Modifier
@@ -794,390 +800,381 @@ fun NowPlaying(
                 }
             }
 
-            // 主 View
-            YosWrapper {
-                SharedTransitionLayout {
-                    AnimatedContent(
-                        transitionSpec = {
-                            (fadeIn(tween(210)) togetherWith fadeOut(tween(210))).using(SizeTransform(clip = false))
-                        },
-                        // The artwork has exactly two endpoints: album and compact.
-                        targetState = nowPageLambda() == Album,
-                        modifier = Modifier
-                            .playerWindowPane(0f, if (splitWindow) 0.5f else 1f)
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .padding(top = mainTopPadding)
-                    ) {
-                        val visibilityScope = this
-                        val sharedHeader: @Composable (String) -> Modifier = { key ->
-                            playerHeaderModifier(key, visibilityScope)
-                        }
-                        when (it) {
-                            true ->
-                                Column(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .clickable(enabled = false, onClick = {})
-                                ) {
-                                    YosWrapper {
-                                        Column(Modifier.height(albumHeight)) {
-                                            // Shared element 的可见性只跟页内状态走，避免播放页展开动画未完全 settle 时
-                                            // showMiniPlayer() 仍为 true，导致从歌词页快速返回封面页缺少共享元素动画。
-                                            val isVisible = nowPageLambda() == Album
+            // 主 View + 音乐控制：单次 Layout 先测底部控制区高度，再用剩余精确高度测量封面/列表主区域，
+            // 消除小窗/全屏尺寸变化时因 controlsHeightPx 滞后 1 帧导致的封面跳变与闪烁。
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    // Slot 0: 主 View
+                    YosWrapper {
+                        SharedTransitionLayout {
+                            AnimatedContent(
+                                transitionSpec = {
+                                    (fadeIn(tween(210)) togetherWith fadeOut(tween(210))).using(SizeTransform(clip = false))
+                                },
+                                // The artwork has exactly two endpoints: album and compact.
+                                targetState = nowPageLambda() == Album,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = effectiveTopInsetDp + mainTopPadding)
+                            ) {
+                                val visibilityScope = this
+                                val sharedHeader: @Composable (String) -> Modifier = { key ->
+                                    playerHeaderModifier(key, visibilityScope)
+                                }
+                                when (it) {
+                                    true ->
+                                        Column(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .clickable(enabled = false, onClick = {})
+                                        ) {
+                                            YosWrapper {
+                                                Column(Modifier.fillMaxSize()) {
+                                                    // Shared element 的可见性只跟页内状态走，避免播放页展开动画未完全 settle 时
+                                                    // showMiniPlayer() 仍为 true，导致从歌词页快速返回封面页缺少共享元素动画。
+                                                    val isVisible = nowPageLambda() == Album
 
-                                            Album(
-                                                modifier = Modifier,
-                                                artwork = artworkPainter,
-                                                artworkBridge = artworkBridge,
-                                                compactWindow = compactWindow
-                                            )
-                                            AnimatedContent(
-                                                targetState = thisMusicPlaying.value,
-                                                contentKey = { Unit },
-                                                transitionSpec = {
-                                                    fadeIn() togetherWith fadeOut()
-                                                }, modifier = Modifier.padding(horizontal = rememberAdaptive(32))
-                                            ) {
-                                                Row(
-                                                    Modifier
-                                                        .fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(
-                                                        Modifier
-                                                            .fillMaxWidth()
-                                                            .weight(1f)
-                                                            .padding(end = rememberAdaptive(15))
+                                                    Album(
+                                                        modifier = Modifier,
+                                                        artwork = artworkPainter,
+                                                        artworkBridge = artworkBridge,
+                                                        compactWindow = compactWindow
+                                                    )
+                                                    AnimatedContent(
+                                                        targetState = thisMusicPlaying.value,
+                                                        contentKey = { Unit },
+                                                        transitionSpec = {
+                                                            fadeIn() togetherWith fadeOut()
+                                                        }, modifier = Modifier.padding(horizontal = rememberAdaptive(32))
                                                     ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clickable(
-                                                                    indication = null,
-                                                                    interactionSource = remember { MutableInteractionSource() }
-                                                                ) {
-                                                                    it?.album?.let { album ->
-                                                                        yos.music.player.data.objects.LibraryObject.setTargetAlbumName(album)
-                                                                        closeSheet()
-                                                                        navController.toUI(UI.AlbumInfo)
-                                                                    }
-                                                                }
+                                                        Row(
+                                                            Modifier
+                                                                .fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically
                                                         ) {
-                                                            Text(
-                                                                modifier = sharedHeader("title"),
-                                                                text = it?.title
-                                                                    ?: defaultTitle,
-                                                                fontSize = 19.5.sp,
-                                                                lineHeight = 26.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                fontWeight = FontWeight.Bold
-                                                            )
-                                                        }
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clickable(
-                                                                    indication = null,
-                                                                    interactionSource = remember { MutableInteractionSource() }
-                                                                ) {
-                                                                    val artists = it?.artistsList ?: emptyList()
-                                                                    if (artists.size > 1) {
-                                                                        showArtistPickerFromAlbum.value = true
-                                                                    } else {
-                                                                        artists.firstOrNull()?.let { artist ->
-                                                                            yos.music.player.data.objects.LibraryObject.setTargetArtistName(artist)
-                                                                            closeSheet()
-                                                                            navController.toUI(UI.ArtistInfo)
+                                                            Column(
+                                                                Modifier
+                                                                    .fillMaxWidth()
+                                                                    .weight(1f)
+                                                                    .padding(end = rememberAdaptive(15))
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .clickable(
+                                                                            indication = null,
+                                                                            interactionSource = remember { MutableInteractionSource() }
+                                                                        ) {
+                                                                            it?.album?.let { album ->
+                                                                                yos.music.player.data.objects.LibraryObject.setTargetAlbumName(album)
+                                                                                closeSheet()
+                                                                                navController.toUI(UI.AlbumInfo)
+                                                                            }
                                                                         }
-                                                                    }
+                                                                ) {
+                                                                    Text(
+                                                                        modifier = sharedHeader("title"),
+                                                                        text = it?.title
+                                                                            ?: defaultTitle,
+                                                                        fontSize = 19.5.sp,
+                                                                        lineHeight = 26.sp,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        fontWeight = FontWeight.Bold
+                                                                    )
                                                                 }
-                                                        ) {
-                                                            Text(
-                                                                modifier = sharedHeader("artist"),
-                                                                text = it?.artistsName
-                                                                    ?: defaultArtistsName,
-                                                                fontSize = 18.5.sp,
-                                                                lineHeight = 24.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                color = Color.White.copy(alpha = 0.35f),
-                                                                fontWeight = FontWeight.SemiBold
-                                                            )
-                                                        }
-                                                    }
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .clickable(
+                                                                            indication = null,
+                                                                            interactionSource = remember { MutableInteractionSource() }
+                                                                        ) {
+                                                                            val artists = it?.artistsList ?: emptyList()
+                                                                            if (artists.size > 1) {
+                                                                                showArtistPickerFromAlbum.value = true
+                                                                            } else {
+                                                                                artists.firstOrNull()?.let { artist ->
+                                                                                    yos.music.player.data.objects.LibraryObject.setTargetArtistName(artist)
+                                                                                    closeSheet()
+                                                                                    navController.toUI(UI.ArtistInfo)
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                ) {
+                                                                    Text(
+                                                                        modifier = sharedHeader("artist"),
+                                                                        text = it?.artistsName
+                                                                            ?: defaultArtistsName,
+                                                                        fontSize = 18.5.sp,
+                                                                        lineHeight = 24.sp,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        color = Color.White.copy(alpha = 0.35f),
+                                                                        fontWeight = FontWeight.SemiBold
+                                                                    )
+                                                                }
+                                                            }
 
-                                                    YosWrapper {
-                                                        ActionButtonsRow(
-                                                            navController = navController, closeSheet = closeSheet,
-                                                            modifier = Modifier.onGloballyPositioned { headerAnchors.record("album", it) },
-                                                            favoriteModifier = sharedHeader("favorite"),
-                                                            menuModifier = sharedHeader("menu")
-                                                        ) {
-                                                            it
+                                                            YosWrapper {
+                                                                ActionButtonsRow(
+                                                                    navController = navController, closeSheet = closeSheet,
+                                                                    modifier = Modifier.onGloballyPositioned { headerAnchors.record("album", it) },
+                                                                    favoriteModifier = sharedHeader("favorite"),
+                                                                    menuModifier = sharedHeader("menu")
+                                                                ) {
+                                                                    it
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                }
 
-                            false ->
-                                Box(Modifier.fillMaxSize()) {
-                                    Column(Modifier.fillMaxWidth().height(availableMainHeight)) {
-                                        PlayingBar(
-                                            modifier = Modifier,
-                                            artwork = artworkPainter,
-                                            artworkBridge = artworkBridge,
-                                            compactWindow = compactWindow,
-                                            titleModifier = sharedHeader("title"),
-                                            artistModifier = sharedHeader("artist"),
-                                            favoriteModifier = sharedHeader("favorite"),
-                                            menuModifier = sharedHeader("menu"),
-                                            actionsModifier = Modifier.onGloballyPositioned { headerAnchors.record("compact", it) },
-                                            musicPlayingLambda = { thisMusicPlaying.value }
-                                        ) { requestNowPage(Album) }
-                                        if (!splitWindow) PlayerContentVisibility(
-                                            nowPageLambda() == PlayingList,
-                                            modifier = Modifier.weight(1f).fillMaxWidth()
-                                        ) {
-                                            PlayingList(
-                                                navController = navController,
-                                                shuffleModeEnabledLambda = { shuffleModeEnabled.value },
-                                                shuffleModeOnChanged = { shuffleModeSet ->
-                                                    shuffleModeEnabled.value = shuffleModeSet
-                                                },
-                                                repeatModeLambda = { repeatMode.intValue },
-                                                repeatModeOnChanged = { repeatModeSet ->
-                                                    repeatMode.intValue = repeatModeSet
-                                                },
-                                                thisMusicPlayingLambda = { thisMusicPlaying.value },
-                                                modifier = Modifier.fillMaxSize()
-                                            )
+                                    false ->
+                                        Box(Modifier.fillMaxSize()) {
+                                            Column(Modifier.fillMaxSize()) {
+                                                PlayingBar(
+                                                    modifier = Modifier,
+                                                    artwork = artworkPainter,
+                                                    artworkBridge = artworkBridge,
+                                                    compactWindow = compactWindow,
+                                                    titleModifier = sharedHeader("title"),
+                                                    artistModifier = sharedHeader("artist"),
+                                                    favoriteModifier = sharedHeader("favorite"),
+                                                    menuModifier = sharedHeader("menu"),
+                                                    actionsModifier = Modifier.onGloballyPositioned { headerAnchors.record("compact", it) },
+                                                    musicPlayingLambda = { thisMusicPlaying.value }
+                                                ) { requestNowPage(Album) }
+                                                PlayerContentVisibility(
+                                                    nowPageLambda() == PlayingList,
+                                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                                ) {
+                                                    PlayingList(
+                                                        navController = navController,
+                                                        shuffleModeEnabledLambda = { shuffleModeEnabled.value },
+                                                        shuffleModeOnChanged = { shuffleModeSet ->
+                                                            shuffleModeEnabled.value = shuffleModeSet
+                                                        },
+                                                        repeatModeLambda = { repeatMode.intValue },
+                                                        repeatModeOnChanged = { repeatModeSet ->
+                                                            repeatMode.intValue = repeatModeSet
+                                                        },
+                                                        thisMusicPlayingLambda = { thisMusicPlaying.value },
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                            }
                                         }
-                                    }
                                 }
+                            }
                         }
                     }
-                }
-            }
 
-            if (splitWindow) {
-                PlayerContentVisibility(
-                    visible = nowPageLambda() == PlayingList,
-                    modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-                        .playerWindowPane(0.5f, 0.5f)
-                ) {
-                    PlayingList(
-                        navController = navController,
-                        shuffleModeEnabledLambda = { shuffleModeEnabled.value },
-                        shuffleModeOnChanged = { shuffleModeEnabled.value = it },
-                        repeatModeLambda = { repeatMode.intValue },
-                        repeatModeOnChanged = { repeatMode.intValue = it },
-                        thisMusicPlayingLambda = { thisMusicPlaying.value },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            // 音乐控制
-            YosWrapper {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .playerWindowPane(if (splitWindow && albumPage) 0.5f else 0f, if (splitWindow) 0.5f else 1f),
-                    verticalArrangement = Arrangement.Bottom
-                ) {
+                    // Slot 1: 音乐控制
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned {
-                                overlayBottomInRoot.floatValue = it.positionInRoot().y + it.size.height
-                            }
-                    ) playerOverlayBox@ {
+                            .windowInsetsPadding(systemBarBottomInsets)
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned {
+                                    overlayBottomInRoot.floatValue = it.positionInRoot().y + it.size.height
+                                }
+                        ) playerOverlayBox@ {
 
-                        YosWrapper {
-                            // 控件面板的触摸屏蔽层：铺满整个面板高度，吞掉面板内
-                            // 所有空白处的点击（按钮间隙、时间行两侧、进度条上下留白）。
-                            // 不能设内边距——任何一条边留空都会形成可直接点到
-                            // 下层歌词的死区，表现为“点空白处随机跳转”。
-                            // 控件声明在它之后（轴测上层），仍优先收到触摸。
-                            // compact 窗口同样需要，否则面板与歌词重叠区更易误触。
-                            // 退出动画期间面板仍可见，屏蔽层保留到面板真正移除。
-                            if (showControl.value || controlsPresent.value) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            onClick = { })
-                                )
-                            }
-                        }
-
-                        YosWrapper {
-                            Column(
-                                Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.Bottom
-                            ) {
-                                AnimatedVisibility(
-                                    visible = showControl.value,
-                                    enter = fadeIn(tween(durationMillis = 200, easing = EaseOutQuart)) + expandVertically(
-                                        animationSpec = tween(durationMillis = 200, easing = EaseOutQuart),
-                                        expandFrom = Alignment.Top,
-                                        initialHeight = { (it / 1.4).toInt() }),
-                                    exit = fadeOut(tween(durationMillis = 200, easing = EaseOutQuart)) + shrinkVertically(
-                                        animationSpec = tween(durationMillis = 200, easing = EaseOutQuart),
-                                        shrinkTowards = Alignment.Top,
-                                        targetHeight = { (it / 1.4).toInt() })
-                                ) {
-                                    DisposableEffect(Unit) {
-                                        controlsPresent.value = true
-                                        onDispose { controlsPresent.value = false }
-                                    }
-                                    PlayerControl(
-                                        progress = playerProgress,
-                                        audioOutput = audioOutput,
-                                        onOutputDeviceClick = {
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                            Vibrator.click(context)
-                                            if (!outputResolver.intentSystemMediaDialog()) {
-                                                audioOutput.refresh()
-                                                showOutputDialog.value = true
-                                            }
-                                        },
-                                        compactWindow = compactWindow,
-                                        seekPreviewState = lyricSeekPreview,
-                                        cancelAreaContains = seekCancelRegion::contains,
-                                        onSeekGestureChange = { dragging, cancelled ->
-                                            seekDragging.value = dragging
-                                            seekInCancelArea.value = cancelled
-                                        },
-                                        renderActive = !showMiniPlayer(),
-                                        isPlayingLambda = isPlayingStatusLambda,
-                                        isPlayingOnChanged = isPlayingOnChanged,
-                                        onPrevious = {
-                                            mediaControl?.seekToPreviousMediaItem()
-                                            showControl.value = true
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                        },
-                                        previousEnabled = !MediaController.wanderMode.value,
-                                        onStatus = { status ->
-                                            if (status) {
-                                                mediaControl?.fadePlay()
-                                            } else {
-                                                mediaControl?.fadePause()
-                                            }
-                                            showControl.value = true
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                        },
-                                        onNext = {
-                                            MediaController.skipToNext()
-                                            showControl.value = true
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                        },
-                                        onSeek = { position ->
-                                            mediaControl?.seekTo(position.toLong())
-                                        },
-                                        onLyrics = {
-                                              requestNowPage(if (nowPageLambda() == Lyric) Album else Lyric)
-                                        },
-                                        onPlaylist = {
-                                              requestNowPage(if (nowPageLambda() == PlayingList) Album else PlayingList)
-                                        },
-                                        nowPage = {
-                                            nowPageLambda()
-                                        },
-                                        onSlider = {
-                                            showControl.value = true
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                        },
+                            YosWrapper {
+                                // 控件面板的触摸屏蔽层：铺满整个面板高度，吞掉面板内
+                                // 所有空白处的点击（按钮间隙、时间行两侧、进度条上下留白）。
+                                // 不能设内边距——任何一条边留空都会形成可直接点到
+                                // 下层歌词的死区，表现为“点空白处随机跳转”。
+                                // 控件声明在它之后（轴测上层），仍优先收到触摸。
+                                // compact 窗口同样需要，否则面板与歌词重叠区更易误触。
+                                // 退出动画期间面板仍可见，屏蔽层保留到面板真正移除。
+                                if (showControl.value || controlsPresent.value) {
+                                    Box(
                                         modifier = Modifier
-                                            .padding(top = controlsTopPadding)
-                                            .onSizeChanged { controlsHeightPx.intValue = it.height }
-                                            .onGloballyPositioned { headerAnchors.record("controls", it) },
-                                        onWhile = {
-                                            shuffleModeEnabled.value =
-                                                shuffleEnabled.value
-                                            repeatMode.intValue =
-                                                mediaControl?.repeatMode ?: REPEAT_MODE_OFF
-                                        },
-                                        seekTrackModifier = Modifier.onGloballyPositioned {
-                                            seekTrackTopInRoot.floatValue = it.positionInRoot().y
-                                        })
-                                }
-                            }
-                        }
-
-                        // The APK places MSS as a sibling overlay of the whole
-                        // control panel. Its expansion therefore grows upward
-                        // without participating in PlayerControl measurement.
-                        // 歌曲加载出来（开始播放）后两按钮一起出现：以播放启动为锚点——
-                        // 该时刻音频链路已 configure（人声可用性已定）、歌词通常也已就绪，
-                        // 两按钮同帧淡入；粘性保持，换歌不退出重进，只在行内更新内容
-                        val toolRowEnd = rememberAdaptive(25)
-                        androidx.compose.animation.AnimatedVisibility(
-                            // 位置未测得前不显示，免去兜底值（兜底值会与真实布局脱节）
-                            visible = showControl.value && nowPageLambda() == Lyric && trackStarted.value &&
-                                seekTrackTopInRoot.floatValue >= 0f && overlayBottomInRoot.floatValue >= 0f,
-                            // 只做淡入淡出：人声控件自带 48dp 外扩的 Add 混合层，
-                            // 叠加位移会逐帧重混合并在镂空处采样到层外黑边
-                            enter = fadeIn(tween(200, easing = EaseOutQuart)),
-                            exit = fadeOut(tween(160, easing = EaseOutQuart)),
-                            modifier = with(this@playerOverlayBox) {
-                                Modifier.align(Alignment.BottomEnd)
-                            }.offset {
-                                // 工具行底边 = 进度条触摸区（24dp）顶边上方 4dp；
-                                // 可见条身在触摸区内居中，另有约 8.5dp，视觉间距约 12dp。
-                                // 在放置阶段读取实测值：只重新放置，不重组。
-                                val seekAboveBottom = (overlayBottomInRoot.floatValue -
-                                    seekTrackTopInRoot.floatValue).coerceAtLeast(0f)
-                                IntOffset(
-                                    x = -toolRowEnd.roundToPx(),
-                                    y = -(seekAboveBottom + 4.dp.toPx()).roundToInt()
-                                )
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { }),
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                // 有无翻译随曲目切换平滑淡变，不再瞬间弹出/消失
-                                AnimatedVisibility(
-                                    visible = hasTranslation.value,
-                                    enter = fadeIn(tween(200, easing = EaseOutQuart)),
-                                    exit = fadeOut(tween(160, easing = EaseOutQuart))
-                                ) {
-                                    LyricTranslationButton(translationVisible, {
-                                        SettingsLibrary.NowPlayingTranslation = it
-                                        Vibrator.click(context)
-                                        lastClickTime.longValue = TimeUtils.getNowMills()
-                                    }, hazeState = playerHazeState)
-                                }
-                                AnimatedVisibility(
-                                    visible = !compactWindow && vocalEverAvailable.value,
-                                    enter = fadeIn(tween(200, easing = EaseOutQuart)),
-                                    exit = fadeOut(tween(160, easing = EaseOutQuart))
-                                ) {
-                                    VocalSeparationControl(
-                                        context = context,
-                                        onSlider = {
-                                            showControl.value = true
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                        },
-                                        hazeState = playerHazeState
+                                            .matchParentSize()
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = { })
                                     )
+                                }
+                            }
+
+                            YosWrapper {
+                                Column(
+                                    Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.Bottom
+                                ) {
+                                    AnimatedVisibility(
+                                        visible = showControl.value,
+                                        enter = fadeIn(tween(durationMillis = 200, easing = EaseOutQuart)) + expandVertically(
+                                            animationSpec = tween(durationMillis = 200, easing = EaseOutQuart),
+                                            expandFrom = Alignment.Top,
+                                            initialHeight = { (it / 1.4).toInt() }),
+                                        exit = fadeOut(tween(durationMillis = 200, easing = EaseOutQuart)) + shrinkVertically(
+                                            animationSpec = tween(durationMillis = 200, easing = EaseOutQuart),
+                                            shrinkTowards = Alignment.Top,
+                                            targetHeight = { (it / 1.4).toInt() })
+                                    ) {
+                                        DisposableEffect(Unit) {
+                                            controlsPresent.value = true
+                                            onDispose { controlsPresent.value = false }
+                                        }
+                                        PlayerControl(
+                                            progress = playerProgress,
+                                            audioOutput = audioOutput,
+                                            onOutputDeviceClick = {
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                                Vibrator.click(context)
+                                                if (!outputResolver.intentSystemMediaDialog()) {
+                                                    audioOutput.refresh()
+                                                    showOutputDialog.value = true
+                                                }
+                                            },
+                                            compactWindow = compactWindow,
+                                            seekPreviewState = lyricSeekPreview,
+                                            cancelAreaContains = seekCancelRegion::contains,
+                                            onSeekGestureChange = { dragging, cancelled ->
+                                                seekDragging.value = dragging
+                                                seekInCancelArea.value = cancelled
+                                            },
+                                            renderActive = !showMiniPlayer(),
+                                            isPlayingLambda = isPlayingStatusLambda,
+                                            isPlayingOnChanged = isPlayingOnChanged,
+                                            onPrevious = {
+                                                mediaControl?.seekToPreviousMediaItem()
+                                                showControl.value = true
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                            },
+                                            previousEnabled = !MediaController.wanderMode.value,
+                                            onStatus = { status ->
+                                                if (status) {
+                                                    mediaControl?.fadePlay()
+                                                } else {
+                                                    mediaControl?.fadePause()
+                                                }
+                                                showControl.value = true
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                            },
+                                            onNext = {
+                                                MediaController.skipToNext()
+                                                showControl.value = true
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                            },
+                                            onSeek = { position ->
+                                                mediaControl?.seekTo(position.toLong())
+                                            },
+                                            onLyrics = {
+                                                  requestNowPage(if (nowPageLambda() == Lyric) Album else Lyric)
+                                            },
+                                            onPlaylist = {
+                                                  requestNowPage(if (nowPageLambda() == PlayingList) Album else PlayingList)
+                                            },
+                                            nowPage = {
+                                                nowPageLambda()
+                                            },
+                                            onSlider = {
+                                                showControl.value = true
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                            },
+                                            modifier = Modifier
+                                                .padding(top = controlsTopPadding)
+                                                .onGloballyPositioned { headerAnchors.record("controls", it) },
+                                            onWhile = {
+                                                shuffleModeEnabled.value =
+                                                    shuffleEnabled.value
+                                                repeatMode.intValue =
+                                                    mediaControl?.repeatMode ?: REPEAT_MODE_OFF
+                                            },
+                                            seekTrackModifier = Modifier.onGloballyPositioned {
+                                                seekTrackTopInRoot.floatValue = it.positionInRoot().y
+                                            })
+                                    }
+                                }
+                            }
+
+                            // The APK places MSS as a sibling overlay of the whole
+                            // control panel. Its expansion therefore grows upward
+                            // without participating in PlayerControl measurement.
+                            // 歌曲加载出来（开始播放）后两按钮一起出现：以播放启动为锚点——
+                            // 该时刻音频链路已 configure（人声可用性已定）、歌词通常也已就绪，
+                            // 两按钮同帧淡入；粘性保持，换歌不退出重进，只在行内更新内容
+                            val toolRowEnd = rememberAdaptive(25)
+                            androidx.compose.animation.AnimatedVisibility(
+                                // 位置未测得前不显示，免去兜底值（兜底值会与真实布局脱节）
+                                visible = showControl.value && nowPageLambda() == Lyric && trackStarted.value &&
+                                    seekTrackTopInRoot.floatValue >= 0f && overlayBottomInRoot.floatValue >= 0f,
+                                // 只做淡入淡出：人声控件自带 48dp 外扩的 Add 混合层，
+                                // 叠加位移会逐帧重混合并在镂空处采样到层外黑边
+                                enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                                exit = fadeOut(tween(160, easing = EaseOutQuart)),
+                                modifier = with(this@playerOverlayBox) {
+                                    Modifier.align(Alignment.BottomEnd)
+                                }.offset {
+                                    // 工具行底边 = 进度条触摸区（24dp）顶边上方 4dp；
+                                    // 可见条身在触摸区内居中，另有约 8.5dp，视觉间距约 12dp。
+                                    // 在放置阶段读取实测值：只重新放置，不重组。
+                                    val seekAboveBottom = (overlayBottomInRoot.floatValue -
+                                        seekTrackTopInRoot.floatValue).coerceAtLeast(0f)
+                                    IntOffset(
+                                        x = -toolRowEnd.roundToPx(),
+                                        y = -(seekAboveBottom + 4.dp.toPx()).roundToInt()
+                                    )
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { }),
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    // 有无翻译随曲目切换平滑淡变，不再瞬间弹出/消失
+                                    AnimatedVisibility(
+                                        visible = hasTranslation.value,
+                                        enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                                        exit = fadeOut(tween(160, easing = EaseOutQuart))
+                                    ) {
+                                        LyricTranslationButton(translationVisible, {
+                                            SettingsLibrary.NowPlayingTranslation = it
+                                            Vibrator.click(context)
+                                            lastClickTime.longValue = TimeUtils.getNowMills()
+                                        }, hazeState = playerHazeState)
+                                    }
+                                    AnimatedVisibility(
+                                        visible = !compactWindow && vocalEverAvailable.value,
+                                        enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                                        exit = fadeOut(tween(160, easing = EaseOutQuart))
+                                    ) {
+                                        VocalSeparationControl(
+                                            context = context,
+                                            onSlider = {
+                                                showControl.value = true
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                            },
+                                            hazeState = playerHazeState
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            ) { measurables, constraints ->
+                val controlsPlaceable = measurables[1].measure(constraints.copy(minHeight = 0))
+                val mainHeight = (constraints.maxHeight - controlsPlaceable.height).coerceAtLeast(0)
+                val mainPlaceable = measurables[0].measure(
+                    constraints.copy(minHeight = mainHeight, maxHeight = mainHeight)
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    mainPlaceable.placeRelative(0, 0)
+                    controlsPlaceable.placeRelative(0, constraints.maxHeight - controlsPlaceable.height)
                 }
             }
 
