@@ -6,19 +6,15 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,20 +26,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
@@ -129,7 +131,7 @@ internal fun VocalSeparationControl(
     )
     // 切歌过渡期播放器重建会让 available 短暂回落——可用过一次就粘性保持显示，
     // 控件不再熄灭重现；从未可用的设备仍然隐藏
-    val everAvailable = remember { mutableStateOf(false) }
+    val everAvailable = remember { mutableStateOf(state.available) }
     LaunchedEffect(state.available) {
         if (state.available) everAvailable.value = true
     }
@@ -158,18 +160,18 @@ internal fun VocalSeparationControl(
     // adjacent curves apart even in the 34dp square before expansion.
     val smoothShape = remember { YosRoundedCornerShape(roundSize = 10.dp) }
 
+    val toggleDescription = stringResource(R.string.now_playing_mss_toggle)
+
     Box(
         modifier = modifier
             .width(controlWidth)
             .height(controlHeight)
-            // 实时磨砂底：haze 模糊播放页背景，绘制在最底层。
-            // 离屏层让形状外圈的 Clear 抠剪只作用于本控件，不穿到页面背景
-            .then(toolButtonHazeStyle(hazeState))
-            // 两个属性合并到同一图层，少一次合成节点
+            // 离屏合成 + alpha 作用于整体控件（含内部 haze 玻璃底），不可用时完全隐身不留空框
             .graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
                 alpha = controlAlpha
             }
+            .semantics { contentDescription = toggleDescription }
             .drawWithCache {
                 val outline = smoothShape.createOutline(size, layoutDirection, this)
                 // Cut the inverse path from the isolated additive layer. This
@@ -229,37 +231,85 @@ internal fun VocalSeparationControl(
             },
         contentAlignment = Alignment.BottomCenter
     ) {
+        val fillFrac = liquidFraction.value.coerceIn(0f, 1f)
+        val liqAlpha = liquidAlpha.value.coerceIn(0f, 1f)
+        val iconSizePx = with(density) { (28f * controlScale).dp.toPx() }
+        val bottomPadPx = with(density) { 3.dp.toPx() }
+        val vocalPainter = painterResource(R.drawable.ic_nowplaying_vocal)
+
+        // 实时磨砂底放在子节点，随父图层 alpha 淡入，并在高光液体覆盖区域按 liqAlpha 淡出，
+        // 使激活状态高光处的麦克风镂空直接透出流动背景而非灰暗磨砂底
         Box(
             Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(liquidFraction.value.coerceIn(0f, 1f))
-                .align(Alignment.BottomCenter)
-                .graphicsLayer { alpha = liquidAlpha.value }
-                .background(Color.White.copy(alpha = 0.92f))
-        )
-        Icon(
-            painter = painterResource(R.drawable.ic_nowplaying_vocal),
-            contentDescription = stringResource(R.string.now_playing_mss_toggle),
-            tint = Color.White,
-            modifier = Modifier
-                .padding(bottom = 3.dp)
-                .size((28f * controlScale).dp)
+                .fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
-                    // The same fill boundary clips a second tint of the icon:
-                    // White above the liquid; black contributes no colour through
-                    // the parent's additive layer, revealing the page within it.
-                    val fillTop = controlHeight.toPx() * (1f - liquidFraction.value.coerceIn(0f, 1f))
-                    val iconTop = controlHeight.toPx() - 3.dp.toPx() - size.height
-                    val localFillTop = (fillTop - iconTop).coerceIn(0f, size.height)
-                    clipRect(top = localFillTop) {
+                    if (liqAlpha > 0f && fillFrac > 0f) {
+                        val fillTop = size.height * (1f - fillFrac)
                         drawRect(
-                            color = lerp(Color.White, Color.Black, liquidAlpha.value.coerceIn(0f, 1f)),
-                            blendMode = BlendMode.SrcIn
+                            color = Color.Black.copy(alpha = liqAlpha),
+                            topLeft = Offset(0f, fillTop),
+                            size = Size(size.width, size.height - fillTop),
+                            blendMode = BlendMode.DstOut
                         )
                     }
                 }
+                .then(toolButtonHazeStyle(hazeState))
         )
+
+        // 前景层（离屏）：白色液体填充 + 麦克风 DstOut 镂空 + 液体上方白色麦克风（及过渡期交叉淡入）
+        Canvas(Modifier.fillMaxSize()) {
+            val fillTop = size.height * (1f - fillFrac)
+            val iconLeft = (size.width - iconSizePx) / 2f
+            val iconTop = size.height - bottomPadPx - iconSizePx
+            val bounds = Rect(0f, 0f, size.width, size.height)
+
+            if (liqAlpha > 0f && fillFrac > 0f) {
+                drawContext.canvas.saveLayer(bounds, Paint())
+                drawRect(
+                    color = Color.White.copy(alpha = 0.92f * liqAlpha),
+                    topLeft = Offset(0f, fillTop),
+                    size = Size(size.width, size.height - fillTop)
+                )
+                drawContext.canvas.saveLayer(bounds, Paint().apply { blendMode = BlendMode.DstOut })
+                translate(left = iconLeft, top = iconTop) {
+                    with(vocalPainter) {
+                        draw(
+                            size = Size(iconSizePx, iconSizePx),
+                            alpha = liqAlpha,
+                            colorFilter = ColorFilter.tint(Color.White)
+                        )
+                    }
+                }
+                drawContext.canvas.restore()
+                drawContext.canvas.restore()
+            }
+
+            // 液体线以上的图标保持纯白；液体线以下在 liqAlpha 过渡期间平滑淡出白图标、淡入镂空
+            clipRect(bottom = fillTop) {
+                translate(left = iconLeft, top = iconTop) {
+                    with(vocalPainter) {
+                        draw(
+                            size = Size(iconSizePx, iconSizePx),
+                            colorFilter = ColorFilter.tint(Color.White)
+                        )
+                    }
+                }
+            }
+            if (liqAlpha < 1f && fillFrac > 0f) {
+                clipRect(top = fillTop) {
+                    translate(left = iconLeft, top = iconTop) {
+                        with(vocalPainter) {
+                            draw(
+                                size = Size(iconSizePx, iconSizePx),
+                                alpha = 1f - liqAlpha,
+                                colorFilter = ColorFilter.tint(Color.White)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

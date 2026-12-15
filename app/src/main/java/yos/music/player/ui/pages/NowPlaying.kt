@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -117,6 +118,7 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.objects.NowPlayingBackgroundState
 import yos.music.player.data.objects.NowPlayingLyricState
+import yos.music.player.logic.mss.VocalSeparationController
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.NowPlayingPage.Album
 import yos.music.player.ui.pages.NowPlayingPage.Lyric
@@ -474,6 +476,18 @@ fun NowPlaying(
                     }
                 }
             }
+            val vocalState by VocalSeparationController.state.collectAsState()
+            val vocalEverAvailable = remember { mutableStateOf(vocalState.available) }
+            LaunchedEffect(vocalState.available) {
+                if (vocalState.available) vocalEverAvailable.value = true
+            }
+            val trackStarted = remember { mutableStateOf(false) }
+            val isTrackReady =
+                (isPlayingStatusLambda() && !MediaViewModelObject.isBuffering.value) ||
+                    vocalEverAvailable.value
+            LaunchedEffect(isTrackReady) {
+                if (isTrackReady) trackStarted.value = true
+            }
 
 
             if (tabletLandscape) {
@@ -593,11 +607,23 @@ fun NowPlaying(
                                     Row(Modifier.fillMaxWidth().padding(20.dp),
                                         verticalAlignment = Alignment.Bottom,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-                                        if (hasTranslation.value) LyricTranslationButton(translationVisible, {
-                                            SettingsLibrary.NowPlayingTranslation = it
-                                            Vibrator.click(context)
-                                        }, hazeState = playerHazeState)
-                                        VocalSeparationControl(context = context, onSlider = {}, hazeState = playerHazeState)
+                                        AnimatedVisibility(
+                                            visible = trackStarted.value && hasTranslation.value,
+                                            enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                                            exit = fadeOut(tween(160, easing = EaseOutQuart))
+                                        ) {
+                                            LyricTranslationButton(translationVisible, {
+                                                SettingsLibrary.NowPlayingTranslation = it
+                                                Vibrator.click(context)
+                                            }, hazeState = playerHazeState)
+                                        }
+                                        AnimatedVisibility(
+                                            visible = trackStarted.value && vocalEverAvailable.value,
+                                            enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                                            exit = fadeOut(tween(160, easing = EaseOutQuart))
+                                        ) {
+                                            VocalSeparationControl(context = context, onSlider = {}, hazeState = playerHazeState)
+                                        }
                                     }
                                 }
                             }
@@ -1090,10 +1116,6 @@ fun NowPlaying(
                         // 歌曲加载出来（开始播放）后两按钮一起出现：以播放启动为锚点——
                         // 该时刻音频链路已 configure（人声可用性已定）、歌词通常也已就绪，
                         // 两按钮同帧淡入；粘性保持，换歌不退出重进，只在行内更新内容
-                        val trackStarted = remember { mutableStateOf(false) }
-                        LaunchedEffect(isPlayingStatusLambda()) {
-                            if (isPlayingStatusLambda()) trackStarted.value = true
-                        }
                         val toolRowEnd = rememberAdaptive(25)
                         androidx.compose.animation.AnimatedVisibility(
                             // 位置未测得前不显示，免去兜底值（兜底值会与真实布局脱节）
@@ -1137,14 +1159,20 @@ fun NowPlaying(
                                         lastClickTime.longValue = TimeUtils.getNowMills()
                                     }, hazeState = playerHazeState)
                                 }
-                                if (!compactWindow) VocalSeparationControl(
-                                    context = context,
-                                    onSlider = {
-                                        showControl.value = true
-                                        lastClickTime.longValue = TimeUtils.getNowMills()
-                                    },
-                                    hazeState = playerHazeState
-                                )
+                                AnimatedVisibility(
+                                    visible = !compactWindow && vocalEverAvailable.value,
+                                    enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                                    exit = fadeOut(tween(160, easing = EaseOutQuart))
+                                ) {
+                                    VocalSeparationControl(
+                                        context = context,
+                                        onSlider = {
+                                            showControl.value = true
+                                            lastClickTime.longValue = TimeUtils.getNowMills()
+                                        },
+                                        hazeState = playerHazeState
+                                    )
+                                }
                             }
                         }
                     }

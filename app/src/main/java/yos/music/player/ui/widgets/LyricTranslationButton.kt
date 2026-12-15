@@ -3,30 +3,39 @@ package yos.music.player.ui.widgets
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Shader
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -36,7 +45,6 @@ import dev.chrisbanes.haze.hazeChild
 import yos.music.player.R
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.widgets.effects.overlayEffect
 
 @Composable
 internal fun LyricTranslationButton(
@@ -46,19 +54,73 @@ internal fun LyricTranslationButton(
     // 播放页背景的 haze 源：未激活底与去除人声控件同款透玻璃
     hazeState: HazeState
 ) {
-    val backgroundAlpha = animateFloatAsState(if (checked) 0.92f else 0f, label = "TranslationBackground")
-    val tint = animateColorAsState(if (checked) Color.Black else Color.White, label = "TranslationTint")
+    val activeProgress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        label = "TranslationActive"
+    )
     val shape = remember { YosRoundedCornerShape(10.dp) }
-    Box(modifier.size(34.dp).clip(shape)
-        .then(toolButtonHazeStyle(hazeState))
-        .drawBehind { drawRect(Color.White.copy(alpha = backgroundAlpha.value)) }
-        .toggleable(checked, interactionSource = remember { MutableInteractionSource() },
-            indication = null, role = Role.Switch, onValueChange = onCheckedChange),
-        contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Translate,
-                contentDescription = stringResource(if (checked) R.string.lyric_translation_hide else R.string.lyric_translation_show),
-                tint = tint.value,
-                modifier = Modifier.size(22.dp))
+    val description = stringResource(
+        if (checked) R.string.lyric_translation_hide else R.string.lyric_translation_show
+    )
+    val translatePainter = rememberVectorPainter(Icons.Rounded.Translate)
+
+    Box(
+        modifier
+            .size(34.dp)
+            .clip(shape)
+            .semantics { contentDescription = description }
+            .toggleable(
+                value = checked,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        // 未激活透玻璃层拆为子节点并在激活时淡出，确保 DstOut 镂空直接透出流动背景
+        if (activeProgress < 1f) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 1f - activeProgress }
+                    .then(toolButtonHazeStyle(hazeState))
+            )
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val iconPx = 22.dp.toPx()
+            val left = (size.width - iconPx) / 2f
+            val top = (size.height - iconPx) / 2f
+            val p = activeProgress.coerceIn(0f, 1f)
+            if (p > 0f) {
+                val bounds = Rect(0f, 0f, size.width, size.height)
+                drawContext.canvas.saveLayer(bounds, Paint())
+                drawRect(Color.White.copy(alpha = 0.92f * p))
+                drawContext.canvas.saveLayer(bounds, Paint().apply { blendMode = BlendMode.DstOut })
+                translate(left = left, top = top) {
+                    with(translatePainter) {
+                        draw(
+                            size = Size(iconPx, iconPx),
+                            alpha = p,
+                            colorFilter = ColorFilter.tint(Color.White)
+                        )
+                    }
+                }
+                drawContext.canvas.restore()
+                drawContext.canvas.restore()
+            }
+            if (p < 1f) {
+                translate(left = left, top = top) {
+                    with(translatePainter) {
+                        draw(
+                            size = Size(iconPx, iconPx),
+                            alpha = 1f - p,
+                            colorFilter = ColorFilter.tint(Color.White)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
