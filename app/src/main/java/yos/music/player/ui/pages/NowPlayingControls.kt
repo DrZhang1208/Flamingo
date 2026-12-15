@@ -129,7 +129,7 @@ internal fun ActionButtonsRow(
     musicPlayingLambda: () -> YosMediaItem?
 ) {
     Row(
-        modifier = modifier.overlayEffect(),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
         val dp = 28.dp
@@ -138,6 +138,7 @@ internal fun ActionButtonsRow(
 
         Box(
             modifier = favoriteModifier
+                .overlayEffect()
                 .clickable(
                     onClick = {
                         val musicPlaying = musicPlayingLambda()
@@ -173,9 +174,7 @@ internal fun ActionButtonsRow(
                     Icon(
                         painterResource(id = R.drawable.ic_nowplaying_favorite),
                         contentDescription = null,
-                        modifier = Modifier
-                            .overlayEffect()
-                            .size(dp)
+                        modifier = Modifier.size(dp)
                     )
                 }
             }
@@ -197,6 +196,7 @@ internal fun ActionButtonsRow(
 
         Box(
             modifier = menuModifier
+                .overlayEffect()
                 .graphicsLayer {
                     rotationZ = 90f
                     compositingStrategy = CompositingStrategy.ModulateAlpha
@@ -224,7 +224,7 @@ internal fun ActionButtonsRow(
                     Icon(
                         painterResource(id = R.drawable.ic_nowplaying_more),
                         contentDescription = null,
-                        modifier = Modifier.overlayEffect().size(dp)
+                        modifier = Modifier.size(dp)
                     )
                 }
             }
