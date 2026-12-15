@@ -14,10 +14,10 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -711,10 +711,10 @@ fun NowPlaying(
                 val lyricBottomMaskAlpha = animateFloatAsState(
                     targetValue = if (!splitWindow && showControl.value) 1f else 0f,
                     animationSpec = if (showControl.value) {
-                        tween(durationMillis = 140, easing = EaseOutQuart)
+                        tween(durationMillis = 160, easing = FastOutSlowInEasing)
                     } else {
-                        // EaseOutQuart 在 120ms 时按钮已淡出 ~95%，先保遮罩再平滑淡入下方歌词，避免透过半透明按钮提前看到底下歌词
-                        tween(durationMillis = 160, delayMillis = 120, easing = EaseOutQuart)
+                        // 控制区滑落与淡出期间先保持底部遮罩，待基本滑出后再平滑淡入下方歌词
+                        tween(durationMillis = 180, delayMillis = 160, easing = FastOutSlowInEasing)
                     },
                     label = "LyricBottomMaskAlpha"
                 )
@@ -1003,14 +1003,16 @@ fun NowPlaying(
                                 ) {
                                     AnimatedVisibility(
                                         visible = showControl.value,
-                                        enter = fadeIn(tween(durationMillis = 200, easing = EaseOutQuart)) + expandVertically(
-                                            animationSpec = tween(durationMillis = 200, easing = EaseOutQuart),
-                                            expandFrom = Alignment.Top,
-                                            initialHeight = { (it / 1.4).toInt() }),
-                                        exit = fadeOut(tween(durationMillis = 200, easing = EaseOutQuart)) + shrinkVertically(
-                                            animationSpec = tween(durationMillis = 200, easing = EaseOutQuart),
-                                            shrinkTowards = Alignment.Top,
-                                            targetHeight = { (it / 1.4).toInt() })
+                                        enter = fadeIn(tween(durationMillis = 240, easing = FastOutSlowInEasing)) +
+                                            slideInVertically(
+                                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                                initialOffsetY = { it + navBarBottomPx }
+                                            ),
+                                        exit = fadeOut(tween(durationMillis = 240, easing = FastOutSlowInEasing)) +
+                                            slideOutVertically(
+                                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                                targetOffsetY = { it + navBarBottomPx }
+                                            )
                                     ) {
                                         DisposableEffect(Unit) {
                                             controlsPresent.value = true
@@ -1102,16 +1104,16 @@ fun NowPlaying(
                                     seekTrackTopInRoot.floatValue >= 0f && overlayBottomInRoot.floatValue >= 0f,
                                 // 只做淡入淡出：人声控件自带 48dp 外扩的 Add 混合层，
                                 // 叠加位移会逐帧重混合并在镂空处采样到层外黑边
-                                enter = fadeIn(tween(200, easing = EaseOutQuart)),
-                                exit = fadeOut(tween(160, easing = EaseOutQuart)),
+                                enter = fadeIn(tween(220, easing = EaseOutQuart)),
+                                exit = fadeOut(tween(180, easing = EaseOutQuart)),
                                 modifier = with(this@playerOverlayBox) {
                                     Modifier.align(Alignment.BottomEnd)
                                 }.offset {
                                     // 工具行底边 = 进度条触摸区（24dp）顶边上方 4dp；
                                     // 可见条身在触摸区内居中，另有约 8.5dp，视觉间距约 12dp。
-                                    // 在放置阶段读取实测值：只重新放置，不重组。
-                                    val seekAboveBottom = (overlayBottomInRoot.floatValue -
-                                        seekTrackTopInRoot.floatValue).coerceAtLeast(0f)
+                                    // 在放置阶段读取实测值：跟随下滑的进度条同步移动，只重新放置不重组。
+                                    val seekAboveBottom = overlayBottomInRoot.floatValue -
+                                        seekTrackTopInRoot.floatValue
                                     IntOffset(
                                         x = -toolRowEnd.roundToPx(),
                                         y = -(seekAboveBottom + 4.dp.toPx()).roundToInt()
