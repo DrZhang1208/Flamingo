@@ -91,9 +91,9 @@ fun Settings(
         val paneStack = remember { mutableStateListOf(initialPage ?: UI.Settings.Main) }
         // 左栏高亮跟随栈中最后打开的一级子页（二级页面在栈顶时不丢高亮）
         val settingsMenuRoutes = setOf(
-            UI.Settings.LibraryOverview, UI.Settings.RemoteServerManagement, UI.Settings.LyricSetting,
-            UI.Settings.UserInterfaceSetting, UI.Settings.NotificationSetting, UI.Settings.ExoplayerSetting,
-            UI.Settings.LyricGetter, UI.Settings.About
+            UI.Settings.LibraryOverview, UI.Settings.RemoteServerManagement, UI.Settings.DownloadAndCache,
+            UI.Settings.LyricSetting, UI.Settings.UserInterfaceSetting, UI.Settings.NotificationSetting,
+            UI.Settings.ExoplayerSetting, UI.Settings.LyricGetter, UI.Settings.About
         )
         val selectedPage: String? = paneStack.lastOrNull { it in settingsMenuRoutes }
         // 右栏渲染跟随真实栈顶（含二级页面，如文件夹歌曲/编解码器/文件夹选择器）
@@ -199,6 +199,7 @@ fun Settings(
                                         pushPane("${UI.Settings.RemoteFolderPicker}/$sid")
                                     }
                                 )
+                                UI.Settings.DownloadAndCache -> DownloadAndCache(navController)
                                 UI.Settings.LyricSetting -> LyricSetting(navController)
                                 UI.Settings.UserInterfaceSetting -> UserInterfaceSetting(navController)
                                 UI.Settings.NotificationSetting -> NotificationSetting(navController)
@@ -322,6 +323,13 @@ private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
             selected = selectedPage == UI.Settings.RemoteServerManagement
         ) {
             open(UI.Settings.RemoteServerManagement)
+        }
+        Divider()
+        SettingsMenuRow(
+            title = stringResource(id = R.string.mine_download_cache),
+            selected = selectedPage == UI.Settings.DownloadAndCache
+        ) {
+            open(UI.Settings.DownloadAndCache)
         }
     }
 

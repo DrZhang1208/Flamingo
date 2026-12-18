@@ -98,6 +98,7 @@ android {
 dependencies {
     implementation fileTree(include: ["*.*"], dir: "libs")
     implementation(project(":overscroll_core"))
+    implementation(project(":liquid_glass"))
 
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation platform('org.jetbrains.kotlin:kotlin-bom:2.3.0')

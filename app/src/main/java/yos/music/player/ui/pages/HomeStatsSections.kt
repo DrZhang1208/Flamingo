@@ -6,6 +6,7 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -82,6 +86,15 @@ import yos.music.player.ui.widgets.basic.SongMenuIcon
 // 主页区块
 // ---------------------------------------------------------------------------
 
+private val HomeQuickCardShape = YosRoundedCornerShape(14.dp)
+private val HomeStatsCardShape = YosRoundedCornerShape(20.dp)
+private val HomeRecentSongItemShape = YosRoundedCornerShape(12.dp)
+
+private val HomeShuffleBrush = Brush.linearGradient(listOf(Color(0xFFF54047), Color(0xFFFF7A6B)))
+private val HomeFavBrush = Brush.linearGradient(listOf(Color(0xFFFF375F), Color(0xFFFF7B9C)))
+private val HomeRecentBrush = Brush.linearGradient(listOf(Color(0xFF5E5CE6), Color(0xFF8E7CFF)))
+private val HomeAddedBrush = Brush.linearGradient(listOf(Color(0xFF30B94C), Color(0xFF5ED8A6)))
+
 /** 主页快捷入口：两列渐变卡片（漫游 / 收藏 / 最近播放 / 最近添加） */
 @Composable
 fun HomeQuickEntries(
@@ -115,7 +128,7 @@ fun HomeQuickEntries(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuickCard(
-                colors = listOf(Color(0xFFF54047), Color(0xFFFF7A6B)),
+                brush = HomeShuffleBrush,
                 painter = painterResource(id = R.drawable.button_icon_shuffle),
                 title = stringResource(id = R.string.home_quick_shuffle),
                 subtitle = stringResource(id = R.string.home_quick_shuffle_desc),
@@ -126,7 +139,7 @@ fun HomeQuickEntries(
                 }
             }
             QuickCard(
-                colors = listOf(Color(0xFFFF375F), Color(0xFFFF7B9C)),
+                brush = HomeFavBrush,
                 painter = painterResource(id = R.drawable.ic_nowplaying_favorite),
                 title = stringResource(id = R.string.home_quick_favorites),
                 subtitle = stringResource(id = R.string.home_entry_songs_count, favCount),
@@ -139,7 +152,7 @@ fun HomeQuickEntries(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuickCard(
-                colors = listOf(Color(0xFF5E5CE6), Color(0xFF8E7CFF)),
+                brush = HomeRecentBrush,
                 painter = rememberVectorPainter(CupertinoIcons.Outlined.ClockArrowCirclepath),
                 title = stringResource(id = R.string.listen_stats_recent_songs),
                 subtitle = stringResource(
@@ -159,7 +172,7 @@ fun HomeQuickEntries(
                 }
             }
             QuickCard(
-                colors = listOf(Color(0xFF30B94C), Color(0xFF5ED8A6)),
+                brush = HomeAddedBrush,
                 painter = rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
                 title = stringResource(id = R.string.home_quick_recent_added),
                 subtitle = stringResource(id = R.string.home_entry_songs_count, songs.size),
@@ -179,7 +192,7 @@ fun HomeQuickEntries(
 /** 渐变色块 + 图标 + 标题/数量副标题 的入口卡片 */
 @Composable
 private fun QuickCard(
-    colors: List<Color>,
+    brush: Brush,
     painter: Painter,
     title: String,
     subtitle: String,
@@ -189,7 +202,7 @@ private fun QuickCard(
     Row(
         modifier = modifier
             .height(rememberAdaptive(64))
-            .clip(YosRoundedCornerShape(14.dp))
+            .clip(HomeQuickCardShape)
             .background((Color.Black withNight Color.White).copy(alpha = 0.05f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -202,7 +215,7 @@ private fun QuickCard(
             Modifier
                 .fillMaxHeight()
                 .width(rememberAdaptive(64))
-                .background(Brush.linearGradient(colors)),
+                .background(brush),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -286,20 +299,22 @@ private fun HomeSectionTitle(text: String) {
 /** 主页听歌统计概览卡片 */
 @Composable
 fun HomeListenStatsCard(navController: NavController, stats: ListenStatsUiData) {
+    val primary = MaterialTheme.colorScheme.primary
+    val cardBrush = remember(primary) {
+        Brush.linearGradient(
+            colors = listOf(
+                primary.copy(alpha = 0.13f),
+                primary.copy(alpha = 0.04f)
+            )
+        )
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 10.dp)
-            .clip(YosRoundedCornerShape(20.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
-                    )
-                )
-            )
-            .border(0.5.dp, Color.DarkGray.copy(alpha = 0.10f), YosRoundedCornerShape(20.dp))
+            .clip(HomeStatsCardShape)
+            .background(cardBrush)
+            .border(0.5.dp, Color.DarkGray.copy(alpha = 0.10f), HomeStatsCardShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -355,7 +370,8 @@ fun HomeListenStatsCard(navController: NavController, stats: ListenStatsUiData) 
                 daily = stats.weekDaily,
                 modifier = Modifier.width(rememberAdaptive(110)),
                 barHeight = 44.dp,
-                barWidth = rememberAdaptive(6)
+                barWidth = rememberAdaptive(6),
+                animate = false
             )
         }
     }
@@ -365,6 +381,7 @@ fun HomeListenStatsCard(navController: NavController, stats: ListenStatsUiData) 
  * 主页“最近播放”歌曲：横向滑动的分列布局——每列 3 行（从上到下、从左到右），
  * 仅露出下一列封面起始侧的 12–16dp，所有列均吸附到相同的起始位置（RTL 镜像）
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiData) {
     val songs = stats.recentSongs
@@ -386,7 +403,8 @@ fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiDat
         // 避免滑到不足 3 行的尾列时 LazyRow 高度塌陷导致下方区块跳动。
         val maxRows = songs.size.coerceAtMost(3)
         val gridHeight = rowHeight * maxRows + rowSpacing * (maxRows - 1)
-        val listState = rememberLazyListState()
+        val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 3) }
+        val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
         val startPadding = rememberAdaptive(20)
         BoxWithConstraints(
             Modifier
@@ -413,9 +431,13 @@ fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiDat
                     snapPosition = SnapPosition.Start
                 )
             ) {
-                itemsIndexed(pages, key = { _, page ->
-                    page.firstOrNull()?.firstOrNull()?.uri ?: page.hashCode().toString()
-                }) { index, page ->
+                itemsIndexed(
+                    pages,
+                    key = { _, page ->
+                        page.firstOrNull()?.firstOrNull()?.uri?.toString() ?: page.hashCode().toString()
+                    },
+                    contentType = { _, _ -> "recent_song_page" }
+                ) { index, page ->
                     // 尾页仍占满视口宽以保证末页吸附；右侧只留与左侧一致的留白，
                     // 其余宽度并入歌曲行，菜单按钮比普通页更靠右但不贴边。
                     val lastPage = index == pages.lastIndex
@@ -450,12 +472,14 @@ fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiDat
 
 @Composable
 private fun RecentSongGridItem(song: YosMediaItem, navController: NavController?, onClick: () -> Unit) {
-    val isPlaying = MediaController.musicPlaying.value?.uri == song.uri
+    val isPlaying by remember(song.uri) {
+        derivedStateOf { MediaController.musicPlaying.value?.uri == song.uri }
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .height(60.dp)
-            .clip(YosRoundedCornerShape(12.dp))
+            .clip(HomeRecentSongItemShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -467,7 +491,7 @@ private fun RecentSongGridItem(song: YosMediaItem, navController: NavController?
         ShadowImageWithCache(
             dataLambda = { song.thumb }, contentDescription = null,
             modifier = Modifier.size(46.dp), cornerRadius = 8.dp,
-            shadowAlpha = 0f, imageQuality = ImageQuality.HIGH
+            shadowAlpha = 0f, imageQuality = ImageQuality.LOW
         )
         Column(
             Modifier

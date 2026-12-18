@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
@@ -55,7 +56,10 @@ import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.theme.withNight
+import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
@@ -140,17 +144,27 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
             }
         } else {
             val useSearch = remember { derivedStateOf { searchText.value.isNotEmpty() } }
-            // 首帧不阻塞主线程做全库拼音排序，交给下方 Dispatchers.IO 的 LaunchedEffect 异步排序
-            val list: MutableState<List<YosMediaItem>> =
-                remember { mutableStateOf(currentList) }
-
             val trigger = LibraryObject.refreshTrigger.value
             val (sortValue, sortDescending) = sortPrefOf(listKind)
+            // 优先命中进程级排序缓存：返回歌曲页首帧直接渲染有序列表，避免过渡中段重排卡顿
+            val initialSorted = remember(currentList, sortValue, sortDescending) {
+                LibraryIndexCache.peekSortedSongs(currentList, sortValue, sortDescending) ?: currentList
+            }
+            val list: MutableState<List<YosMediaItem>> =
+                remember { mutableStateOf(initialSorted) }
+
             // 加入排序和搜索关键字作为 key，确保这些变更时立即重新过滤/排序；
             // 排序偏好按 listKind 各自独立读取，不同入口互不影响
             LaunchedEffect(trigger, searchText.value, sortValue, sortDescending) {
+                val currentMusicList = LibraryObject.getTargetListWithTitle().second
+                if (!useSearch.value) {
+                    val cached = LibraryIndexCache.peekSortedSongs(currentMusicList, sortValue, sortDescending)
+                    if (cached != null) {
+                        list.value = cached
+                        return@LaunchedEffect
+                    }
+                }
                 withContext(Dispatchers.IO) {
-                    val currentMusicList = LibraryObject.getTargetListWithTitle().second
                     val filteredList = if (useSearch.value) {
                         currentMusicList.asSequence().filter { song ->
                             (song.title ?: defaultTitle).contains(searchText.value, ignoreCase = true) ||
@@ -159,13 +173,19 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                     } else {
                         currentMusicList
                     }
-                    list.value = filteredList.sortX(sortValue, sortDescending)
+                    val sorted = filteredList.sortX(sortValue, sortDescending)
+                    if (!useSearch.value) {
+                        LibraryIndexCache.putSortedSongs(currentMusicList, sortValue, sortDescending, sorted)
+                    }
+                    list.value = sorted
                 }
             }
 
             val scope = rememberCoroutineScope()
 
             val showSortDialog = remember { mutableStateOf(false) }
+            val sortAnchor = remember { mutableStateOf(Rect.Zero) }
+            val sortMenuController = rememberFloatingPopupMenuController()
 
             Box(Modifier.fillMaxSize()) {
                 if (showSortDialog.value) {
@@ -188,6 +208,8 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                         options = sortOptions.map { it.second },
                         selected = sortOptions.indexOfFirst { it.first == sortValue },
                         descending = sortDescending,
+                        anchorBounds = sortAnchor.value,
+                        controller = sortMenuController,
                         onSelect = { index, descending ->
                             setSortPrefOf(listKind, sortOptions[index].first, descending)
                         },
@@ -199,6 +221,13 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                     title = pageTitle, onBack = onBack,
                     rightBarIcon = {
                         TitleBarIcon(
+                            modifier = Modifier.floatingPopupMenuTrigger(
+                                controller = sortMenuController,
+                                isOpen = { showSortDialog.value },
+                                onAnchorBounds = { sortAnchor.value = it },
+                                onOpen = { showSortDialog.value = true },
+                                useInitialPass = true
+                            ),
                             icon = Icons.Rounded.Sort,
                             onBack = {
                                 showSortDialog.value = true

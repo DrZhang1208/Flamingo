@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import yos.music.player.code.utils.player.BufferingThrashDetector
 import yos.music.player.code.utils.player.FadeExo
 import yos.music.player.code.utils.player.PlaybackStallAction
 import yos.music.player.code.utils.player.PlaybackStallWatchdog
@@ -49,6 +50,7 @@ internal class PlaybackNetworkRecovery(
     @Volatile private var networkLost = false
 
     private val stallWatchdog = PlaybackStallWatchdog()
+    private val bufferingThrashDetector = BufferingThrashDetector()
     private var stallWatchdogJob: Job? = null
     private var stallRecoveryJob: Job? = null
     @Volatile var isPlaybackStalled: Boolean = false
@@ -77,8 +79,34 @@ internal class PlaybackNetworkRecovery(
     fun onTrackChanged() {
         cancelNetworkPlaybackRetry()
         stallWatchdog.reset()
+        bufferingThrashDetector.reset()
         isPlaybackStalled = false
         stallRecoveryJob?.cancel()
+    }
+
+    /**
+     * 兜底检测有充裕缓冲却反复 `STATE_READY ↔ STATE_BUFFERING` 抖动且进度不推进的 AudioTrack 异常，
+     * 通过原位 seek 触发 `audioSink.flush()` 重建底层 AudioTrack。
+     */
+    fun onPlaybackStateSample(player: Player) {
+        val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+        val decision = bufferingThrashDetector.onStateSample(
+            nowMs = SystemClock.elapsedRealtime(),
+            trackUri = uri,
+            playWhenReady = player.playWhenReady,
+            pausePending = FadeExo.isPausePending,
+            isReady = player.playbackState == Player.STATE_READY,
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            positionMs = player.currentPosition,
+            bufferedPositionMs = player.bufferedPosition
+        )
+        if (decision.shouldResetAudioSink) {
+            Log.w(
+                "Flamingo",
+                "Detected rapid READY<->BUFFERING thrashing at ${decision.seekPositionMs}ms with healthy buffer; rebuilding AudioTrack"
+            )
+            player.seekTo(decision.seekPositionMs)
+        }
     }
 
     fun registerNetworkMonitor() {
@@ -239,6 +267,7 @@ internal class PlaybackNetworkRecovery(
         stallWatchdogJob?.cancel()
         stallRecoveryJob?.cancel()
         stallWatchdog.reset()
+        bufferingThrashDetector.reset()
         isPlaybackStalled = false
     }
 }

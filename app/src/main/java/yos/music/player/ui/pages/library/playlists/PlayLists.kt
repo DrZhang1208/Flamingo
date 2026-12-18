@@ -24,10 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +45,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -88,8 +89,15 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
+import yos.music.player.ui.widgets.basic.FloatingMenuItem
+import yos.music.player.ui.widgets.basic.FloatingPopupMenu
+import yos.music.player.ui.widgets.basic.PopupTriggerScrollDelayMs
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.Title
+
+private val PlayListCoverShape = YosRoundedCornerShape(4.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,9 +105,13 @@ fun PlayLists(
     navController: NavController,
     onBack: (() -> Unit)? = null,
     // 横屏资料库右栏内打开歌单：非空时点击歌单不走路由
-    onOpenPlaylist: ((title: String, list: List<YosMediaItem>) -> Unit)? = null
+    onOpenPlaylist: ((title: String, list: List<YosMediaItem>) -> Unit)? = null,
+    title: String = stringResource(id = R.string.page_library_playlists)
 ) {
-    val playLists = playList.sortedBy { it.name }
+    val playListsSnapshot = playList.toList()
+    val playLists = remember(playListsSnapshot) { playListsSnapshot.sortedBy { it.name } }
+    val allSongs = songs
+    val songsByUri = remember(allSongs, allSongs.size) { allSongs.associateBy { it.uri } }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -130,7 +142,7 @@ fun PlayLists(
         )
     }
 
-    Title(title = stringResource(id = R.string.page_library_playlists),
+    Title(title = title,
         onBack = onBack,
         content = {
             item("AddList") {
@@ -157,9 +169,9 @@ fun PlayLists(
             }
 
             itemsIndexed(playLists, key = { _, pl -> pl.listID }) { index, pl ->
-                PlayListItem(playList = pl) {
+                PlayListItem(playList = pl, songsByUri = songsByUri) {
                     scope.launch(Dispatchers.IO) {
-                        val targetList = convertToSongList(pl.songDataList, songs)
+                        val targetList = convertToSongList(pl.songDataList, songsByUri)
                         if (onOpenPlaylist != null) {
                             withContext(Dispatchers.Main) { onOpenPlaylist(pl.name, targetList) }
                         } else {
@@ -178,8 +190,11 @@ fun PlayLists(
     )
 }
 
-private fun convertToSongList(songDataList: List<Uri>, songs: List<YosMediaItem>): List<YosMediaItem> {
-    return songDataList.fastMapNotNull { uri -> songs.find { it.uri == uri } }
+private fun convertToSongList(
+    songDataList: List<Uri>,
+    songsByUri: Map<Uri?, YosMediaItem>
+): List<YosMediaItem> {
+    return songDataList.fastMapNotNull { uri -> songsByUri[uri] }
 }
 
 @Stable
@@ -187,14 +202,20 @@ private enum class PlayListType { Add, Favorite }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun LazyItemScope.PlayListItem(playList: PlayList, itemClick: () -> Unit) {
+private fun LazyItemScope.PlayListItem(
+    playList: PlayList,
+    songsByUri: Map<Uri?, YosMediaItem>,
+    itemClick: () -> Unit
+) {
     var showMenu by remember { mutableStateOf(false) }
+    var menuAnchor by remember { mutableStateOf(Rect.Zero) }
+    val menuController = rememberFloatingPopupMenuController()
     var showRename by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(playList.name) }
 
-    val coverUri = remember(playList.songDataList) {
+    val coverUri = remember(playList.songDataList, songsByUri) {
         playList.songDataList
-            .mapNotNull { uri -> songs.find { it.uri == uri } }
+            .mapNotNull { uri -> songsByUri[uri] }
             .maxByOrNull { MusicLibrary.getPlayCount(it.uri) }
             ?.thumb
     }
@@ -205,7 +226,7 @@ private fun LazyItemScope.PlayListItem(playList: PlayList, itemClick: () -> Unit
             .padding(start = 22.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val shape = YosRoundedCornerShape(4.dp)
+        val shape = PlayListCoverShape
         val density = LocalDensity.current
         if (coverUri != null) {
             AsyncImage(model = ImageRequest.Builder(LocalContext.current).data(coverUri).size(128).build(),
@@ -213,60 +234,90 @@ private fun LazyItemScope.PlayListItem(playList: PlayList, itemClick: () -> Unit
                 modifier = Modifier.size(64.dp).clip(shape))
         } else {
             Image(painter = painterResource(R.drawable.placeholder_playlist_default), contentDescription = null,
-                modifier = Modifier.size(64.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; clip = true; this.shape = shape }
+                modifier = Modifier.size(64.dp).clip(shape)
                     .drawWithCache {
+                        val o = shape.createOutline(size, layoutDirection, this)
+                        val borderColor = Color.Gray.copy(alpha = 0.14f)
+                        val borderStroke = Stroke(width = 1.dp.toPx())
                         onDrawWithContent {
                             drawContent()
-                            val o = shape.createOutline(Size(size.width, size.height), LayoutDirection.Ltr, density)
-                            drawOutline(o, Color.Gray.copy(alpha = 0.1f), style = Stroke(width = 8f))
-                            drawOutline(o, Color.Gray.copy(alpha = 0.5f), style = Stroke(width = 8f), blendMode = BlendMode.Overlay)
+                            drawOutline(o, borderColor, style = borderStroke)
                         }
                     })
         }
         Column(Modifier.padding(start = 16.dp).weight(1f)) {
             Text(playList.name, modifier = Modifier.padding(bottom = 1.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, lineHeight = 16.sp)
         }
-        Icon(painterResource(R.drawable.ic_nowplaying_more), "菜单",
+        Icon(
+            painterResource(R.drawable.ic_nowplaying_more),
+            "菜单",
             Modifier
                 // 横屏挖孔让位：菜单按钮不落在摄像头开孔下
                 .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
-                .size(20.dp).alpha(0.3f).clickable(remember { MutableInteractionSource() }, null) { showMenu = true })
+                .size(20.dp)
+                .alpha(0.3f)
+                .floatingPopupMenuTrigger(
+                    controller = menuController,
+                    isOpen = { showMenu },
+                    onAnchorBounds = { menuAnchor = it },
+                    onOpen = { showMenu = true },
+                    holdDelayMs = PopupTriggerScrollDelayMs
+                )
+        )
 
-        // 菜单对话框 — 参考 SongMenuIcon 的两对话框模式
+        // 歌单浮动液态玻璃菜单
         if (showMenu) {
-            OptionDialog(
-                icon = {
-                    if (coverUri != null) {
-                        AsyncImage(model = ImageRequest.Builder(LocalContext.current).data(coverUri).size(128).build(),
-                            contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(52.dp).clip(YosRoundedCornerShape(6.dp)))
-                    } else {
-                        Image(painter = painterResource(R.drawable.placeholder_playlist_default), contentDescription = null,
-                            modifier = Modifier.size(52.dp).clip(YosRoundedCornerShape(6.dp)))
-                    }
-                },
-                title = playList.name,
-                horizontalTitle = true,
-                content = { dismiss ->
-                    Column(
-                        Modifier.clip(YosRoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.onSecondary)
+            FloatingPopupMenu(
+                anchorBounds = menuAnchor,
+                items = listOf(
+                    FloatingMenuItem(
+                        label = "重命名",
+                        icon = Icons.Outlined.Edit,
+                        onClick = {
+                            renameText = playList.name
+                            showRename = true
+                        }
+                    ),
+                    FloatingMenuItem(
+                        label = "删除",
+                        icon = Icons.Outlined.Delete,
+                        isDestructive = true,
+                        dividerBefore = true,
+                        onClick = { PlayListLibrary.remove(playList) }
+                    )
+                ),
+                onDismissRequest = { showMenu = false },
+                controller = menuController,
+                header = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(Modifier.fillMaxWidth().height(48.dp).clickable {
-                            dismiss.after { renameText = playList.name; showRename = true }
-                        }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("重命名", fontSize = 16.sp, modifier = Modifier.weight(1f))
-                            Icon(Icons.Outlined.Edit, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onBackground)
+                        if (coverUri != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current).data(coverUri).size(128).build(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(34.dp).clip(YosRoundedCornerShape(6.dp))
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(R.drawable.placeholder_playlist_default),
+                                contentDescription = null,
+                                modifier = Modifier.size(34.dp).clip(YosRoundedCornerShape(6.dp))
+                            )
                         }
-                        Spacer(Modifier.fillMaxWidth().alpha(0.08f).height(0.5.dp).background(Color.Black withNight Color.White))
-                        Row(Modifier.fillMaxWidth().height(48.dp).clickable {
-                            PlayListLibrary.remove(playList); dismiss()
-                        }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("删除", fontSize = 16.sp, modifier = Modifier.weight(1f), color = Color.Red.copy(alpha = 0.7f))
-                            Icon(Icons.Outlined.Delete, null, Modifier.size(22.dp), tint = Color.Red.copy(alpha = 0.7f))
-                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = playList.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                },
-                onDismissRequest = { showMenu = false }
+                }
             )
         }
 
@@ -308,17 +359,17 @@ private fun LazyItemScope.PlayListItem(playListType: PlayListType, title: String
             .clickable { itemClick() }.padding(start = 22.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val shape = YosRoundedCornerShape(4.dp)
-        val density = LocalDensity.current
+        val shape = PlayListCoverShape
         Box(
-            modifier = Modifier.size(64.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; clip = true; this.shape = shape }
+            modifier = Modifier.size(64.dp).clip(shape)
                 .background(Color(0xFFF0F0F0) withNight Color(0xFF2C2C2E), shape)
                 .drawWithCache {
+                    val o = shape.createOutline(size, layoutDirection, this)
+                    val borderColor = Color.Gray.copy(alpha = 0.14f)
+                    val borderStroke = Stroke(width = 1.dp.toPx())
                     onDrawWithContent {
                         drawContent()
-                        val o = shape.createOutline(Size(size.width, size.height), LayoutDirection.Ltr, density)
-                        drawOutline(o, Color.Gray.copy(alpha = 0.1f), style = Stroke(width = 8f))
-                        drawOutline(o, Color.Gray.copy(alpha = 0.5f), style = Stroke(width = 8f), blendMode = BlendMode.Overlay)
+                        drawOutline(o, borderColor, style = borderStroke)
                     }
                 },
             contentAlignment = Alignment.Center

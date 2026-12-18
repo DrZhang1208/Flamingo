@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,8 +28,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -48,11 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,7 +60,6 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -106,7 +105,7 @@ import kotlin.math.abs
 // 格式化与听歌统计详情页
 // ---------------------------------------------------------------------------
 
-/** 时长数字动画：首次从 0 数到目标值，之后目标变化时平滑过渡；单位按目标值锁定 */
+/** 听歌时长文本：直接静态展示，避免每次进主页逐帧重组数字动画带来无谓开销 */
 @Composable
 fun AnimatedListenDurationText(
     ms: Long,
@@ -116,17 +115,10 @@ fun AnimatedListenDurationText(
     color: Color = Color.Unspecified
 ) {
     val context = LocalContext.current
-    val animated = remember { Animatable(0f) }
-    LaunchedEffect(ms) {
-        val target = ms.toFloat()
-        if (animated.value < 1f) {
-            animated.animateTo(target, tween(durationMillis = 950, easing = FastOutSlowInEasing))
-        } else if (animated.value != target) {
-            animated.animateTo(target, tween(durationMillis = 450, easing = FastOutSlowInEasing))
-        }
-    }
+    val safeMs = ms.coerceAtLeast(0L)
+    val formatted = remember(safeMs) { formatHoursMinutes(context, safeMs) }
     Text(
-        text = formatHoursMinutes(context, animated.value.toLong().coerceAtLeast(0)),
+        text = formatted,
         fontSize = fontSize,
         lineHeight = fontSize,
         fontWeight = fontWeight,
@@ -651,16 +643,26 @@ private fun TopSongRow(entry: TopSongEntry, rank: Int, queue: List<YosMediaItem>
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TopArtistRow(navController: NavController, artists: List<TopArtistEntry>) {
+    val itemWidth = rememberAdaptive(82)
+    val avatarDiameter = rememberAdaptive(76)
+    val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+    val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
     LazyRow(
+        state = listState,
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        itemsIndexed(artists, key = { _, entry -> entry.name }) { _, entry ->
+        itemsIndexed(
+            artists,
+            key = { _, entry -> entry.name },
+            contentType = { _, _ -> "top_artist" }
+        ) { _, entry ->
             Column(
                 Modifier
-                    .width(rememberAdaptive(82))
+                    .width(itemWidth)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -672,7 +674,7 @@ private fun TopArtistRow(navController: NavController, artists: List<TopArtistEn
             ) {
                 ArtistCircleAvatar(
                     thumb = entry.thumb,
-                    diameter = rememberAdaptive(76),
+                    diameter = avatarDiameter,
                     modifier = Modifier.padding(top = 6.dp)
                 )
                 Text(
@@ -704,50 +706,46 @@ private fun TopArtistRow(navController: NavController, artists: List<TopArtistEn
 /** 圆形歌手头像，与资料库歌手列表相同的裁剪与描边方式 */
 @Composable
 private fun ArtistCircleAvatar(thumb: Uri?, diameter: Dp, modifier: Modifier = Modifier) {
-    val density = LocalDensity.current
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
-            .data(data = thumb).crossfade(true)
+    val context = LocalContext.current
+    val request = remember(context, thumb) {
+        ImageRequest.Builder(context)
+            .data(data = thumb)
+            .crossfade(true)
             .error(R.drawable.songcredits_monogram_person)
             .placeholder(R.drawable.songcredits_monogram_person)
             .fallback(R.drawable.songcredits_monogram_person)
             .allowHardware(true)
             .precision(Precision.INEXACT)
             .size(256)
-            .build(),
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = modifier
             .size(diameter)
             .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
                 clip = true
                 this.shape = CircleShape
             }
             .drawWithCache {
+                val outline = CircleShape.createOutline(size, layoutDirection, this)
+                val borderColor = Color.DarkGray.copy(alpha = 0.14f)
+                val borderStroke = Stroke(width = 1.dp.toPx())
                 onDrawWithContent {
                     drawContent()
-                    val outline = CircleShape.createOutline(
-                        Size(size.width, size.height),
-                        LayoutDirection.Ltr,
-                        density
-                    )
                     drawOutline(
                         outline = outline,
-                        color = Color.DarkGray.copy(alpha = 0.08f),
-                        style = Stroke(width = 6f)
-                    )
-                    drawOutline(
-                        outline = outline,
-                        color = Color.DarkGray.copy(alpha = 0.4f),
-                        style = Stroke(width = 6f),
-                        blendMode = BlendMode.Overlay
+                        color = borderColor,
+                        style = borderStroke
                     )
                 }
             }
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TopAlbumRow(
     navController: NavController,
@@ -755,14 +753,22 @@ internal fun TopAlbumRow(
     showPlays: Boolean,
     topPadding: Dp = 0.dp
 ) {
+    val cardWidth = rememberAdaptive(140)
+    val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+    val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
     LazyRow(
+        state = listState,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        itemsIndexed(albums, key = { _, entry -> entry.name }) { _, entry ->
+        itemsIndexed(
+            albums,
+            key = { _, entry -> entry.name },
+            contentType = { _, _ -> "top_album" }
+        ) { _, entry ->
             Column(
                 Modifier
-                    .width(rememberAdaptive(140))
+                    .width(cardWidth)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -773,7 +779,7 @@ internal fun TopAlbumRow(
             ) {
                 ShadowImageWithCache(
                     dataLambda = { entry.representative.thumb }, contentDescription = null,
-                    modifier = Modifier.width(rememberAdaptive(140)), cornerRadius = 12.dp,
+                    modifier = Modifier.width(cardWidth), cornerRadius = 12.dp,
                     shadowAlpha = 0f, imageQuality = ImageQuality.HIGH
                 )
                 Text(

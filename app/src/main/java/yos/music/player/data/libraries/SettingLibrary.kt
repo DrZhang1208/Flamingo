@@ -2,6 +2,7 @@ package yos.music.player.data.libraries
 
 import androidx.compose.runtime.Stable
 import com.funny.data_saver.core.mutableDataSaverStateOf
+import yos.music.liquidglass.LiquidGlassRenderMode
 import yos.music.player.data.SettingsSaver
 
 @Stable
@@ -49,6 +50,8 @@ object SettingsLibrary {
             MssGpuAccelerationEnabled
             NowplayingBackgroundEffect
             BarBlurEffect
+            LiquidGlassMode
+            TabTransitionStyle
             LyricsHideControls
             NotificationEnableIcon
             NotificationSmallerIcon
@@ -353,7 +356,7 @@ object SettingsLibrary {
     )
 
     /**
-     * 界面工具栏模糊效果
+     * 界面工具栏模糊效果（旧版开关，与 LiquidGlassMode 联动兼容）
      */
     @Stable
     var BarBlurEffect by mutableDataSaverStateOf(
@@ -361,6 +364,42 @@ object SettingsLibrary {
         key = "settings_performance_ui_blur_effect",
         initialValue = false
     )
+
+    /**
+     * 界面视觉材质模式（液态玻璃-极致 / 液态玻璃-标准 / 传统模糊 / 关闭）
+     */
+    @Stable
+    var LiquidGlassMode by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_liquid_glass_mode",
+        initialValue = LiquidGlassRenderMode.GLASS_ULTRA.key
+    )
+
+    val liquidGlassRenderMode: LiquidGlassRenderMode
+        get() = LiquidGlassRenderMode.fromKey(LiquidGlassMode)
+
+    fun setLiquidGlassRenderMode(mode: LiquidGlassRenderMode) {
+        LiquidGlassMode = mode.key
+        BarBlurEffect = (mode == LiquidGlassRenderMode.LEGACY_BLUR)
+    }
+
+    /**
+     * 主界面底栏 Tab 切换动画模式（渐变 / 平移，默认渐变）
+     */
+    @Stable
+    var TabTransitionStyle by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_tab_transition_style",
+        initialValue = TabTransitionMode.FADE.key,
+        async = false
+    )
+
+    val tabTransitionMode: TabTransitionMode
+        get() = TabTransitionMode.fromKey(TabTransitionStyle)
+
+    fun setTabTransitionMode(mode: TabTransitionMode) {
+        TabTransitionStyle = mode.key
+    }
 
     /**
      * 歌词页自动隐藏控制按钮
@@ -598,4 +637,15 @@ object SettingsLibrary {
         key = "debug_lyric_enable_ema_glow",
         initialValue = true
     )
+}
+
+@Stable
+enum class TabTransitionMode(val key: String) {
+    FADE("fade"),
+    SLIDE("slide");
+
+    companion object {
+        fun fromKey(key: String?): TabTransitionMode =
+            entries.firstOrNull { it.key == key } ?: FADE
+    }
 }

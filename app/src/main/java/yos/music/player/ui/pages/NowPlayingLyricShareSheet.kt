@@ -124,6 +124,18 @@ internal fun LyricShareSheet(
         }
     }
 
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialShareIndex.coerceAtLeast(0))
+    // Remember overflow once observed at rest so a medium-length lyric list that fits fully
+    // once expanded to 90% stays expanded instead of immediately bouncing back to 56%.
+    val observedOverflow = remember(shareEntries.size) { mutableStateOf(false) }
+    val currentlyOverflows = listState.canScrollForward ||
+        listState.canScrollBackward ||
+        listState.layoutInfo.let { info -> info.totalItemsCount > 0 && info.visibleItemsInfo.size < info.totalItemsCount }
+    if (currentlyOverflows && !observedOverflow.value) {
+        observedOverflow.value = true
+    }
+    val canExpandLyrics = observedOverflow.value || currentlyOverflows
+
     OptionDialog(
         icon = {
             ShadowImageWithCache(
@@ -138,19 +150,23 @@ internal fun LyricShareSheet(
         contentBottomSpacing = 0.dp,
         bottomContentPadding = 16.dp,
         scrollContent = false,
+        restingHeightFraction = 0.56f,
+        canExpandContent = canExpandLyrics,
         content = {
-            val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialShareIndex.coerceAtLeast(0))
             val rowShape = remember { YosRoundedCornerShape(18.dp) }
             val sheetBackground = LocalDialogContainerColor.current
-            val listHeight = (LocalConfiguration.current.screenHeightDp - 280)
-                .coerceIn(72, 430).dp
+            val listHeight = (LocalConfiguration.current.screenHeightDp - 180)
+                .coerceIn(120, 720).dp
             Column(Modifier.fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = listHeight)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = listHeight)
                         .dialogListFade(sheetBackground),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 36.dp)
+                    contentPadding = PaddingValues(vertical = 16.dp)
                 ) {
                     itemsIndexed(shareEntries, key = { index, _ -> index }, contentType = { _, _ -> "lyric" }) { index, line ->
                         val checked = index in selected.value

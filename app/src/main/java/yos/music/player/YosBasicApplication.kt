@@ -6,6 +6,9 @@ import android.net.Uri
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.memory.MemoryCache
 import com.funny.data_saver.core.DataSaverConverter.registerTypeConverters
 import com.google.gson.GsonBuilder
 import com.google.gson.TypeAdapter
@@ -31,8 +34,20 @@ import yos.music.player.data.libraries.YosStringWrapper
 import yos.music.player.data.objects.MediaViewModelObject
 import kotlin.system.exitProcess
 
-class YosBasicApplication : Application() {
+class YosBasicApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .memoryCache {
+                // Under largeHeap=true, Coil's default 25% can hold 128MB+ of decoded covers
+                // and amplify GC pauses over long sessions; cap at 16% for smooth scrolling.
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.16)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .build()
 
     override fun onCreate() {
         super.onCreate()
@@ -176,6 +191,7 @@ class YosBasicApplication : Application() {
                     e.printStackTrace()
                     return@addListener
                 }
+                YosPlaybackService.instance?.syncPlaybackUiState()
 
                 appScope.launch {
                     try {
@@ -203,6 +219,9 @@ class YosBasicApplication : Application() {
                                 (playListData.mainMusicList?.size ?: 0) > 1
                             ) {
                                 yos.music.player.code.MediaController.wanderMode.value = true
+                                withContext(Dispatchers.Main) {
+                                    mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
+                                }
                             }
                         }
 

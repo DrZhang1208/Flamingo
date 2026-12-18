@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.unit.dp
@@ -132,6 +133,7 @@ internal fun PlayerArtworkBridgeOverlay(
     val target = bridge.bounds[endpoint]
     var previousEndpoint by remember { mutableStateOf<String?>(null) }
     val lastFull = remember { arrayOf(Rect.Zero) }
+    val outlineCache = remember { ArtworkClipOutlineCache() }
     LaunchedEffect(endpoint, target != null) {
         if (target != null) {
             if (!initialized) {
@@ -210,13 +212,16 @@ internal fun PlayerArtworkBridgeOverlay(
                 shadowBitmap?.let { mask ->
                     drawPlayerArtworkShadow(mask, size, progress * 0.5f * shadowOpacity.value)
                 }
-                val outline = YosRoundedCornerShape(
-                    roundSize = radius.coerceAtMost(size.minDimension / 2f).toDp(),
-                    n = 1f - 0.5f * progress
-                ).createOutline(size, layoutDirection, this)
+                val outline = outlineCache.getOrBuild(
+                    size = size,
+                    radiusPx = radius.coerceAtMost(size.minDimension / 2f),
+                    smoothness = 1f - 0.5f * progress,
+                    layoutDirection = layoutDirection,
+                    density = this
+                )
                 when (outline) {
                     is Outline.Generic -> clipPath(outline.path) { with(artwork) { draw(size) } }
-                    is Outline.Rounded -> clipPath(Path().apply { addRoundRect(outline.roundRect) }) {
+                    is Outline.Rounded -> clipPath(outlineCache.roundedPathFor(outline)) {
                         with(artwork) { draw(size) }
                     }
                     // 矩形分支免 Path 分配，直接 clipRect
@@ -226,6 +231,57 @@ internal fun PlayerArtworkBridgeOverlay(
                 }
             }
         }
+    }
+}
+
+private class ArtworkClipOutlineCache {
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedRadiusKey: Int = Int.MIN_VALUE
+    private var cachedSmoothKey: Int = Int.MIN_VALUE
+    private var cachedDir: LayoutDirection? = null
+    private var cachedOutline: Outline? = null
+    private var cachedRoundedOutline: Outline.Rounded? = null
+    private val reusableRoundedPath = Path()
+
+    fun getOrBuild(
+        size: Size,
+        radiusPx: Float,
+        smoothness: Float,
+        layoutDirection: LayoutDirection,
+        density: androidx.compose.ui.unit.Density
+    ): Outline {
+        val radiusKey = (radiusPx * 16f).toInt()
+        val smoothKey = (smoothness * 256f).toInt()
+        val existing = cachedOutline
+        if (existing != null &&
+            cachedSize == size &&
+            cachedRadiusKey == radiusKey &&
+            cachedSmoothKey == smoothKey &&
+            cachedDir == layoutDirection
+        ) {
+            return existing
+        }
+        val built = with(density) {
+            YosRoundedCornerShape(
+                roundSize = radiusPx.toDp(),
+                n = smoothness
+            ).createOutline(size, layoutDirection, this)
+        }
+        cachedSize = size
+        cachedRadiusKey = radiusKey
+        cachedSmoothKey = smoothKey
+        cachedDir = layoutDirection
+        cachedOutline = built
+        return built
+    }
+
+    fun roundedPathFor(outline: Outline.Rounded): Path {
+        if (cachedRoundedOutline !== outline) {
+            reusableRoundedPath.reset()
+            reusableRoundedPath.addRoundRect(outline.roundRect)
+            cachedRoundedOutline = outline
+        }
+        return reusableRoundedPath
     }
 }
 

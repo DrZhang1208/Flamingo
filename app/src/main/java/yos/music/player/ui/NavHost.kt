@@ -46,6 +46,7 @@ interface UI {
             const val NotificationSetting = "NotificationSetting"
             const val RemoteServerManagement = "RemoteServerManagement"
             const val RemoteFolderPicker = "RemoteFolderPicker/{serverId}"
+            const val DownloadAndCache = "DownloadAndCache"
         }
     }
 }

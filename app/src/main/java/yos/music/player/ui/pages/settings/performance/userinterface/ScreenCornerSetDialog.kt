@@ -130,11 +130,8 @@ fun ScreenCornerSetDialog(modifier: Modifier = Modifier, onDismiss: () -> Unit) 
         },
         positiveContent = stringResource(id = R.string.tip_corner_save),
         onPositive = {
-            scope.launch { bottomSheetState.hide() }.invokeOnCompletion {
-                onDismiss()
-                SettingsLibrary.ScreenCorner = cornerValue.floatValue.roundToInt().toString()
-                SettingsLibrary.ScreenCornerSet = true
-            }
+            SettingsLibrary.ScreenCorner = cornerValue.floatValue.roundToInt().toString()
+            SettingsLibrary.ScreenCornerSet = true
         }) {
         onDismiss()
     }

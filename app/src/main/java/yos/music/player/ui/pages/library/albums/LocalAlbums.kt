@@ -31,6 +31,7 @@ import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.LibrarySortIndex
 import yos.music.player.data.libraries.AlbumLibraryEntry
 import yos.music.player.data.libraries.AlbumSort
@@ -46,9 +47,12 @@ import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImage
+import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.TitleWithLazyVerticalGrid
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -66,14 +70,22 @@ fun LocalAlbums(
         /*.statusBarsPadding()*/
     ) {
         val librarySongs = MusicLibrary.songs
-        val orders = produceState<LibrarySortIndex<AlbumLibraryEntry, AlbumSort>?>(null, librarySongs) {
-            value = withContext(Dispatchers.Default) {
-                LibrarySortIndex(albumLibraryEntries(librarySongs), AlbumSort.entries, ::sortAlbums)
+        val cachedOrders = remember(librarySongs) { LibraryIndexCache.peekAlbumIndex(librarySongs) }
+        val orders = produceState<LibrarySortIndex<AlbumLibraryEntry, AlbumSort>?>(cachedOrders, librarySongs) {
+            val cached = LibraryIndexCache.peekAlbumIndex(librarySongs)
+            if (cached != null) {
+                value = cached
+            } else {
+                value = withContext(Dispatchers.Default) {
+                    LibraryIndexCache.getOrComputeAlbumIndex(librarySongs)
+                }
             }
         }
         val listState = rememberLazyGridState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
+        val sortAnchor = remember { mutableStateOf(Rect.Zero) }
+        val sortMenuController = rememberFloatingPopupMenuController()
         val sortMode = SettingsLibrary.AlbumSortMode
         val descending = SettingsLibrary.AlbumSortDescending
         val hideMusic = remember(librarySongs) { mutableStateOf(librarySongs.isEmpty()) }
@@ -81,6 +93,8 @@ fun LocalAlbums(
             LibrarySortDialog(
                 options = listOf(stringResource(R.string.library_sort_album), stringResource(R.string.library_sort_year), stringResource(R.string.library_sort_updated), stringResource(R.string.library_sort_artist), stringResource(R.string.library_sort_tracks)),
                 selected = sortMode, descending = descending,
+                anchorBounds = sortAnchor.value,
+                controller = sortMenuController,
                 onSelect = { mode, reversed ->
                     SettingsLibrary.AlbumSortMode = mode
                     SettingsLibrary.AlbumSortDescending = reversed
@@ -122,6 +136,13 @@ fun LocalAlbums(
                 state = listState,
                 rightBarIcon = {
                     TitleBarIcon(
+                        modifier = Modifier.floatingPopupMenuTrigger(
+                            controller = sortMenuController,
+                            isOpen = { showSort.value },
+                            onAnchorBounds = { sortAnchor.value = it },
+                            onOpen = { showSort.value = true },
+                            useInitialPass = true
+                        ),
                         icon = Icons.Rounded.Sort,
                         onBack = { showSort.value = true }
                     )

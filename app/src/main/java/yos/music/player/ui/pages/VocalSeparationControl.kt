@@ -49,20 +49,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
+import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.logic.mss.VocalSeparationController
 import yos.music.player.logic.mss.VocalSeparationStatus
 import yos.music.player.ui.theme.YosRoundedCornerShape
-import yos.music.player.ui.widgets.toolButtonHazeStyle
+import yos.music.player.ui.widgets.toolButtonGlassModifier
 
 @Composable
 internal fun VocalSeparationControl(
     context: Context,
     onSlider: () -> Unit,
     modifier: Modifier = Modifier,
-    // 播放页背景的 haze 源：控件实时模糊其背后的背景
-    hazeState: HazeState
+    // 播放页背景的 haze 源与液态玻璃源：控件实时折射/模糊其背后的背景
+    hazeState: HazeState? = null,
+    glassBackdropState: LiquidGlassBackdropState? = null
 ) {
     val state by VocalSeparationController.state.collectAsState()
     val failureText = stringResource(R.string.now_playing_mss_failed)
@@ -255,7 +257,7 @@ internal fun VocalSeparationControl(
                         )
                     }
                 }
-                .then(toolButtonHazeStyle(hazeState))
+                .then(toolButtonGlassModifier(hazeState, glassBackdropState, smoothShape))
         )
 
         // 前景层（离屏）：白色液体填充 + 麦克风 DstOut 镂空 + 液体上方白色麦克风（及过渡期交叉淡入）

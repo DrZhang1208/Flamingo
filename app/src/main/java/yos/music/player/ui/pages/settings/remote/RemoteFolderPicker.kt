@@ -3,7 +3,9 @@ package yos.music.player.ui.pages.settings.remote
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
@@ -209,31 +214,58 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
                 GroupSpacer()
             }
 
-            // 面包屑始终显示
+            // 面包屑始终显示：固定高度胶囊包裹，确保中英文各级高度完全一致并支持横向滚动
             item("breadcrumb") {
                 val parts = currentPath.split('/').filter { it.isNotEmpty() }
                 val accent = MaterialTheme.colorScheme.primary
+                val isDark = yos.music.player.ui.theme.isFlamingoInDarkMode()
+                val breadcrumbScroll = rememberScrollState()
+                LaunchedEffect(currentPath) {
+                    breadcrumbScroll.animateScrollTo(breadcrumbScroll.maxValue)
+                }
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Start
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(breadcrumbScroll)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(config.label, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.clickable {
-                        pathStack = listOf(""); loadFolder("")
-                    }.alpha(0.6f).padding(end = 4.dp), color = accent)
+                    BreadcrumbCapsule(
+                        label = config.label,
+                        isCurrent = false,
+                        isDark = isDark,
+                        accent = accent,
+                        onClick = {
+                            pathStack = listOf(""); loadFolder("")
+                        }
+                    )
                     if (currentPath.isEmpty()) {
-                        Text(" › ", fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.alpha(0.4f))
-                        Text("/", fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.alpha(0.9f), color = accent)
+                        BreadcrumbSeparator()
+                        BreadcrumbCapsule(
+                            label = "/",
+                            isCurrent = true,
+                            isDark = isDark,
+                            accent = accent,
+                            onClick = null
+                        )
                     } else {
                         for ((i, part) in parts.withIndex()) {
-                            Text(" › ", fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.alpha(0.4f))
-                            Text(part, fontSize = 13.sp, lineHeight = 20.sp,
-                                modifier = if (i < parts.size - 1) Modifier.clickable {
-                                    val targetPath = parts.take(i + 1).joinToString("/")
-                                    val idx = pathStack.indexOfLast { it == targetPath }
-                                    pathStack = if (idx >= 0) pathStack.take(idx + 1) else pathStack + targetPath
-                                    loadFolder(targetPath)
-                                }.alpha(0.6f).padding(end = 4.dp) else Modifier.alpha(0.9f),
-                                color = if (i < parts.size - 1) accent else Color.Unspecified
+                            BreadcrumbSeparator()
+                            val isCurrent = i == parts.lastIndex
+                            BreadcrumbCapsule(
+                                label = part,
+                                isCurrent = isCurrent,
+                                isDark = isDark,
+                                accent = accent,
+                                onClick = if (isCurrent) null else {
+                                    {
+                                        val targetPath = parts.take(i + 1).joinToString("/")
+                                        val idx = pathStack.indexOfLast { it == targetPath }
+                                        pathStack = if (idx >= 0) pathStack.take(idx + 1) else pathStack + targetPath
+                                        loadFolder(targetPath)
+                                    }
+                                }
                             )
                         }
                     }
@@ -286,6 +318,60 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
 }
 
 private fun audioCount(entries: List<RemoteFile>): Int = entries.count { !it.isDirectory && isAudioExt(it.name) }
+
+@Composable
+private fun BreadcrumbCapsule(
+    label: String,
+    isCurrent: Boolean,
+    isDark: Boolean,
+    accent: Color,
+    onClick: (() -> Unit)?
+) {
+    val containerColor = when {
+        isCurrent -> if (isDark) Color(0xFF2C2C30) else Color.White
+        else -> accent.copy(alpha = if (isDark) 0.18f else 0.10f)
+    }
+    val textColor = when {
+        isCurrent -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.90f)
+        else -> accent
+    }
+    val borderColor = if (isCurrent) {
+        (if (isDark) Color.White else Color.Black).copy(alpha = if (isDark) 0.08f else 0.06f)
+    } else {
+        Color.Transparent
+    }
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .widthIn(min = 30.dp, max = 180.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .then(if (isCurrent) Modifier.border(0.5.dp, borderColor, CircleShape) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BreadcrumbSeparator() {
+    Text(
+        text = "›",
+        fontSize = 14.sp,
+        lineHeight = 16.sp,
+        modifier = Modifier.alpha(0.35f)
+    )
+}
 
 private fun isAudioExt(name: String): Boolean {
     val ext = name.substringAfterLast('.', "").lowercase()

@@ -8,6 +8,10 @@
     <string name="page_library_songs">Songs</string>
     <string name="page_settings_title">Settings</string>
     <string name="page_library_title">Library</string>
+    <string name="page_playlists_tab_title">Playlists</string>
+    <string name="page_mine_title">Mine</string>
+    <string name="mine_add_source">Add Source</string>
+    <string name="mine_download_cache">Downloads &amp; Cache</string>
     <string name="home_recommend_title">Try These</string>
     <string name="home_recommend_subtitle">From Your Library</string>
     <string name="playlist_unavailable_title">Unable to Display Playlist</string>
@@ -126,6 +130,16 @@
     <string name="settings_performance_ui_basic">Basic</string>
     <string name="settings_performance_ui_blur_effect_desc">Blur effect of the toolbar, which may cause performance issues.</string>
     <string name="settings_performance_ui_blur_effect_title">Toolbar Blur</string>
+    <string name="settings_performance_ui_glass_effect_title">Glass &amp; Blur Effect</string>
+    <string name="settings_performance_ui_glass_effect_desc">Controls the backdrop material of navigation bars, mini-player, and controls. Android 13 and later support full AGSL Liquid Glass refraction; older devices automatically fall back to blur or translucent styling.</string>
+    <string name="settings_performance_ui_glass_mode_ultra">Liquid Glass (Ultra)</string>
+    <string name="settings_performance_ui_glass_mode_standard">Liquid Glass (Standard)</string>
+    <string name="settings_performance_ui_glass_mode_blur">Classic Blur</string>
+    <string name="settings_performance_ui_glass_mode_off">Off</string>
+    <string name="settings_performance_ui_tab_transition_title">Tab Switch Animation</string>
+    <string name="settings_performance_ui_tab_transition_desc">Choose between crossfade and horizontal slide when switching main bottom tabs.</string>
+    <string name="settings_performance_ui_tab_transition_fade">Fade</string>
+    <string name="settings_performance_ui_tab_transition_slide">Slide</string>
     <string name="settings_performance_lyric_style_font_weight_desc">The application needs to be restarted for the settings to take effect.</string>
     <string name="playlist_shuffle_desc">Currently in shuffle play mode.</string>
     <string name="playlist_wander_title">Wander Mode</string>

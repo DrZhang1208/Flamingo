@@ -8,6 +8,10 @@
     <string name="page_library_songs">曲</string>
     <string name="page_settings_title">設定</string>
     <string name="page_library_title">ライブラリ</string>
+    <string name="page_playlists_tab_title">プレイリスト</string>
+    <string name="page_mine_title">マイ</string>
+    <string name="mine_add_source">ソースを追加</string>
+    <string name="mine_download_cache">ダウンロードとキャッシュ</string>
     <string name="home_recommend_title">これらを試してみてください</string>
     <string name="home_recommend_subtitle">あなたのライブラリから</string>
     <string name="playlist_unavailable_title">プレイリストを表示できません</string>
@@ -97,6 +101,16 @@
     <string name="settings_performance_ui_basic">基本</string>
     <string name="settings_performance_ui_blur_effect_desc">ツールバーのぼかし効果、パフォーマンスに問題を引き起こす可能性があります。</string>
     <string name="settings_performance_ui_blur_effect_title">ツールバーのぼかし</string>
+    <string name="settings_performance_ui_glass_effect_title">リキッドグラスとぼかし効果</string>
+    <string name="settings_performance_ui_glass_effect_desc">ナビゲーションバー、ミニプレイヤー、操作ボタンの背景効果を設定します。Android 13 以降では AGSL によるリキッドグラス屈折に対応し、旧バージョンではぼかしまたは半透明表示に自動フォールバックします。</string>
+    <string name="settings_performance_ui_glass_mode_ultra">リキッドグラス（ウルトラ）</string>
+    <string name="settings_performance_ui_glass_mode_standard">リキッドグラス（標準）</string>
+    <string name="settings_performance_ui_glass_mode_blur">クラシックぼかし</string>
+    <string name="settings_performance_ui_glass_mode_off">オフ</string>
+    <string name="settings_performance_ui_tab_transition_title">タブ切替アニメーション</string>
+    <string name="settings_performance_ui_tab_transition_desc">ホーム・プレイリスト・ライブラリ・マイページのタブ切替時のアニメーションを設定します。</string>
+    <string name="settings_performance_ui_tab_transition_fade">フェード</string>
+    <string name="settings_performance_ui_tab_transition_slide">スライド</string>
     <string name="settings_performance_lyric_style_font_weight_desc">設定後、アプリを再起動する必要があります。</string>
     <string name="playlist_shuffle_desc">現在シャッフル再生モードです。</string>
     <string name="playlist_wander_title">ワンダーモード</string>

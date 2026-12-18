@@ -42,18 +42,15 @@ fun Modifier.dropShadow(
     }
 
     val blurPx = shadowType.blur.toPx()
+    if (blurPx > 0) {
+        paint.asFrameworkPaint().maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+    }
 
     val offsetX = shadowType.offsetX * width + (width * (1f - shadowType.areaWeight)) / 2
     val offsetY = shadowType.offsetY * height + (height * (1f - shadowType.areaWeight)) / 2
 
     onDrawBehind {
-        if (blurPx > 0) {
-            paint.asFrameworkPaint().apply {
-                maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
-            }
-        }
-
-            val canvas = this.drawContext.canvas
+        val canvas = this.drawContext.canvas
         canvas.save()
             canvas.translate(
                 offsetX,

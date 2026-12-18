@@ -77,6 +77,7 @@ object ListenStatsLibrary {
     }
 
     private var lastFlushAt = 0L
+    private var lastNotifiedTotalMinutes = -1L
 
     /**
      * 持久化走单线程后台队列：MMKV 写入串行有序，避免旧快照覆盖新数据；
@@ -124,10 +125,12 @@ object ListenStatsLibrary {
     }
 
     /**
-     * 累计聆听时长（毫秒）。播放服务每秒调用一次，内部按 15 秒节流落盘。
+     * 累计聆听时长（毫秒）。播放服务每秒调用一次，内部按 15 秒节流落盘；
+     * 仅在总展示分钟数翻转时递增 [version]，避免后台播放期间每 15 秒触发一次无视觉变化的整页统计重组。
      */
     fun addListenDuration(uri: String, ms: Long) {
         if (ms <= 0) return
+        var minuteChanged = false
         val snapshot = synchronized(lock) {
             durationMap[uri] = (durationMap[uri] ?: 0L) + ms
             val today = dayKey(System.currentTimeMillis())
@@ -138,12 +141,19 @@ object ListenStatsLibrary {
             val now = System.currentTimeMillis()
             if (now - lastFlushAt >= FLUSH_INTERVAL_MS) {
                 lastFlushAt = now
+                val totalMinutes = durationMap.values.sum() / 60_000L
+                if (totalMinutes != lastNotifiedTotalMinutes) {
+                    lastNotifiedTotalMinutes = totalMinutes
+                    minuteChanged = true
+                }
                 PersistSnapshot(duration = durationMap.toMap(), daily = dailyMap.toMap(), dailyUri = dailyUriSnapshot())
             } else null
         }
         if (snapshot != null) {
             persist(snapshot)
-            bumpVersion()
+            if (minuteChanged) {
+                bumpVersion()
+            }
         }
     }
 
@@ -181,6 +191,9 @@ object ListenStatsLibrary {
 
     /** 累计聆听总时长（毫秒） */
     fun getTotalDuration(): Long = synchronized(lock) { durationMap.values.sum() }
+
+    /** 一次性拷贝各歌曲累计聆听时长快照，避免聚合阶段逐首加锁 */
+    fun getDurationSnapshot(): Map<String, Long> = synchronized(lock) { durationMap.toMap() }
 
     /** 单首歌累计聆听时长（毫秒） */
     fun getListenDuration(uri: String): Long = synchronized(lock) { durationMap[uri] ?: 0L }

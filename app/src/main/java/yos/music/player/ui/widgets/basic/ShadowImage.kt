@@ -7,18 +7,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -52,19 +47,18 @@ fun ShadowImage(
     cornerRadius: Dp = 10.dp,
     imageQuality: ImageQuality
 ) = YosWrapper {
-    val shape = YosRoundedCornerShape(cornerRadius)
-    val density = LocalDensity.current
-    val shadowAlphaPx = remember(dataLambda()) {
-        with(density) { shadowAlpha.dp.toPx() }
-    }
+    val context = LocalContext.current
+    val shape = remember(cornerRadius) { YosRoundedCornerShape(cornerRadius) }
     val url = dataLambda()
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current).data(data = url).crossfade(true)
+    val request = remember(context, url, imageQuality) {
+        val cacheKey = url.toString()
+        ImageRequest.Builder(context)
+            .data(data = url)
             .error(R.drawable.placeholder_music_default_artwork)
             .placeholder(R.drawable.placeholder_music_default_artwork)
             .fallback(R.drawable.placeholder_music_default_artwork)
-            .placeholderMemoryCacheKey(url.toString())
-            .diskCacheKey(url.toString())
+            .placeholderMemoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .allowHardware(true)
             .crossfade(true)
             .apply {
@@ -76,7 +70,10 @@ fun ShadowImage(
                     }
                 }
             }
-            .build(),
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = contentDescription.toString(),
         contentScale = ContentScale.Crop,
         modifier = modifier
@@ -84,31 +81,19 @@ fun ShadowImage(
             .aspectRatio(1f)
             .dropShadow(shape, shadowAlpha, shadowType, shadowOverlay)
             .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
                 clip = true
                 this.shape = shape
-                /*this.shape = shape
-                shadowElevation = shadowAlphaPx
-                spotShadowColor = Color.Black.copy(alpha = 0.8f)*/
             }
             .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val borderColor = Color.Gray.copy(alpha = 0.14f)
+                val borderStroke = Stroke(width = 1.dp.toPx())
                 onDrawWithContent {
                     drawContent()
-                    val outline = shape.createOutline(
-                        Size(size.width, size.height),
-                        LayoutDirection.Ltr,
-                        density
-                    )
                     drawOutline(
                         outline = outline,
-                        color = Color.Gray.copy(alpha = 0.1f),
-                        style = Stroke(width = 12f)
-                    )
-                    drawOutline(
-                        outline = outline,
-                        color = Color.Gray.copy(alpha = 0.5f),
-                        style = Stroke(width = 12f),
-                        blendMode = BlendMode.Overlay
+                        color = borderColor,
+                        style = borderStroke
                     )
                 }
             }
@@ -127,16 +112,18 @@ fun ShadowImageWithCache(
     cornerRadius: Dp = 8.dp,
     imageQuality: ImageQuality
 ) = YosWrapper {
-    val shape = YosRoundedCornerShape(cornerRadius)
+    val context = LocalContext.current
+    val shape = remember(cornerRadius) { YosRoundedCornerShape(cornerRadius) }
     val url = dataLambda()
-    val density = LocalDensity.current
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current).data(data = url).crossfade(true)
+    val request = remember(context, url, imageQuality) {
+        val cacheKey = "${url}_${imageQuality.name}"
+        ImageRequest.Builder(context)
+            .data(data = url)
             .error(R.drawable.placeholder_music_default_artwork)
             .placeholder(R.drawable.placeholder_music_default_artwork)
             .fallback(R.drawable.placeholder_music_default_artwork)
-            .placeholderMemoryCacheKey(url.toString())
-            .memoryCacheKey(url.toString())
+            .placeholderMemoryCacheKey(cacheKey)
+            .memoryCacheKey(cacheKey)
             .allowHardware(true)
             .crossfade(true)
             .apply {
@@ -151,7 +138,10 @@ fun ShadowImageWithCache(
                     this.size(coil.size.Size.ORIGINAL)
                 }
             }
-            .build(),
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = contentDescription.toString(),
         contentScale = ContentScale.Crop,
         modifier = modifier
@@ -159,31 +149,19 @@ fun ShadowImageWithCache(
             .aspectRatio(1f)
             .dropShadow(shape, shadowAlpha, shadowType, shadowOverlay)
             .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
                 clip = true
                 this.shape = shape
-                /*this.shape = shape
-                shadowElevation = shadowAlphaPx
-                spotShadowColor = Color.Black.copy(alpha = 0.8f)*/
             }
             .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val borderColor = Color.Gray.copy(alpha = 0.14f)
+                val borderStroke = Stroke(width = 1.dp.toPx())
                 onDrawWithContent {
                     drawContent()
-                    val outline = shape.createOutline(
-                        Size(size.width, size.height),
-                        LayoutDirection.Ltr,
-                        density
-                    )
                     drawOutline(
                         outline = outline,
-                        color = Color.Gray.copy(alpha = 0.1f),
-                        style = Stroke(width = 12f)
-                    )
-                    drawOutline(
-                        outline = outline,
-                        color = Color.Gray.copy(alpha = 0.5f),
-                        style = Stroke(width = 12f),
-                        blendMode = BlendMode.Overlay
+                        color = borderColor,
+                        style = borderStroke
                     )
                 }
             }

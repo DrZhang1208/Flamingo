@@ -70,4 +70,30 @@ class WebDavPropfindParserTest {
         assertTrue(r[0].isDirectory)
         assertEquals("s & t", r[0].name)
     }
+
+    @Test
+    fun emptyFolderWithSelfOnlyResponseIsValidMultistatus() {
+        val xml = wrap(
+            """<D:response><D:href>/dav/%E5%89%A7%E9%9B%86/</D:href><D:propstat><D:prop><D:displayname>剧集</D:displayname><D:resourcetype><D:collection xmlns:D="DAV:"/></D:resourcetype></D:prop></D:propstat></D:response>"""
+        )
+        val parsed = WebDavPropfindParser.parseDetailed(xml, "阿里云盘/东/影视/剧集", "/dav/%E5%89%A7%E9%9B%86")
+        assertTrue(parsed.isValidMultistatus)
+        assertTrue(parsed.files.isEmpty())
+    }
+
+    @Test
+    fun emptySelfClosingMultistatusIsValidMultistatus() {
+        val xml = """<?xml version="1.0" encoding="UTF-8"?><D:multistatus xmlns:D="DAV:"/>"""
+        val parsed = WebDavPropfindParser.parseDetailed(xml, "empty", "/dav/empty")
+        assertTrue(parsed.isValidMultistatus)
+        assertTrue(parsed.files.isEmpty())
+    }
+
+    @Test
+    fun htmlListingIsNotValidMultistatus() {
+        val html = """<html><body><a href="song.flac">song.flac</a></body></html>"""
+        val parsed = WebDavPropfindParser.parseDetailed(html, "", "/")
+        assertFalse(parsed.isValidMultistatus)
+        assertTrue(parsed.files.isEmpty())
+    }
 }

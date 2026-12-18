@@ -80,7 +80,7 @@ internal fun sleepTimerDialogPage(
                         .fillMaxWidth()
                         .background(
                             Color(0xFF2196F3).copy(alpha = 0.1f),
-                            RoundedCornerShape(8.dp)
+                            YosRoundedCornerShape(8.dp)
                         )
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -334,7 +334,7 @@ fun SleepTimerWarningDialog(
                         .weight(1f)
                         .background(
                             Color(0xFFFF5252).copy(alpha = 0.1f),
-                            RoundedCornerShape(8.dp)
+                            YosRoundedCornerShape(8.dp)
                         )
                         .height(44.dp)
                 ) {
@@ -352,7 +352,7 @@ fun SleepTimerWarningDialog(
                         .weight(1f)
                         .background(
                             MaterialTheme.colorScheme.primary,
-                            RoundedCornerShape(8.dp)
+                            YosRoundedCornerShape(8.dp)
                         )
                         .height(44.dp)
                 ) {

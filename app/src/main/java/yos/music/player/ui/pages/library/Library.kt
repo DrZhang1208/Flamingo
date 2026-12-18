@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
@@ -62,6 +63,7 @@ import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.LandscapeContentPaneWeight
 import yos.music.player.ui.widgets.basic.LandscapeMenuPaneWeight
+import yos.music.player.ui.widgets.basic.LocalPageContainerColor
 import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
@@ -103,11 +105,7 @@ private fun LibraryPortrait(navController: NavController) =
             .fillMaxSize()
     ) {
         Title(
-            title = stringResource(id = R.string.page_library_title),
-            rightIcon = CupertinoIcons.Default.PersonCropCircle,
-            onRightIcon = {
-                navController.toUI(UI.Settings.Main)
-            }
+            title = stringResource(id = R.string.page_library_title)
         ) {
             item("Library") {
                 Column(
@@ -217,10 +215,12 @@ private fun LibraryLandscape(
     // 分栏：左栏与右栏都用原版 Title 顶栏样式（大标题随滚动收起、
     // 上滑出现顶栏并在顶栏显示标题），各栏独立滚动；竖线全高。
     // 页面底色与设置一致（secondary=浅灰/近黑），菜单卡保持默认白色容器
+    val paneContainerColor = MaterialTheme.colorScheme.secondary
+    CompositionLocalProvider(LocalPageContainerColor provides paneContainerColor) {
     Row(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.secondary)
+            .background(paneContainerColor)
     ) {
         Box(
             Modifier
@@ -331,6 +331,7 @@ private fun LibraryLandscape(
                 }
             }
         }
+    }
     }
 }
 

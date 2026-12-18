@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,7 +55,10 @@ fun MusicList(music: YosMediaItem, navController: NavController? = null, showRem
                 text = music.title ?: defaultTitle,
                 modifier = Modifier
                     .padding(bottom = 1.dp)
-                    .then(if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+                    .then(
+                        if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                        else Modifier
+                    ),
                 maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
                 fontSize = 16.sp, lineHeight = 16.sp,
@@ -67,7 +71,10 @@ fun MusicList(music: YosMediaItem, navController: NavController? = null, showRem
                 },
                 modifier = Modifier
                     .alpha(0.5f)
-                    .then(if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+                    .then(
+                        if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                        else Modifier
+                    ),
                 maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
                 fontSize = 13.sp, lineHeight = 13.sp,

@@ -86,30 +86,42 @@ internal fun ListenWeekChartCard(stats: ListenStatsUiData) {
     }
 }
 
-/** 最近 7 天柱状图；每根柱子以弹性动画从底部生长，逐个错开 */
+/** 最近 7 天柱状图；详情页可开启生长动画，主页概览卡直接静态渲染避免切 Tab 时多协程重绘 */
 @Composable
 fun ListenBarsChart(
     daily: List<Pair<Long, Long>>,
     modifier: Modifier = Modifier,
     barHeight: Dp = 44.dp,
     barWidth: Dp = 6.dp,
-    showLabels: Boolean = false
+    showLabels: Boolean = false,
+    animate: Boolean = true
 ) {
     val maxMs = remember(daily) { daily.maxOfOrNull { it.second } ?: 0L }
     val todayIndex = daily.size - 1
-    val labelFormat = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
+    val labelFormat = remember(showLabels) {
+        if (showLabels) SimpleDateFormat("EEE", Locale.getDefault()) else null
+    }
 
-    val progresses = remember(daily) { List(daily.size) { Animatable(0f) } }
-    LaunchedEffect(daily) {
-        progresses.forEachIndexed { index, animatable ->
-            launch {
-                delay(index * 45L)
-                animatable.animateTo(
-                    1f,
-                    spring(dampingRatio = 0.8f, stiffness = 380f)
-                )
+    val progresses = if (animate) {
+        remember(daily) { List(daily.size) { Animatable(0f) } }.also { list ->
+            LaunchedEffect(daily) {
+                list.forEachIndexed { index, animatable ->
+                    launch {
+                        delay(index * 45L)
+                        animatable.animateTo(
+                            1f,
+                            spring(dampingRatio = 0.8f, stiffness = 380f)
+                        )
+                    }
+                }
             }
         }
+    } else {
+        null
+    }
+
+    val barShape = remember(barWidth) {
+        RoundedCornerShape(topStart = barWidth / 2, topEnd = barWidth / 2)
     }
 
     Row(
@@ -136,17 +148,20 @@ fun ListenBarsChart(
                         Modifier
                             .width(barWidth)
                             .fillMaxHeight(fraction)
-                            .graphicsLayer {
-                                scaleY = progresses[index].value
-                                transformOrigin = TransformOrigin(0.5f, 1f)
-                            }
-                            .background(
-                                color,
-                                RoundedCornerShape(topStart = barWidth / 2, topEnd = barWidth / 2)
+                            .then(
+                                if (progresses != null) {
+                                    Modifier.graphicsLayer {
+                                        scaleY = progresses[index].value
+                                        transformOrigin = TransformOrigin(0.5f, 1f)
+                                    }
+                                } else {
+                                    Modifier
+                                }
                             )
+                            .background(color, barShape)
                     )
                 }
-                if (showLabels) {
+                if (showLabels && labelFormat != null) {
                     Text(
                         text = labelFormat.format(Date(daily[index].first)).uppercase(Locale.getDefault()),
                         fontSize = 10.sp,

@@ -31,21 +31,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -55,6 +50,7 @@ import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.LibrarySortIndex
 import yos.music.player.data.libraries.ArtistLibraryEntry
 import yos.music.player.data.libraries.ArtistSort
@@ -68,9 +64,12 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.SearchTextField
+import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosWrapper
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
 @Composable
 fun LocalArtists(
@@ -85,14 +84,22 @@ fun LocalArtists(
         /*.statusBarsPadding()*/
     ) {
         val librarySongs = MusicLibrary.songs
-        val orders = produceState<LibrarySortIndex<ArtistLibraryEntry, ArtistSort>?>(null, librarySongs) {
-            value = withContext(Dispatchers.Default) {
-                LibrarySortIndex(artistLibraryEntries(librarySongs), ArtistSort.entries, ::sortArtists)
+        val cachedOrders = remember(librarySongs) { LibraryIndexCache.peekArtistIndex(librarySongs) }
+        val orders = produceState<LibrarySortIndex<ArtistLibraryEntry, ArtistSort>?>(cachedOrders, librarySongs) {
+            val cached = LibraryIndexCache.peekArtistIndex(librarySongs)
+            if (cached != null) {
+                value = cached
+            } else {
+                value = withContext(Dispatchers.Default) {
+                    LibraryIndexCache.getOrComputeArtistIndex(librarySongs)
+                }
             }
         }
         val listState = rememberLazyListState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
+        val sortAnchor = remember { mutableStateOf(Rect.Zero) }
+        val sortMenuController = rememberFloatingPopupMenuController()
         val sortMode = SettingsLibrary.ArtistSortMode
         val descending = SettingsLibrary.ArtistSortDescending
         val hideMusic = remember(librarySongs) { mutableStateOf(librarySongs.isEmpty()) }
@@ -100,6 +107,8 @@ fun LocalArtists(
             LibrarySortDialog(
                 options = listOf(stringResource(R.string.library_sort_artist), stringResource(R.string.library_sort_songs), stringResource(R.string.library_sort_albums)),
                 selected = sortMode, descending = descending,
+                anchorBounds = sortAnchor.value,
+                controller = sortMenuController,
                 onSelect = { mode, reversed ->
                     SettingsLibrary.ArtistSortMode = mode
                     SettingsLibrary.ArtistSortDescending = reversed
@@ -139,6 +148,13 @@ fun LocalArtists(
                 state = listState,
                 rightBarIcon = {
                     TitleBarIcon(
+                        modifier = Modifier.floatingPopupMenuTrigger(
+                            controller = sortMenuController,
+                            isOpen = { showSort.value },
+                            onAnchorBounds = { sortAnchor.value = it },
+                            onOpen = { showSort.value = true },
+                            useInitialPass = true
+                        ),
                         icon = Icons.Rounded.Sort,
                         onBack = { showSort.value = true }
                     )
@@ -219,50 +235,45 @@ private fun LazyItemScope.ArtistItem(
         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
             YosWrapper {
                 val shape = CircleShape
-
-                    val density = LocalDensity.current
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(data = songs.getOrNull(0)?.thumb).crossfade(true)
-                            .error(R.drawable.songcredits_monogram_person)
-                            .placeholder(R.drawable.songcredits_monogram_person)
-                            .fallback(R.drawable.songcredits_monogram_person)
-                            .allowHardware(true)
-                            .precision(Precision.INEXACT)
-                            .size(128)
-                            .build(),
-                        contentDescription = "Artist_Image",
-                        contentScale = ContentScale.Crop,
-                        modifier = modifier
-                            .size(48.dp)
-                            .aspectRatio(1f)
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                                clip = true
-                                this.shape = shape
+                val context = LocalContext.current
+                val thumb = songs.getOrNull(0)?.thumb
+                val request = remember(context, thumb) {
+                    ImageRequest.Builder(context)
+                        .data(data = thumb)
+                        .crossfade(true)
+                        .error(R.drawable.songcredits_monogram_person)
+                        .placeholder(R.drawable.songcredits_monogram_person)
+                        .fallback(R.drawable.songcredits_monogram_person)
+                        .allowHardware(true)
+                        .precision(Precision.INEXACT)
+                        .size(128)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = "Artist_Image",
+                    contentScale = ContentScale.Crop,
+                    modifier = modifier
+                        .size(48.dp)
+                        .aspectRatio(1f)
+                        .graphicsLayer {
+                            clip = true
+                            this.shape = shape
+                        }
+                        .drawWithCache {
+                            val outline = shape.createOutline(size, layoutDirection, this)
+                            val borderColor = Color.DarkGray.copy(alpha = 0.14f)
+                            val borderStroke = Stroke(width = 1.dp.toPx())
+                            onDrawWithContent {
+                                drawContent()
+                                drawOutline(
+                                    outline = outline,
+                                    color = borderColor,
+                                    style = borderStroke
+                                )
                             }
-                            .drawWithCache {
-                                onDrawWithContent {
-                                    drawContent()
-                                    val outline = shape.createOutline(
-                                        Size(size.width, size.height),
-                                        LayoutDirection.Ltr,
-                                        density
-                                    )
-                                    drawOutline(
-                                        outline = outline,
-                                        color = Color.DarkGray.copy(alpha = 0.08f),
-                                        style = Stroke(width = 6f)
-                                    )
-                                    drawOutline(
-                                        outline = outline,
-                                        color = Color.DarkGray.copy(alpha = 0.4f),
-                                        style = Stroke(width = 6f),
-                                        blendMode = BlendMode.Overlay
-                                    )
-                                }
-                            }
-                    )
+                        }
+                )
             }
         }
         Spacer(modifier = Modifier.width(15.dp))

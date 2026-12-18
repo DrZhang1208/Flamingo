@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.pager.rememberPagerState
+import yos.music.player.ui.pages.rememberMainTabState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -52,9 +53,15 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dev.chrisbanes.haze.HazeState
+import yos.music.liquidglass.LiquidGlassConfig
+import yos.music.liquidglass.LiquidGlassOverlayHost
+import yos.music.liquidglass.LocalLiquidGlassBackdrop
+import yos.music.liquidglass.LocalLiquidGlassConfig
+import yos.music.liquidglass.LocalLiquidGlassOverlayHost
+import yos.music.liquidglass.rememberLiquidGlassBackdropState
+import yos.music.liquidglass.rememberLiquidGlassOverlayHostState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -186,10 +193,18 @@ class MainActivity : ComponentActivity() {
                     val route = rememberSaveable(key = "MainActivity_route") {
                         mutableStateOf(UI.HomePage)
                     }
-                    // 记录当前路线
-                    YosWrapper {
-                        val backstackEntry = navController.currentBackStackEntryAsState()
-                        route.value = backstackEntry.value?.destination?.route ?: UI.HomePage
+                    // 通过 OnDestinationChangedListener 同步路由，避免在组合阶段写 State 触发额外重组
+                    DisposableEffect(navController) {
+                        val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, _ ->
+                            val nextRoute = destination.route ?: UI.HomePage
+                            if (route.value != nextRoute) {
+                                route.value = nextRoute
+                            }
+                        }
+                        navController.addOnDestinationChangedListener(listener)
+                        onDispose {
+                            navController.removeOnDestinationChangedListener(listener)
+                        }
                     }
 
                     // 显示控制区域
@@ -210,6 +225,20 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val hazeState = remember { HazeState() }
+                    // Bake the shared AppNavHost backdrop once per frame into an offscreen texture
+                    // so MiniPlayer, BottomDock, and FloatingPopupMenu sample it instead of replaying
+                    // the full NavHost display list 4-5x during scrolls and route transitions.
+                    val glassBackdropState = rememberLiquidGlassBackdropState(
+                        compositingStrategy = LayerCompositingStrategy.Offscreen
+                    )
+                    val overlayHostState = rememberLiquidGlassOverlayHostState()
+                    val glassMode = SettingsLibrary.liquidGlassRenderMode
+                    val glassConfig = remember(glassMode) {
+                        LiquidGlassConfig(
+                            enabled = glassMode.isLiquidGlass,
+                            quality = glassMode.quality
+                        )
+                    }
 
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
@@ -245,9 +274,14 @@ class MainActivity : ComponentActivity() {
                     val nowLabel = rememberSaveable(key = "MainActivity_nowLabel") {
                         mutableStateOf(defaultHome)
                     }
-                    val pagerState = rememberPagerState(pageCount = { 2 })
+                    val tabState = rememberMainTabState()
 
                     // 主界面
+                    CompositionLocalProvider(
+                        LocalLiquidGlassConfig provides glassConfig,
+                        LocalLiquidGlassBackdrop provides glassBackdropState,
+                        LocalLiquidGlassOverlayHost provides overlayHostState
+                    ) {
                     YosWrapper {
                         // 形状值在动画期间不变，提到层外避免每帧新建实例触发 outline 重算
                         val mainCardShape = remember(screenCorner) {
@@ -277,10 +311,15 @@ class MainActivity : ComponentActivity() {
                                     scaleX = thisMainContainerCardScale
                                     scaleY = thisMainContainerCardScale
 
-                                    // 合成策略全程保持 Offscreen，仅在展开时追加圆角裁剪：
-                                    // 收起结束帧若从 Offscreen 切回 ModulateAlpha，会连带
-                                    // 底栏 haze 模糊层的合成结果跳变一帧（表现为底栏透明度闪没）
-                                    compositingStrategy = CompositingStrategy.Offscreen
+                                    // 仅传统 haze 模式或播放页展开过渡期需要整屏 Offscreen：
+                                    // 传统 haze 在收起结束帧切回时底栏模糊会闪一帧；液态玻璃模式
+                                    // 静止时使用 Auto 避免每帧拷贝整屏离屏纹理。
+                                    val useLegacyHaze = glassMode == yos.music.liquidglass.LiquidGlassRenderMode.LEGACY_BLUR
+                                    compositingStrategy = if (useLegacyHaze || sheetState.progress > 0f) {
+                                        CompositingStrategy.Offscreen
+                                    } else {
+                                        CompositingStrategy.Auto
+                                    }
 
                                     if (!sheetState.barShowCorner) {
                                         alpha = 0f
@@ -302,8 +341,9 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     AppNavHost(
                                         navController = navController,
-                                        pagerState = pagerState,
+                                        tabState = tabState,
                                         hazeState = hazeState,
+                                        glassBackdropState = glassBackdropState,
                                         isLandscapeNow = isLandscapeNow,
                                         landscapeRailInset = landscapeRailInset,
                                         onLabelChange = { nowLabel.value = it }
@@ -311,10 +351,11 @@ class MainActivity : ComponentActivity() {
 
                                     MainNavigationChrome(
                                         navController = navController,
-                                        pagerState = pagerState,
+                                        tabState = tabState,
                                         route = route,
                                         nowLabel = nowLabel,
                                         hazeState = hazeState,
+                                        glassBackdropState = glassBackdropState,
                                         sheetState = sheetState,
                                         isLandscapeNow = isLandscapeNow,
                                         landscapeRailInset = landscapeRailInset,
@@ -353,8 +394,12 @@ class MainActivity : ComponentActivity() {
                         navController = navController,
                         playerOpenSpec = playerOpenSpec,
                         playerDragSpec = playerDragSpec,
-                        navSpec = navSpec
+                        navSpec = navSpec,
+                        glassBackdropState = glassBackdropState
                     )
+
+                    LiquidGlassOverlayHost(state = overlayHostState)
+                    }
             }
         }
     }

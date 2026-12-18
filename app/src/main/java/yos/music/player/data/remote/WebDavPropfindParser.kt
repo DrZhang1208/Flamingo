@@ -30,9 +30,25 @@ internal object WebDavPropfindParser {
         val isCollection: Boolean
     )
 
-    fun parse(xml: String, parentPath: String, selfPath: String = ""): List<RemoteFile> {
-        val entries = runCatching { parseDom(xml) }.getOrNull() ?: parseRegex(xml)
-        return toRemoteFiles(entries, parentPath, selfPath)
+    data class ParseResult(
+        val files: List<RemoteFile>,
+        val isValidMultistatus: Boolean
+    )
+
+    private data class ParsedEntries(
+        val entries: List<Entry>,
+        val isMultistatus: Boolean
+    )
+
+    fun parse(xml: String, parentPath: String, selfPath: String = ""): List<RemoteFile> =
+        parseDetailed(xml, parentPath, selfPath).files
+
+    fun parseDetailed(xml: String, parentPath: String, selfPath: String = ""): ParseResult {
+        val parsed = runCatching { parseDom(xml) }.getOrNull() ?: parseRegex(xml)
+        return ParseResult(
+            files = toRemoteFiles(parsed.entries, parentPath, selfPath),
+            isValidMultistatus = parsed.isMultistatus
+        )
     }
 
     private fun toRemoteFiles(entries: List<Entry>, parentPath: String, selfPath: String): List<RemoteFile> {
@@ -72,7 +88,7 @@ internal object WebDavPropfindParser {
 
     // ---- DOM ----
 
-    private fun parseDom(xml: String): List<Entry> {
+    private fun parseDom(xml: String): ParsedEntries {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             isExpandEntityReferences = false
@@ -82,10 +98,14 @@ internal object WebDavPropfindParser {
         }
         val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xml.trim())))
         val out = mutableListOf<Entry>()
+        val rootLocal = doc.documentElement?.let(::localName)
+        var hasMultistatusTag = rootLocal == "multistatus"
         val all = doc.getElementsByTagName("*")
         for (i in 0 until all.length) {
             val el = all.item(i) as? Element ?: continue
-            if (localName(el) != "response") continue
+            val name = localName(el)
+            if (name == "multistatus") hasMultistatusTag = true
+            if (name != "response") continue
             val href = firstText(el, "href") ?: continue
             val resourceType = firstElement(el, "resourcetype")
             val isCollection = (resourceType != null && firstElement(resourceType, "collection") != null) ||
@@ -100,7 +120,7 @@ internal object WebDavPropfindParser {
                 )
             )
         }
-        return out
+        return ParsedEntries(entries = out, isMultistatus = hasMultistatusTag || out.isNotEmpty())
     }
 
     private fun localName(node: Node): String =
@@ -120,8 +140,9 @@ internal object WebDavPropfindParser {
 
     // ---- 正则降级（XML 不合法时） ----
 
-    private fun parseRegex(xml: String): List<Entry> {
+    private fun parseRegex(xml: String): ParsedEntries {
         val out = mutableListOf<Entry>()
+        val multistatus = Regex("<(?:[\\w.-]+:)?multistatus(?:\\s[^>]*)?/?>", RegexOption.IGNORE_CASE)
         val open = Regex("<(?:[\\w.-]+:)?response(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
         val close = Regex("</(?:[\\w.-]+:)?response\\s*>", RegexOption.IGNORE_CASE)
         val collection = Regex("<(?:[\\w.-]+:)?collection(?:\\s[^>]*)?/?>", RegexOption.IGNORE_CASE)
@@ -143,7 +164,7 @@ internal object WebDavPropfindParser {
                 )
             )
         }
-        return out
+        return ParsedEntries(entries = out, isMultistatus = out.isNotEmpty() || multistatus.containsMatchIn(xml))
     }
 
     private fun regexTag(xml: String, tag: String): String? {

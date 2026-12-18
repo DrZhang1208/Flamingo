@@ -40,11 +40,6 @@ fun Home(
         // 下方依次是最近播放/最近专辑
         Title(
             title = stringResource(id = R.string.page_home_title),
-            // 横屏设置入口在侧栏，右上角头像仅竖屏保留
-            rightIcon = if (isLandscape()) null else CupertinoIcons.Default.PersonCropCircle,
-            onRightIcon = {
-                navController.toUI(UI.Settings.Main)
-            },
             content = {
                 if (songs.isNotEmpty() || (SettingsLibrary.ListenHistory && listenStats != null)) {
                     item("home_top_row") {
@@ -93,10 +88,6 @@ fun Home(
 
     Title(
         title = stringResource(id = R.string.page_home_title),
-        rightIcon = CupertinoIcons.Default.PersonCropCircle,
-        onRightIcon = {
-            navController.toUI(UI.Settings.Main)
-        },
         content = {
             if (songs.isNotEmpty()) {
                 item("HomeQuickEntries") {

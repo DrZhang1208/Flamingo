@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Shader
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.hazeChild
+import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.player.R
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
@@ -51,8 +53,9 @@ internal fun LyricTranslationButton(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    // 播放页背景的 haze 源：未激活底与去除人声控件同款透玻璃
-    hazeState: HazeState
+    // 播放页背景的 haze 源（传统模糊降级用）与液态玻璃源
+    hazeState: HazeState? = null,
+    glassBackdropState: LiquidGlassBackdropState? = null
 ) {
     val activeProgress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
@@ -84,7 +87,7 @@ internal fun LyricTranslationButton(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = 1f - activeProgress }
-                    .then(toolButtonHazeStyle(hazeState))
+                    .then(toolButtonGlassModifier(hazeState, glassBackdropState, shape))
             )
         }
         Canvas(Modifier.fillMaxSize()) {
@@ -122,6 +125,24 @@ internal fun LyricTranslationButton(
             }
         }
     }
+}
+
+/**
+ * 歌词工具按钮共用的磨砂材质修饰符：
+ * - 播放页按钮不使用液态玻璃特效，统一走 Haze 实时模糊；
+ * - 无背景源（如独立组件测试）时回退为 10% 白底。
+ */
+@Suppress("UNUSED_PARAMETER")
+@Composable
+internal fun toolButtonGlassModifier(
+    hazeState: HazeState?,
+    glassBackdropState: LiquidGlassBackdropState?,
+    shape: Shape = YosRoundedCornerShape(roundSize = 10.dp)
+): Modifier {
+    if (hazeState != null) {
+        return toolButtonHazeStyle(hazeState)
+    }
+    return Modifier.background(Color.White.copy(alpha = 0.10f), shape)
 }
 
 /** 歌词工具按钮共用的磨砂样式：透玻璃——实时模糊按钮背后的播放页背景，

@@ -19,11 +19,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -35,8 +37,13 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
@@ -86,13 +93,78 @@ internal val DefaultParabolaScrollEasing: (currentOffset: Float, newOffset: Floa
     @Composable
         get() {
         val density = LocalDensity.current.density
-        return { currentOffset, newOffset ->
-            parabolaScrollEasing(currentOffset, newOffset, density = density)
+        return remember(density) {
+            { currentOffset, newOffset ->
+                parabolaScrollEasing(currentOffset, newOffset, density = density)
+            }
         }
     }
 
-internal const val OutBoundSpringStiff = 150f
-internal const val OutBoundSpringDamp = 0.86f
+internal const val OutBoundSpringStiff = 260f
+internal const val OutBoundSpringDamp = Spring.DampingRatioNoBouncy
+internal const val MinFlingStopVelocity = 35f
+internal const val OverscrollVisibilityThreshold = 1f
+
+/**
+ * Coordinates tap-through detached inertial flinging with [overScrollVertical]/[overScrollHorizontal]:
+ * - Keeps passive fling deceleration outside `ScrollableState.scroll`, so tapping an item during
+ *   a fling stops the list immediately AND delivers the tap to child `clickable` on the first press.
+ * - Bridges leftover boundary velocity cleanly into the rubber-band overscroll bounce.
+ */
+@Stable
+class OverscrollController internal constructor(
+    private val scope: CoroutineScope
+) {
+    private var flingJob: Job? = null
+    internal var onBoundaryFling: ((Float) -> Unit)? = null
+
+    fun cancelFling() {
+        flingJob?.cancel()
+        flingJob = null
+    }
+
+    internal fun startDetachedFling(
+        initialVelocity: Float,
+        decaySpec: DecayAnimationSpec<Float>,
+        getScrollState: () -> ScrollableState
+    ) {
+        cancelFling()
+        flingJob = scope.launch {
+            var velocityLeft = initialVelocity
+            var lastValue = 0f
+            var hitBoundary = false
+            AnimationState(
+                initialValue = 0f,
+                initialVelocity = initialVelocity
+            ).animateDecay(decaySpec) {
+                val state = getScrollState()
+                val delta = value - lastValue
+                val consumed = state.dispatchRawDelta(delta)
+                lastValue = value
+                velocityLeft = this.velocity
+                val cannotConsumeMore = !(velocityLeft < 0f && state.canScrollBackward ||
+                    velocityLeft > 0f && state.canScrollForward)
+                if (abs(delta - consumed) > 0.5f || cannotConsumeMore) {
+                    hitBoundary = true
+                    cancelAnimation()
+                } else if (abs(velocityLeft) < MinFlingStopVelocity) {
+                    velocityLeft = 0f
+                    cancelAnimation()
+                }
+            }
+            if (hitBoundary && abs(velocityLeft) >= MinFlingStopVelocity) {
+                // ScrollableState positive velocity scrolls content upward (negative screen translationY)
+                onBoundaryFling?.invoke(-velocityLeft)
+            }
+        }
+    }
+}
+
+@Composable
+fun rememberOverscrollController(): OverscrollController {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { OverscrollController(scope) }
+}
 
 /**
  * @see overScrollOutOfBound
@@ -102,12 +174,14 @@ fun Modifier.overScrollVertical(
     scrollEasing: ((currentOffset: Float, newOffset: Float) -> Float)? = null,
     springStiff: Float = OutBoundSpringStiff,
     springDamp: Float = OutBoundSpringDamp,
+    controller: OverscrollController? = null,
 ): Modifier = overScrollOutOfBound(
     isVertical = true,
-    nestedScrollToParent,
-    scrollEasing,
-    springStiff,
-    springDamp
+    nestedScrollToParent = nestedScrollToParent,
+    scrollEasing = scrollEasing,
+    springStiff = springStiff,
+    springDamp = springDamp,
+    controller = controller,
 )
 
 /**
@@ -118,12 +192,14 @@ fun Modifier.overScrollHorizontal(
     scrollEasing: ((currentOffset: Float, newOffset: Float) -> Float)? = null,
     springStiff: Float = OutBoundSpringStiff,
     springDamp: Float = OutBoundSpringDamp,
+    controller: OverscrollController? = null,
 ): Modifier = overScrollOutOfBound(
     isVertical = false,
-    nestedScrollToParent,
-    scrollEasing,
-    springStiff,
-    springDamp
+    nestedScrollToParent = nestedScrollToParent,
+    scrollEasing = scrollEasing,
+    springStiff = springStiff,
+    springDamp = springDamp,
+    controller = controller,
 )
 
 /**
@@ -149,6 +225,7 @@ fun Modifier.overScrollOutOfBound(
     scrollEasing: ((currentOffset: Float, newOffset: Float) -> Float)?,
     springStiff: Float = OutBoundSpringStiff,
     springDamp: Float = OutBoundSpringDamp,
+    controller: OverscrollController? = null,
 ): Modifier = composed {
     val nestedScrollToParent by rememberUpdatedState(nestedScrollToParent)
     val scrollEasing by rememberUpdatedState(scrollEasing ?: DefaultParabolaScrollEasing)
@@ -156,26 +233,62 @@ fun Modifier.overScrollOutOfBound(
     val springDamp by rememberUpdatedState(springDamp)
     val isVertical by rememberUpdatedState(isVertical)
     val dispatcher = remember { NestedScrollDispatcher() }
+    val bounceScope = rememberCoroutineScope()
     var offset by remember { mutableFloatStateOf(0f) }
 
     val nestedConnection = remember {
         object : NestedScrollConnection {
-            /**
-             * If the offset is less than this value, we consider the animation to end.
-             */
-            val visibilityThreshold = 0.5f
-            lateinit var lastFlingAnimator: Animatable<Float, AnimationVector1D>
+            val visibilityThreshold = OverscrollVisibilityThreshold
+            var lastFlingAnimator: Animatable<Float, AnimationVector1D>? = null
+            var bounceJob: Job? = null
+
+            fun stopBounce() {
+                bounceJob?.cancel()
+                bounceJob = null
+                val animator = lastFlingAnimator
+                if (animator != null && animator.isRunning) {
+                    bounceScope.launch { animator.stop() }
+                }
+            }
+
+            fun launchBoundaryBounce(initialVelocity: Float) {
+                if (abs(offset) < visibilityThreshold && abs(initialVelocity) < MinFlingStopVelocity) {
+                    offset = 0f
+                    return
+                }
+                bounceJob?.cancel()
+                val direction = when {
+                    abs(offset) >= visibilityThreshold -> sign(offset)
+                    else -> sign(initialVelocity)
+                }
+                bounceJob = bounceScope.launch {
+                    val animator = Animatable(offset).apply {
+                        when {
+                            direction > 0f -> updateBounds(lowerBound = 0f)
+                            direction < 0f -> updateBounds(upperBound = 0f)
+                        }
+                    }
+                    lastFlingAnimator = animator
+                    animator.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(springDamp, springStiff, visibilityThreshold),
+                        initialVelocity = initialVelocity
+                    ) {
+                        offset = scrollEasing(offset, value - offset)
+                    }
+                    if (abs(offset) <= visibilityThreshold) {
+                        offset = 0f
+                    }
+                }
+            }
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Found fling behavior in the wrong direction.
                 if (source != NestedScrollSource.UserInput) {
                     return dispatcher.dispatchPreScroll(available, source)
                 }
-                if (::lastFlingAnimator.isInitialized && lastFlingAnimator.isRunning) {
-                    dispatcher.coroutineScope.launch {
-                        lastFlingAnimator.stop()
-                    }
-                }
+                controller?.cancelFling()
+                stopBounce()
                 val realAvailable = when {
                     nestedScrollToParent -> available - dispatcher.dispatchPreScroll(
                         available,
@@ -233,7 +346,10 @@ fun Modifier.overScrollOutOfBound(
 
                     else -> available
                 }
-                offset = scrollEasing(offset, if (isVertical) realAvailable.y else realAvailable.x)
+                val realDelta = if (isVertical) realAvailable.y else realAvailable.x
+                if (realDelta != 0f) {
+                    offset = scrollEasing(offset, realDelta)
+                }
                 return if (isVertical) {
                     Offset(x = available.x - realAvailable.x, y = available.y)
                 } else {
@@ -242,9 +358,7 @@ fun Modifier.overScrollOutOfBound(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (::lastFlingAnimator.isInitialized && lastFlingAnimator.isRunning) {
-                    lastFlingAnimator.stop()
-                }
+                stopBounce()
                 val parentConsumed = when {
                     nestedScrollToParent -> dispatcher.dispatchPreFling(available)
                     else -> Velocity.Zero
@@ -253,13 +367,14 @@ fun Modifier.overScrollOutOfBound(
                 var leftVelocity = if (isVertical) realAvailable.y else realAvailable.x
 
                 if (abs(offset) >= visibilityThreshold && sign(leftVelocity) != sign(offset)) {
-                    lastFlingAnimator = Animatable(offset).apply {
+                    val animator = Animatable(offset).apply {
                         when {
                             leftVelocity < 0 -> updateBounds(lowerBound = 0f)
                             leftVelocity > 0 -> updateBounds(upperBound = 0f)
                         }
                     }
-                    leftVelocity = lastFlingAnimator.animateTo(
+                    lastFlingAnimator = animator
+                    leftVelocity = animator.animateTo(
                         0f,
                         spring(springDamp, springStiff, visibilityThreshold),
                         leftVelocity
@@ -283,15 +398,9 @@ fun Modifier.overScrollOutOfBound(
 
                     else -> available
                 }
-
-                lastFlingAnimator = Animatable(offset)
-                lastFlingAnimator.animateTo(
-                    0f,
-                    spring(springDamp, springStiff, visibilityThreshold),
-                    if (isVertical) realAvailable.y else realAvailable.x
-                ) {
-                    offset = scrollEasing(offset, value - offset)
-                }
+                val initialVelocity = if (isVertical) realAvailable.y else realAvailable.x
+                // 异步执行弹性回弹，立即释放 Scrollable 的 fling 锁定，避免回弹尾段吞掉首次点击
+                launchBoundaryBounce(initialVelocity)
                 return if (isVertical) {
                     Velocity(x = available.x - realAvailable.x, y = available.y)
                 } else {
@@ -301,7 +410,37 @@ fun Modifier.overScrollOutOfBound(
         }
     }
 
+    DisposableEffect(controller, nestedConnection) {
+        if (controller != null) {
+            controller.onBoundaryFling = { velocity ->
+                nestedConnection.launchBoundaryBounce(velocity)
+            }
+        }
+        onDispose {
+            if (controller != null) {
+                controller.onBoundaryFling = null
+            }
+        }
+    }
+
     this
+        .then(
+            if (controller != null) {
+                Modifier.pointerInput(controller) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press) {
+                                // 按下瞬间停止惯性滑行但不消费事件，使滑动中可直接触发首击
+                                controller.cancelFling()
+                            }
+                        }
+                    }
+                }
+            } else {
+                Modifier
+            }
+        )
         .clipToBounds()
         .nestedScroll(nestedConnection, dispatcher)
         .graphicsLayer {
@@ -311,14 +450,16 @@ fun Modifier.overScrollOutOfBound(
 
 /**
  * You should use it with [overScrollVertical]
- * @param decaySpec You can use instead [rememberSplineBasedDecay]
+ * @param decaySpec Defaults to [rememberSplineBasedDecay] for a crisp Android/iOS deceleration curve without a long sub-pixel tail
+ * @param controller Optional [OverscrollController] shared with [overScrollVertical]/[overScrollHorizontal] to enable tap-through during flings
  * @param getScrollState Pass in your [ScrollableState], for [LazyColumn]/[LazyRow] , it's [LazyListState]
  */
 @Composable
 fun rememberOverscrollFlingBehavior(
-    decaySpec: DecayAnimationSpec<Float> = exponentialDecay(),
+    decaySpec: DecayAnimationSpec<Float> = rememberSplineBasedDecay(),
+    controller: OverscrollController? = null,
     getScrollState: () -> ScrollableState,
-): FlingBehavior = remember(decaySpec, getScrollState) {
+): FlingBehavior = remember(decaySpec, controller, getScrollState) {
     object : FlingBehavior {
         /**
          * - We should check it every frame of fling
@@ -336,7 +477,18 @@ fun rememberOverscrollFlingBehavior(
             if (initialVelocity.canNotBeConsumed) {
                 return initialVelocity
             }
-            return if (abs(initialVelocity) > 1f) {
+            if (controller != null) {
+                if (abs(initialVelocity) >= MinFlingStopVelocity) {
+                    controller.startDetachedFling(
+                        initialVelocity = initialVelocity,
+                        decaySpec = decaySpec,
+                        getScrollState = getScrollState
+                    )
+                    return 0f
+                }
+                return initialVelocity
+            }
+            return if (abs(initialVelocity) >= MinFlingStopVelocity) {
                 var velocityLeft = initialVelocity
                 var lastValue = 0f
                 AnimationState(
@@ -347,8 +499,11 @@ fun rememberOverscrollFlingBehavior(
                     val consumed = scrollBy(delta)
                     lastValue = value
                     velocityLeft = this.velocity
-                    // avoid rounding errors and stop if anything is unconsumed
+                    // avoid rounding errors and stop if anything is unconsumed or velocity is visually stopped
                     if (abs(delta - consumed) > 0.5f || velocityLeft.canNotBeConsumed) {
+                        cancelAnimation()
+                    } else if (abs(velocityLeft) < MinFlingStopVelocity) {
+                        velocityLeft = 0f
                         cancelAnimation()
                     }
                 }

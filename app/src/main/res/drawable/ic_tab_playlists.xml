@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Three rounded playlist lines -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M3.5,6.25C3.5,5.56 4.06,5 4.75,5H13.75C14.44,5 15,5.56 15,6.25C15,6.94 14.44,7.5 13.75,7.5H4.75C4.06,7.5 3.5,6.94 3.5,6.25Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M3.5,11.25C3.5,10.56 4.06,10 4.75,10H13.75C14.44,10 15,10.56 15,11.25C15,11.94 14.44,12.5 13.75,12.5H4.75C4.06,12.5 3.5,11.94 3.5,11.25Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M3.5,16.25C3.5,15.56 4.06,15 4.75,15H10.25C10.94,15 11.5,15.56 11.5,16.25C11.5,16.94 10.94,17.5 10.25,17.5H4.75C4.06,17.5 3.5,16.94 3.5,16.25Z" />
+    <!-- Crisp music note accent -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M16.5,14.85V7.15C16.5,6.55 16.92,6.04 17.51,5.91L20.36,5.28C21.02,5.14 21.65,5.64 21.65,6.32V8.42C21.65,8.88 21.33,9.28 20.88,9.38L18.45,9.92V16.25C18.45,18.04 16.95,19.45 15.05,19.45C13.45,19.45 12.25,18.42 12.25,17.05C12.25,15.65 13.42,14.62 15.05,14.62C15.58,14.62 16.08,14.7 16.5,14.85Z" />
+</vector>

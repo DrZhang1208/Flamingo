@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -58,6 +59,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import yos.music.liquidglass.LiquidGlassIconButton
+import yos.music.liquidglass.LiquidGlassPillButton
+import yos.music.liquidglass.LocalLiquidGlassConfig
+import yos.music.liquidglass.liquidGlassSource
+import yos.music.liquidglass.rememberLiquidGlassBackdropState
+import yos.music.player.R
+import yos.music.player.ui.theme.isFlamingoInDarkMode
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -194,11 +202,17 @@ private fun SongMetadataEditScreen(
         onDispose { current?.releaseIfNotUploading() }
     }
 
+    val isDark = isFlamingoInDarkMode()
+    val glassEnabled = LocalLiquidGlassConfig.current.enabled
+    val pageBgColor = MaterialTheme.colorScheme.secondary
+    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+    val metadataBackdropState = rememberLiquidGlassBackdropState()
+
     Box(
         Modifier
             .fillMaxSize()
             // 使用分组表单页中性底色（浅色 #F2F1F6 / 深色 #000002），使浅色与深色模式下的白色/深灰圆角卡片与输入框同样清晰分明
-            .background(MaterialTheme.colorScheme.secondary)
+            .background(pageBgColor)
             .clickable(remember { MutableInteractionSource() }, null) {} // 拦截底层点击穿透
     ) {
         Column(
@@ -208,29 +222,47 @@ private fun SongMetadataEditScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .imePadding()
         ) {
-            // 独立页面顶栏
+            // 独立页面顶栏（液态玻璃模式下返回与保存按钮均采用悬浮液态玻璃按钮）
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable(enabled = !saving, onClick = onClose),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        tint = Color.Black withNight Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                if (glassEnabled) {
+                    LiquidGlassIconButton(
+                        onClick = onClose,
+                        enabled = !saving,
+                        backdrop = metadataBackdropState,
+                        isDark = isDark,
+                        size = 40.dp,
+                        surfaceContainer = surfaceContainer
+                    ) {
+                        Icon(
+                            painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_back),
+                            contentDescription = "返回",
+                            tint = Color(0xFF141416) withNight Color.White,
+                            modifier = Modifier.size(16.5.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(enabled = !saving, onClick = onClose),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            tint = Color.Black withNight Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
-                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(
                         text = "编辑信息",
                         fontSize = 17.sp,
@@ -247,25 +279,58 @@ private fun SongMetadataEditScreen(
                     )
                 }
                 if (session != null && saveAction != null) {
-                    Box(
-                        Modifier
-                            .padding(end = 6.dp)
-                            .clip(YosRoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (saving) 0.5f else 1f))
-                            .clickable(enabled = !saving) { saveAction?.invoke() }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (saving) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                        } else {
-                            Text("保存", fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                    if (glassEnabled) {
+                        LiquidGlassPillButton(
+                            onClick = { saveAction?.invoke() },
+                            enabled = !saving,
+                            backdrop = metadataBackdropState,
+                            isDark = isDark,
+                            height = 38.dp,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            surfaceContainer = surfaceContainer,
+                            tintColor = MaterialTheme.colorScheme.primary
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            } else {
+                                Text("保存", fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .padding(end = 2.dp)
+                                .clip(YosRoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (saving) 0.5f else 1f))
+                                .clickable(enabled = !saving) { saveAction?.invoke() }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            } else {
+                                Text("保存", fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
             }
 
             // 内容区
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassSource(
+                                state = metadataBackdropState,
+                                backgroundColor = pageBgColor
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
             val activeSession = session
             when {
                 errorMessage != null -> {
@@ -296,6 +361,7 @@ private fun SongMetadataEditScreen(
                         scope = scope
                     )
                 }
+            }
             }
         }
     }

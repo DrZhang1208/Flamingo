@@ -17,6 +17,10 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
     private var convertedInput = AudioProcessor.EMPTY_BUFFER
     private var generation = 0L
     private var configured = false
+    private var configuredSampleRate = 0
+    private var configuredChannelCount = 0
+    private var pendingNativeReconfigure = false
+    private var nativePipelineUsed = false
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         Log.i(
@@ -28,6 +32,10 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
             inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount !in 1..2
         ) {
             configured = false
+            configuredSampleRate = 0
+            configuredChannelCount = 0
+            pendingNativeReconfigure = false
+            nativePipelineUsed = false
             Log.w(TAG, "unsupported input format: $inputAudioFormat")
             VocalSeparationController.reportAvailable(false)
             return AudioProcessor.AudioFormat.NOT_SET
@@ -37,13 +45,29 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
         }.onFailure { Log.e(TAG, "Unable to create MSS engine", it) }.getOrNull().also {
             nativeBridge = it
         }
-        configured = bridge?.isCreated == true &&
-            bridge.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+        val formatChanged =
+            configuredSampleRate != inputAudioFormat.sampleRate ||
+                configuredChannelCount != inputAudioFormat.channelCount
+        if (bridge == null || !bridge.isCreated) {
+            configured = false
+            pendingNativeReconfigure = false
+        } else if (!configured) {
+            // 首次配置尚无在播旧流，直接初始化并同步 generation，避免 nativeConfigure 自增导致失配
+            configured = applyNativeConfigure(bridge, inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+            pendingNativeReconfigure = false
+        } else if (formatChanged) {
+            // 切歌/无缝衔接期间 DefaultAudioSink 可能在旧流尚未 drain 完时提前调用 onConfigure，
+            // 延后至 onFlush 真正切换生效格式时再重配底层重采样器与 generation，避免打断旧流。
+            pendingNativeReconfigure = true
+        } else {
+            pendingNativeReconfigure = false
+        }
         Log.i(
             TAG,
             "configure result created=${bridge?.isCreated} configured=$configured " +
-                "status=${bridge?.status} failure=${bridge?.failureReason} " +
-                "gpu=${bridge?.gpuBackendStatus()} backend=${bridge?.inferenceBackend()}"
+                "deferred=$pendingNativeReconfigure status=${bridge?.status} " +
+                "failure=${bridge?.failureReason} gpu=${bridge?.gpuBackendStatus()} " +
+                "backend=${bridge?.inferenceBackend()}"
         )
         VocalSeparationController.reportAvailable(
             configured,
@@ -61,7 +85,16 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
             copyPassthrough(inputBuffer)
             return
         }
-        syncControl(bridge)
+        val state = VocalSeparationController.state.value
+        // 未启用人声分离且无需排空上一轮原生管线时直接直通，避免每帧加锁、PCM 转换及潜在阻塞
+        if (!state.enabled && !nativePipelineUsed) {
+            copyPassthrough(inputBuffer)
+            return
+        }
+        if (state.enabled) {
+            nativePipelineUsed = true
+        }
+        bridge.setControl(state.enabled, state.vocalGain, state.accompanimentGain)
         val bytesPerFrame = inputAudioFormat.bytesPerFrame
         val frameCount = minOf(inputBuffer.remaining() / bytesPerFrame, MAX_FRAMES)
         if (frameCount <= 0) return
@@ -72,39 +105,70 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
         val pcm16Input = convertInputToPcm16(nativeInput, frameCount)
         val accepted = bridge.queueInput(pcm16Input, frameCount, generation).coerceAtMost(frameCount)
         if (accepted < 0) {
+            if (!state.enabled) nativePipelineUsed = false
             copyPassthrough(inputBuffer)
             checkStatus(bridge)
             return
         }
         if (accepted > 0) inputBuffer.position(start + accepted * bytesPerFrame)
         drainNativeOutput(bridge)
+        if (accepted == 0 && !hasPendingOutput() && !state.enabled) {
+            // 防御兜底：禁用态下若底层既未消费也无输出，立即直通，避免 DefaultAudioSink.processBuffers 自旋
+            nativePipelineUsed = false
+            copyPassthrough(inputBuffer)
+        }
         checkStatus(bridge)
     }
 
     override fun getOutput(): ByteBuffer {
         val pending = super.getOutput()
         if (pending.hasRemaining()) return pending
-        nativeBridge?.takeIf { configured }?.let(::drainNativeOutput)
+        if (nativePipelineUsed) {
+            nativeBridge?.takeIf { configured }?.let(::drainNativeOutput)
+        }
         return super.getOutput()
     }
 
-    override fun isEnded(): Boolean = super.isEnded() && (nativeBridge?.isDrained != false)
+    override fun isEnded(): Boolean =
+        super.isEnded() && (!nativePipelineUsed || nativeBridge?.isDrained != false)
 
     override fun onQueueEndOfStream() {
-        nativeBridge?.queueEndOfStream()
+        if (nativePipelineUsed) {
+            nativeBridge?.queueEndOfStream()
+        }
     }
 
-    override fun onFlush() {
-        generation++
-        nativeBridge?.flush(generation)
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        nativePipelineUsed = false
+        val bridge = nativeBridge
+        if (bridge != null && bridge.isCreated &&
+            inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount in 1..2 &&
+            (pendingNativeReconfigure || !configured ||
+                configuredSampleRate != inputAudioFormat.sampleRate ||
+                configuredChannelCount != inputAudioFormat.channelCount)
+        ) {
+            configured = applyNativeConfigure(bridge, inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+            pendingNativeReconfigure = false
+            if (configured) {
+                ensureNativeOutput(inputAudioFormat.channelCount)
+            }
+        } else {
+            generation++
+            bridge?.flush(generation)
+        }
         VocalSeparationController.state.value.let { state ->
             if (configured) VocalSeparationController.reportAvailable(true, state.usingGpu)
+            else VocalSeparationController.reportAvailable(false)
         }
     }
 
     override fun onReset() {
         generation++
         configured = false
+        configuredSampleRate = 0
+        configuredChannelCount = 0
+        pendingNativeReconfigure = false
+        nativePipelineUsed = false
         nativeBridge?.close()
         nativeBridge = null
         nativeOutput = AudioProcessor.EMPTY_BUFFER
@@ -112,9 +176,19 @@ class MssAudioProcessor(context: Context) : BaseAudioProcessor() {
         VocalSeparationController.reportAvailable(false)
     }
 
-    private fun syncControl(bridge: MssNativeBridge) {
-        val state = VocalSeparationController.state.value
-        bridge.setControl(state.enabled, state.vocalGain, state.accompanimentGain)
+    private fun applyNativeConfigure(bridge: MssNativeBridge, sampleRate: Int, channelCount: Int): Boolean {
+        val ok = bridge.configure(sampleRate, channelCount)
+        if (ok) {
+            configuredSampleRate = sampleRate
+            configuredChannelCount = channelCount
+            // nativeConfigure 内部会把底层 generation 自增 1；立刻显式 flush 同步双方代数，杜绝失配返回 0
+            generation++
+            bridge.flush(generation)
+        } else {
+            configuredSampleRate = 0
+            configuredChannelCount = 0
+        }
+        return ok
     }
 
     private fun checkStatus(bridge: MssNativeBridge) {

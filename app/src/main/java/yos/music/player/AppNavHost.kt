@@ -6,10 +6,7 @@ package yos.music.player
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -19,16 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -52,13 +48,20 @@ import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
-import kotlinx.coroutines.launch
+import androidx.compose.material3.MaterialTheme
+import yos.music.liquidglass.LiquidGlassBackdropState
+import yos.music.liquidglass.LiquidGlassRenderMode
+import yos.music.liquidglass.liquidGlassSource
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.ui.NavigationTransitions
 import yos.music.player.ui.UI
 import yos.music.player.ui.UI.Settings.Companion.ExoplayerSetting
+import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.pages.HomeNav
 import yos.music.player.ui.pages.ListenStatsPage
+import yos.music.player.ui.pages.MainTabIndex
+import yos.music.player.ui.pages.MainTabState
 import yos.music.player.ui.pages.library.Library
 import yos.music.player.ui.pages.library.LibrarySectionPane
 import yos.music.player.ui.pages.library.NormalMusic
@@ -67,6 +70,7 @@ import yos.music.player.ui.pages.library.albums.LocalAlbums
 import yos.music.player.ui.pages.library.artists.ArtistInfo
 import yos.music.player.ui.pages.library.artists.LocalArtists
 import yos.music.player.ui.pages.library.playlists.PlayLists
+import yos.music.player.ui.pages.settings.DownloadAndCache
 import yos.music.player.ui.pages.settings.Settings
 import yos.music.player.ui.pages.settings.audio.exoPlayer.ExoPlayerSettings
 import yos.music.player.ui.pages.settings.audio.exoPlayer.MediaCodec
@@ -79,6 +83,7 @@ import yos.music.player.ui.pages.settings.performance.userinterface.UserInterfac
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.BottomNavigator
+import yos.music.player.ui.widgets.basic.LiquidGlassBottomDock
 import yos.music.player.ui.widgets.basic.NavItem
 import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.SideNavigator
@@ -88,48 +93,57 @@ import yos.music.player.ui.widgets.basic.YosWrapper
 @Composable
 internal fun SharedTransitionScope.AppNavHost(
     navController: NavHostController,
-    pagerState: PagerState,
+    tabState: MainTabState,
     hazeState: HazeState,
+    glassBackdropState: LiquidGlassBackdropState,
     isLandscapeNow: Boolean,
     landscapeRailInset: Dp,
     onLabelChange: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val glassMode = SettingsLibrary.liquidGlassRenderMode
+    val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
     YosWrapper {
-        val offsetSpec = spring<IntOffset>(stiffness = 300f, dampingRatio = 0.85f)
+        val safeBack = remember(navController) { { navController.safePopBackStack(); Unit } }
         NavHost(
-            // haze 内容源常驻，不随播放页展开/收起挂摘：
-            // 否则底栏模糊背景会在切换帧采样不到内容源，出现底部闪条
+            // 背景源常驻，不随播放页展开/收起挂摘：
+            // 否则底栏液态玻璃/模糊背景会在切换帧采样不到内容源，出现底部闪条
             modifier = Modifier
                 .then(
-                    if (SettingsLibrary.BarBlurEffect) {
-                        Modifier.haze(state = hazeState)
-                    } else {
-                        Modifier
+                    when {
+                        glassMode.isLiquidGlass -> Modifier.liquidGlassSource(
+                            state = glassBackdropState,
+                            enabled = true,
+                            backgroundColor = MaterialTheme.colorScheme.background
+                        )
+                        useLegacyHaze -> Modifier.haze(state = hazeState)
+                        else -> Modifier
                     }
                 )
-                // 横屏避开左侧导航栏；右侧不整体 padding（页面背景需铺满全宽，
-                // 否则露出主 Surface 纯白底）——右缘元素消费 LocalLandscapeEndInset
+                // 横屏避开左侧导航栏并严格裁剪左缘，防止页面切换滑出动画渗入侧边栏；
+                // 右侧不整体 padding（页面背景需铺满全宽，否则露出主 Surface 纯白底）——右缘元素消费 LocalLandscapeEndInset
                 .then(
                     if (isLandscapeNow) {
-                        Modifier.padding(
-                            start = landscapeRailInset + SideNavigatorWidth
-                        )
+                        Modifier
+                            .padding(
+                                start = landscapeRailInset + SideNavigatorWidth
+                            )
+                            .clipToBounds()
                     } else {
                         Modifier
                     }
                 ),
             navController = navController,
             startDestination = UI.HomePage,
-            enterTransition = { slideInHorizontally(offsetSpec) { it } },
-            exitTransition = { slideOutHorizontally(offsetSpec) { -it } },
-            popEnterTransition = { slideInHorizontally(offsetSpec) { -it } },
-            popExitTransition = { slideOutHorizontally(offsetSpec) { it } }
+            enterTransition = NavigationTransitions.enter,
+            exitTransition = NavigationTransitions.exit,
+            popEnterTransition = NavigationTransitions.popEnter,
+            popExitTransition = NavigationTransitions.popExit
         ) {
             composable(UI.HomePage) {
                 HomeNav(
                     navController,
-                    pagerState
+                    tabState
                 ) {
                     onLabelChange(it)
                 }
@@ -144,7 +158,7 @@ internal fun SharedTransitionScope.AppNavHost(
                 if (isLandscapeNow) Library(
                     navController,
                     initialPane = LibrarySectionPane.Playlists
-                ) else PlayLists(navController, onBack = { navController.popBackStack() })
+                ) else PlayLists(navController, onBack = safeBack)
             }
             composable(UI.NormalMusic) {
                 if (isLandscapeNow) {
@@ -156,7 +170,7 @@ internal fun SharedTransitionScope.AppNavHost(
                         initialPane = LibrarySectionPane.Playlists,
                         initialDetail = target.first
                     )
-                } else NormalMusic(navController, onBack = { navController.popBackStack() })
+                } else NormalMusic(navController, onBack = safeBack)
             }
             composable(UI.LocalAlbums) {
                 if (isLandscapeNow) Library(
@@ -166,21 +180,21 @@ internal fun SharedTransitionScope.AppNavHost(
                     navController,
                     this@AppNavHost,
                     this@composable,
-                    onBack = { navController.popBackStack() }
+                    onBack = safeBack
                 )
             }
             composable(UI.LocalArtists) {
                 if (isLandscapeNow) Library(
                     navController,
                     initialPane = LibrarySectionPane.Artists
-                ) else LocalArtists(navController, onBack = { navController.popBackStack() })
+                ) else LocalArtists(navController, onBack = safeBack)
             }
             composable(UI.ArtistInfo) {
                 if (isLandscapeNow) Library(
                     navController,
                     initialPane = LibrarySectionPane.Artists,
                     initialDetail = LibraryObject.getTargetArtistName()
-                ) else ArtistInfo(navController, onBack = { navController.popBackStack() })
+                ) else ArtistInfo(navController, onBack = safeBack)
             }
 
             composable(UI.ListenStats) {
@@ -200,7 +214,7 @@ internal fun SharedTransitionScope.AppNavHost(
                     navController,
                     this@AppNavHost,
                     this@composable,
-                    onBack = { navController.popBackStack() }
+                    onBack = safeBack
                 )
             }
 
@@ -243,6 +257,10 @@ internal fun SharedTransitionScope.AppNavHost(
                 if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.RemoteServerManagement)
                 else yos.music.player.ui.pages.settings.remote.RemoteServerManagement(navController)
             }
+            composable(UI.Settings.DownloadAndCache) {
+                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.DownloadAndCache)
+                else DownloadAndCache(navController)
+            }
             composable(
                 UI.Settings.RemoteFolderPicker,
                 arguments = listOf(navArgument("serverId") { type = NavType.StringType })
@@ -258,10 +276,11 @@ internal fun SharedTransitionScope.AppNavHost(
 @Composable
 internal fun MainNavigationChrome(
     navController: NavHostController,
-    pagerState: PagerState,
+    tabState: MainTabState,
     route: State<String>,
     nowLabel: MutableState<String>,
     hazeState: HazeState,
+    glassBackdropState: LiquidGlassBackdropState,
     sheetState: PlayerSheetState,
     isLandscapeNow: Boolean,
     landscapeRailInset: Dp,
@@ -270,7 +289,8 @@ internal fun MainNavigationChrome(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
+    val glassMode = SettingsLibrary.liquidGlassRenderMode
+    val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
     YosWrapper {
         val color = Color(0xFFF5F5F5) withNight Color.Black
@@ -288,61 +308,41 @@ internal fun MainNavigationChrome(
             Modifier.fillMaxSize(),
             contentAlignment = Alignment.BottomCenter
         ) {
-            val settingsLabel = stringResource(id = R.string.page_settings_title)
-            val navItems = buildList {
-                add(
-                    NavItem(
-                        stringResource(id = R.string.page_home_title),
-                        R.drawable.flamingo_icon
-                    )
+            val homeLabel = stringResource(id = R.string.page_home_title)
+            val playlistsLabel = stringResource(id = R.string.page_playlists_tab_title)
+            val libraryLabel = stringResource(id = R.string.page_library_title)
+            val mineLabel = stringResource(id = R.string.page_mine_title)
+            val navItems = remember(homeLabel, playlistsLabel, libraryLabel, mineLabel) {
+                listOf(
+                    NavItem(homeLabel, R.drawable.flamingo_icon),
+                    NavItem(playlistsLabel, R.drawable.ic_tab_playlists),
+                    NavItem(libraryLabel, R.drawable.ic_uitabbar_library),
+                    NavItem(mineLabel, R.drawable.ic_tab_mine)
                 )
-                add(
-                    NavItem(
-                        stringResource(id = R.string.page_library_title),
-                        R.drawable.ic_uitabbar_library
-                    )
-                )
-                // 横屏侧栏多一个设置入口；竖屏底栏保持两项
-                if (isLandscapeNow) {
-                    add(NavItem(settingsLabel, R.drawable.ic_tab_settings))
-                }
             }
-            val onTabSelected: (String) -> Unit = {
-                nowLabel.value = it
-
-                val home = context.getString(R.string.page_home_title)
-                val library = context.getString(R.string.page_library_title)
-                when (it) {
-                    // 设置不是 pager 页，直接整页路由。已在设置主页时重复点击
-                    // 不重播进入动画；在设置子页时退回设置主页而非再压一层
-                    settingsLabel -> when (navController.currentDestination?.route) {
-                        UI.Settings.Main -> Unit
-                        else -> if (!navController.popBackStack(
-                                UI.Settings.Main, inclusive = false
-                            )
-                        ) navController.toUI(UI.Settings.Main)
-                    }
-
-                    else -> if (route.value == UI.HomePage) {
-                        scope.launch {
-                            pagerState.animateScrollToPage(
-                                when (it) {
-                                    home -> 0
-                                    library -> 1
-                                    else -> 0
-                                }
-                            )
-                        }
+            val onTabSelected: (String) -> Unit = remember(
+                homeLabel,
+                playlistsLabel,
+                libraryLabel,
+                mineLabel,
+                navController,
+                tabState,
+                route,
+                nowLabel
+            ) {
+                { selected ->
+                    nowLabel.value = selected
+                    val targetPage = MainTabIndex.pageIndexForLabel(
+                        label = selected,
+                        homeLabel = homeLabel,
+                        playlistsLabel = playlistsLabel,
+                        libraryLabel = libraryLabel,
+                        mineLabel = mineLabel
+                    )
+                    if (route.value == UI.HomePage) {
+                        tabState.animateTo(targetPage)
                     } else {
-                        scope.launch {
-                            pagerState.scrollToPage(
-                                when (it) {
-                                    home -> 0
-                                    library -> 1
-                                    else -> 0
-                                }
-                            )
-                        }
+                        tabState.snapTo(targetPage)
                         navController.popBackStack(
                             UI.HomePage,
                             false
@@ -351,8 +351,8 @@ internal fun MainNavigationChrome(
                 }
             }
 
-            // 侧栏高亮跟随真实路由：进入设置（含其子页）时
-            // 高亮"设置"，返回时按 pager 当前页恢复
+            // Tab 高亮跟随真实路由：进入设置/来源/缓存/关于等二级页时
+            // 高亮"我的"，返回时按 pager 当前页恢复
             val settingsRoutes = remember {
                 setOf(
                     UI.Settings.Main,
@@ -364,20 +364,20 @@ internal fun MainNavigationChrome(
                     UI.Settings.LyricSetting,
                     UI.Settings.UserInterfaceSetting,
                     UI.Settings.NotificationSetting,
-                    UI.Settings.RemoteServerManagement
+                    UI.Settings.RemoteServerManagement,
+                    UI.Settings.DownloadAndCache
                 )
             }
-            LaunchedEffect(route.value, pagerState.currentPage) {
-                nowLabel.value = when {
-                    route.value in settingsRoutes ||
-                        route.value.startsWith(UI.Settings.RemoteFolderPicker) ->
-                        settingsLabel
-
-                    else -> when (pagerState.currentPage) {
-                        1 -> context.getString(R.string.page_library_title)
-                        else -> context.getString(R.string.page_home_title)
-                    }
-                }
+            LaunchedEffect(route.value, tabState.currentPage, homeLabel, playlistsLabel, libraryLabel, mineLabel) {
+                nowLabel.value = MainTabIndex.resolveHighlightedLabel(
+                    route = route.value,
+                    pagerTargetPage = tabState.currentPage,
+                    settingsRoutes = settingsRoutes,
+                    homeLabel = homeLabel,
+                    playlistsLabel = playlistsLabel,
+                    libraryLabel = libraryLabel,
+                    mineLabel = mineLabel
+                )
             }
             // 横屏左侧栏渐变：左缘实色向右淡出（镜像底栏"下实上淡"）；
             // 端点随栏宽（含挖孔让位增量）同步
@@ -389,60 +389,63 @@ internal fun MainNavigationChrome(
                     endX = with(density) { (SideNavigatorWidth + landscapeRailInset).toPx() }
                 )
             }
-            // 背景
-            // 底层常驻静态渐变；实时模糊层仅在收起静止后 240ms 淡入盖上、
-            // 展开时淡出。过渡期间露出的是同色系渐变而非页面内容，
-            // 避免"先变不透明再恢复模糊"的两段式跳变
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(bottomMaskHeight)
-                    // 横屏遮罩与通栏迷你条同区（内容区宽），不横穿侧栏；
-                    // 与内容区同步让位刘海
-                    .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp)
-                    .background(bottomBarBrush)
-            )
-            if (SettingsLibrary.BarBlurEffect) {
-                val settled = remember("MainActivity_barSettled") {
-                    derivedStateOf { sheetState.progress == 0f }
-                }
-                val blurAlpha = animateFloatAsState(
-                    targetValue = if (settled.value) 1f else 0f,
-                    animationSpec = tween(240),
-                    label = "barBlurAlpha"
+            // 背景：液态玻璃模式下不绘制任何底部渐变遮罩层，内容参考 FlClash 直接干净滚过悬浮玻璃胶囊下方
+            if (!glassMode.isLiquidGlass) {
+                // 传统模式：底层常驻静态渐变；实时模糊层仅在收起静止后 240ms 淡入盖上、
+                // 展开时淡出。过渡期间露出的是同色系渐变而非页面内容，
+                // 避免"先变不透明再恢复模糊"的两段式跳变
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(bottomMaskHeight)
+                        // 横屏遮罩与通栏迷你条同区（内容区宽），不横穿侧栏；
+                        // 与内容区同步让位刘海
+                        .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp)
+                        .background(bottomBarBrush)
                 )
-                if (blurAlpha.value > 0.01f) {
-                    Spacer(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(bottomMaskHeight)
-                            .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp)
-                            .graphicsLayer {
-                                alpha = blurAlpha.value
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            // 不透明兜底：模糊效果层偶发缺失的帧显示纯色底
-                            .background(color)
-                            .hazeChild(
-                                hazeState,
-                                HazeMaterials
-                                    .regular(color)
-                                    .copy(blurRadius = 48.dp)
-                            )
-                            .drawWithCache {
-                                onDrawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = bottomBarBrush,
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                }
-                            }
+                if (useLegacyHaze) {
+                    val settled = remember("MainActivity_barSettled") {
+                        derivedStateOf { sheetState.progress == 0f }
+                    }
+                    val blurAlpha = animateFloatAsState(
+                        targetValue = if (settled.value) 1f else 0f,
+                        animationSpec = tween(240),
+                        label = "barBlurAlpha"
                     )
+                    if (blurAlpha.value > 0.01f) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(bottomMaskHeight)
+                                .padding(start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp)
+                                .graphicsLayer {
+                                    alpha = blurAlpha.value
+                                    compositingStrategy = CompositingStrategy.Offscreen
+                                }
+                                // 不透明兜底：模糊效果层偶发缺失的帧显示纯色底
+                                .background(color)
+                                .hazeChild(
+                                    hazeState,
+                                    HazeMaterials
+                                        .regular(color)
+                                        .copy(blurRadius = 48.dp)
+                                )
+                                .drawWithCache {
+                                    onDrawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = bottomBarBrush,
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                    }
+                                }
+                        )
+                    }
                 }
             }
 
             if (isLandscapeNow) {
+                // 横屏一律使用经典固定侧边栏，避免悬浮胶囊在横屏遮挡左侧内容
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -466,14 +469,26 @@ internal fun MainNavigationChrome(
                     )
                 }
             } else {
-                BottomNavigator(
-                    nowLabel = { nowLabel.value },
-                    onLabelChange = onTabSelected,
-                    items = navItems,
-                    modifier = Modifier.onSizeChanged {
-                        onBottomBarHeightChanged(it.height)
-                    }
-                )
+                if (glassMode.isLiquidGlass) {
+                    LiquidGlassBottomDock(
+                        nowLabel = { nowLabel.value },
+                        onLabelChange = onTabSelected,
+                        items = navItems,
+                        backdrop = glassBackdropState,
+                        modifier = Modifier.onSizeChanged {
+                            onBottomBarHeightChanged(it.height)
+                        }
+                    )
+                } else {
+                    BottomNavigator(
+                        nowLabel = { nowLabel.value },
+                        onLabelChange = onTabSelected,
+                        items = navItems,
+                        modifier = Modifier.onSizeChanged {
+                            onBottomBarHeightChanged(it.height)
+                        }
+                    )
+                }
             }
         }
     }

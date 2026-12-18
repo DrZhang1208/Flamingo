@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Crisp iOS-style person silhouette -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M12,11.6C14.54,11.6 16.6,9.54 16.6,7C16.6,4.46 14.54,2.4 12,2.4C9.46,2.4 7.4,4.46 7.4,7C7.4,9.54 9.46,11.6 12,11.6ZM12,13.6C7.68,13.6 3.7,15.68 3.25,18.88C3.13,19.74 3.8,20.5 4.67,20.5H19.33C20.2,20.5 20.87,19.74 20.75,18.88C20.3,15.68 16.32,13.6 12,13.6Z" />
+</vector>

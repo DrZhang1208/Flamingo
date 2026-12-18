@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -20,11 +21,12 @@ import yos.music.player.ui.theme.YosRoundedCornerShape
 
 private val defaultCorner = 9.dp
 private val defaultPadding = 16.5.dp
+private val DefaultRoundColumnShape = RoundedCornerShape(defaultCorner)
 
 @Composable
 fun RoundColumn(
     @SuppressLint("ModifierParameter") modifier: Modifier = Modifier.padding(horizontal = defaultPadding),
-    shape: Shape = YosRoundedCornerShape(defaultCorner),
+    shape: Shape = DefaultRoundColumnShape,
     backgroundColor: Color = MaterialTheme.colorScheme.onSecondary,
     content: @Composable () -> Unit
 ) = /*Card(

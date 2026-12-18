@@ -417,6 +417,6 @@ private fun LazyItemScope.SmallMusicListItem(music: YosMediaItem, navController:
                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal
             )
         }
-        SongMenuIcon(music, navController)
+        SongMenuIcon(music, navController, forceDarkMenu = true)
     }
 }

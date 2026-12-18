@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.painter.Painter
@@ -258,7 +259,7 @@ private fun ArtistSongsItem(music: YosMediaItem, artistName: String, onClick: ()
             Text(
                 music.title ?: defaultTitle, fontSize = 16.sp, maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                modifier = if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
+                modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
                 lineHeight = 20.sp, color = if (isPlaying) highlightColor else normalColor
             )
             val subtitle = buildString {
@@ -270,7 +271,10 @@ private fun ArtistSongsItem(music: YosMediaItem, artistName: String, onClick: ()
                 Text(
                     subtitle, fontSize = 11.sp, maxLines = 1,
                     overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                    modifier = Modifier.alpha(0.4f).then(if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+                    modifier = Modifier.alpha(0.4f).then(
+                        if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                        else Modifier
+                    ),
                     lineHeight = 16.sp, color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor.copy(alpha = 0.7f)
                 )
             }

@@ -59,12 +59,14 @@ fun SearchTextField(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
                 if (text.isEmpty()) {
                     Text(
                         placeholder,
                         fontSize = fontSize,
+                        lineHeight = 22.sp,
                         modifier = Modifier.alpha(0.6f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -76,7 +78,8 @@ fun SearchTextField(
                     singleLine = true,
                     textStyle = TextStyle(
                         color = Color.Black withNight Color.White,
-                        fontSize = fontSize
+                        fontSize = fontSize,
+                        lineHeight = 22.sp
                     ),
                     keyboardActions = KeyboardActions(onSearch = {
                         onSearch()
@@ -115,21 +118,25 @@ fun YosDialogTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = when (position) {
-        YosDialogFieldPosition.Single -> YosRoundedCornerShape(12.dp)
-        YosDialogFieldPosition.First -> YosRoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-        YosDialogFieldPosition.Middle -> YosRoundedCornerShape(0.dp)
-        YosDialogFieldPosition.Last -> YosRoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+    val shape = remember(position) {
+        when (position) {
+            YosDialogFieldPosition.Single -> YosRoundedCornerShape(12.dp)
+            YosDialogFieldPosition.First -> YosRoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+            YosDialogFieldPosition.Middle -> YosRoundedCornerShape(0.dp)
+            YosDialogFieldPosition.Last -> YosRoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+        }
     }
     val fieldBackground = Color.White withNight Color(0xFF2C2C30)
     val hairline = (Color.Black withNight Color.White).copy(alpha = 0.15f)
+    val fixedLineHeight = 22.sp
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = singleLine,
         textStyle = TextStyle(
             color = Color.Black withNight Color.White,
-            fontSize = 16.sp
+            fontSize = 16.sp,
+            lineHeight = fixedLineHeight
         ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         visualTransformation = visualTransformation,
@@ -143,15 +150,28 @@ fun YosDialogTextField(
                     .fillMaxWidth()
                     .background(fieldBackground, shape)
             ) {
-                Box(
+                // 单行输入框固定 48dp 高度，确保空态/英文/中文下高度与基线完全一致；
+                // 多行输入框保持 48dp 最小高度，避免空态塌陷同时允许内容自然换行。
+                val contentModifier = if (singleLine) {
                     Modifier
                         .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 14.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .padding(horizontal = 14.dp, vertical = 13.dp)
+                }
+                Box(
+                    modifier = contentModifier,
+                    contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
                 ) {
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
                             fontSize = 15.sp,
+                            lineHeight = fixedLineHeight,
                             color = (Color.Black withNight Color.White).copy(alpha = 0.4f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

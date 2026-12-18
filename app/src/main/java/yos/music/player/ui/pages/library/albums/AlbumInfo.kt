@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.painter.Painter
@@ -433,7 +434,7 @@ private fun AlbumSongsItem(
                 fontSize = 16.sp,
                 maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                modifier = if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
+                modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
                 lineHeight = 20.sp,
                 color = if (isPlaying) highlightColor else normalColor
             )
@@ -451,7 +452,10 @@ private fun AlbumSongsItem(
                         overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
                         modifier = Modifier
                             .alpha(0.4f)
-                            .then(if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+                            .then(
+                                if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                                else Modifier
+                            ),
                         lineHeight = 16.sp,
                         color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor.copy(alpha = 0.7f)
                     )

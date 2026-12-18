@@ -265,12 +265,14 @@ object MediaController {
                     if (mc != null && index in 0 until mc.mediaItemCount) {
                         mc.seekToDefaultPosition(index)
                         mc.fadePlay()
+                        YosPlaybackService.instance?.setCustomButtons(mc)
                     } else if (mc != null) {
                         val itemList = thisMusicList.map { it.toMediaItem() }
                         val safeIdx = index.coerceAtLeast(0)
                         mc.setMediaItems(itemList, safeIdx, position)
                         mc.prepare()
                         mc.fadePlay()
+                        YosPlaybackService.instance?.setCustomButtons(mc)
                     }
                 }
             }

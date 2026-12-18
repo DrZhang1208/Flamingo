@@ -2,7 +2,6 @@
 
 package yos.music.player.ui.pages
 
-import android.view.ViewTreeObserver
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -34,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -86,14 +86,11 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.Insets
-import androidx.core.view.ViewCompat
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
@@ -104,6 +101,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import yos.music.liquidglass.LocalLiquidGlassBackdrop
+import yos.music.liquidglass.LocalLiquidGlassConfig
+import yos.music.liquidglass.liquidGlassSource
+import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.player.code.MediaController
 import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
@@ -215,27 +216,19 @@ fun NowPlaying(
         val navBarLeftPx = systemBars.getLeft(density, layoutDir)
         val navBarRightPx = systemBars.getRight(density, layoutDir)
         val navBarBottomPx = systemBars.getBottom(density)
-        val view = LocalView.current
-        val displayCutout = remember(view) { mutableStateOf(Insets.NONE) }
-        DisposableEffect(view) {
-            fun updateCutout() {
-                val cutout = ViewCompat.getRootWindowInsets(view)?.displayCutout
-                displayCutout.value = if (cutout == null) Insets.NONE else Insets.of(
-                    cutout.safeInsetLeft, cutout.safeInsetTop, cutout.safeInsetRight, cutout.safeInsetBottom)
-            }
-            val listener = ViewTreeObserver.OnGlobalLayoutListener { updateCutout() }
-            updateCutout()
-            view.viewTreeObserver.addOnGlobalLayoutListener(listener)
-            onDispose { view.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
-        }
+        val cutoutInsets = WindowInsets.displayCutout
+        val cutoutLeftPx = cutoutInsets.getLeft(density, layoutDir)
+        val cutoutTopPx = cutoutInsets.getTop(density)
+        val cutoutRightPx = cutoutInsets.getRight(density, layoutDir)
+        val cutoutBottomPx = cutoutInsets.getBottom(density)
         val landscapePadding = with(density) {
             // 横屏给左右留基础边距：摄像头挖孔在某些设备横屏下上报为 0，仍会压住内容
             val landscapeSideBase = if (maxWidth > maxHeight) 14.dp else 0.dp
             PaddingValues.Absolute(
-                left = maxOf(navBarLeftPx, displayCutout.value.left, landscapeSideBase.roundToPx()).toDp(),
-                top = maxOf(statusBarTopPx, displayCutout.value.top).toDp(),
-                right = maxOf(navBarRightPx, displayCutout.value.right, landscapeSideBase.roundToPx()).toDp(),
-                bottom = maxOf(navBarBottomPx, displayCutout.value.bottom).toDp()
+                left = maxOf(navBarLeftPx, cutoutLeftPx, landscapeSideBase.roundToPx()).toDp(),
+                top = maxOf(statusBarTopPx, cutoutTopPx).toDp(),
+                right = maxOf(navBarRightPx, cutoutRightPx, landscapeSideBase.roundToPx()).toDp(),
+                bottom = maxOf(navBarBottomPx, cutoutBottomPx).toDp()
             )
         }
         val fullyCollapsed by remember(artworkBridge) {
@@ -305,6 +298,8 @@ fun NowPlaying(
 
         // 歌词工具按钮（去除人声）的实时背景模糊源：挂在背景流光层上
         val playerHazeState = remember { HazeState() }
+        val playerGlassBackdropState = rememberLiquidGlassBackdropState()
+        val playerGlassEnabled = LocalLiquidGlassConfig.current.enabled
 
         val lastClickTime = rememberSaveable(key = "NowPlaying_lastClickTime") {
             mutableLongStateOf(0L)
@@ -330,8 +325,8 @@ fun NowPlaying(
             lyricState = { lyricState.value },
             widthPx = if (splitWindow) {
                 (with(density) { maxWidth.roundToPx() } -
-                    maxOf(navBarLeftPx, displayCutout.value.left) -
-                    maxOf(navBarRightPx, displayCutout.value.right))
+                    maxOf(navBarLeftPx, cutoutLeftPx) -
+                    maxOf(navBarRightPx, cutoutRightPx))
                     .coerceAtLeast(0) / 2
             } else with(density) { maxWidth.roundToPx() },
             allowed = {
@@ -365,13 +360,15 @@ fun NowPlaying(
             mutableIntStateOf(mediaControl?.repeatMode ?: REPEAT_MODE_OFF)
         }
         // 循环模式没有全局 Compose 状态（随机有 shuffleEnabled）：启动恢复、
-        // 通知栏与播放页都可改它。低频轮询控制器真实值，让镜像始终跟上，
-        // 修复恢复完成前首开队列页按钮先显示未激活再跳变。
-        LaunchedEffect(Unit) {
+        // 通知栏与播放页都可改它。仅在播放页展开态轮询，收起浏览主页时零主线程唤醒。
+        LaunchedEffect(fullyCollapsed) {
+            val current = mediaControl?.repeatMode ?: REPEAT_MODE_OFF
+            if (repeatMode.intValue != current) repeatMode.intValue = current
+            if (fullyCollapsed) return@LaunchedEffect
             while (isActive) {
-                val current = mediaControl?.repeatMode ?: REPEAT_MODE_OFF
-                if (repeatMode.intValue != current) repeatMode.intValue = current
                 delay(500)
+                val updated = mediaControl?.repeatMode ?: REPEAT_MODE_OFF
+                if (repeatMode.intValue != updated) repeatMode.intValue = updated
             }
         }
 
@@ -423,10 +420,26 @@ fun NowPlaying(
 
         // 背景流光
         YosWrapper {
+            val playerBackdropActive by remember(artworkBridge) {
+                derivedStateOf { artworkBridge.progress() > 0.02f }
+            }
             YosFloatingLight(
                   backgroundState = { backgroundState.value },
                 isPlaying = isPlayingStatusLambda,
-                modifier = Modifier.fillMaxSize().haze(playerHazeState),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (playerBackdropActive) Modifier.haze(playerHazeState) else Modifier)
+                    .then(
+                        if (playerGlassEnabled) {
+                            Modifier.liquidGlassSource(
+                                state = playerGlassBackdropState,
+                                enabled = playerBackdropActive,
+                                refreshKey = backgroundState.value.requestKey
+                            )
+                        } else {
+                            Modifier
+                        }
+                    ),
                 nowPage = { nowPageLambda() },
                 showMiniPlayer = showMiniPlayer,
                 expansionProgress = { artworkBridge.progress() }
@@ -435,6 +448,9 @@ fun NowPlaying(
 
 
         // 实际显示区
+        CompositionLocalProvider(
+            LocalLiquidGlassBackdrop provides playerGlassBackdropState
+        ) {
         YosWrapper {
             val artworkPainter = artwork
             val artworkPauseProgress = rememberArtworkPauseProgress(isPlayingStatusLambda())
@@ -603,17 +619,25 @@ fun NowPlaying(
                                             enter = fadeIn(tween(200, easing = EaseOutQuart)),
                                             exit = fadeOut(tween(160, easing = EaseOutQuart))
                                         ) {
-                                            LyricTranslationButton(translationVisible, {
-                                                SettingsLibrary.NowPlayingTranslation = it
-                                                Vibrator.click(context)
-                                            }, hazeState = playerHazeState)
+                                            LyricTranslationButton(
+                                                translationVisible,
+                                                {
+                                                    SettingsLibrary.NowPlayingTranslation = it
+                                                    Vibrator.click(context)
+                                                },
+                                                hazeState = playerHazeState
+                                            )
                                         }
                                         AnimatedVisibility(
                                             visible = trackStarted.value && vocalEverAvailable.value,
                                             enter = fadeIn(tween(200, easing = EaseOutQuart)),
                                             exit = fadeOut(tween(160, easing = EaseOutQuart))
                                         ) {
-                                            VocalSeparationControl(context = context, onSlider = {}, hazeState = playerHazeState)
+                                            VocalSeparationControl(
+                                                context = context,
+                                                onSlider = {},
+                                                hazeState = playerHazeState
+                                            )
                                         }
                                     }
                                 }
@@ -1134,11 +1158,15 @@ fun NowPlaying(
                                         enter = fadeIn(tween(200, easing = EaseOutQuart)),
                                         exit = fadeOut(tween(160, easing = EaseOutQuart))
                                     ) {
-                                        LyricTranslationButton(translationVisible, {
-                                            SettingsLibrary.NowPlayingTranslation = it
-                                            Vibrator.click(context)
-                                            lastClickTime.longValue = TimeUtils.getNowMills()
-                                        }, hazeState = playerHazeState)
+                                        LyricTranslationButton(
+                                            translationVisible,
+                                            {
+                                                SettingsLibrary.NowPlayingTranslation = it
+                                                Vibrator.click(context)
+                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                            },
+                                            hazeState = playerHazeState
+                                        )
                                     }
                                     AnimatedVisibility(
                                         visible = !compactWindow && vocalEverAvailable.value,
@@ -1173,6 +1201,7 @@ fun NowPlaying(
 
         }
 
+        }
         }
         if (!splitWindow) SeekCancelArc(visible = seekDragging.value, cancelled = seekInCancelArea.value,
             compact = compactWindow, region = seekCancelRegion,

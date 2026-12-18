@@ -58,7 +58,7 @@ import yos.music.player.code.utils.lrc.chooseLyricCandidate
 import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.code.utils.player.FadeExo
 import yos.music.player.code.utils.player.playbackIsWaiting
-import yos.music.player.code.utils.player.shouldPublishPlaybackState
+import yos.music.player.code.utils.player.resolveUiPlayingState
 import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
@@ -136,8 +136,12 @@ class YosPlaybackService : MediaSessionService() {
 
     @OptIn(UnstableApi::class)
     fun setCustomButtons(player: Player) {
-        mediaSession?.setCustomLayout(
+        val session = mediaSession ?: return
+        session.setCustomLayout(
             buildMediaSessionCustomButtons(player, shuffleMode, repeatMode)
+        )
+        session.setSessionExtras(
+            buildWanderSessionExtras(MediaController.wanderMode.value)
         )
     }
 
@@ -149,6 +153,33 @@ class YosPlaybackService : MediaSessionService() {
             ::networkRecovery.isInitialized && networkRecovery.hasPendingNetworkRetry,
             isPlaybackStalled
         )
+    }
+
+    internal fun syncPlaybackUiState(player: Player? = focusPlayer) {
+        val p = player ?: return
+        if (!p.playWhenReady && !FadeExo.isPausePending && FadeExo.isFadeRunning) {
+            FadeExo.cancelAnimator()
+        }
+        if (p.isPlaying) {
+            FadeExo.ensureAudibleIfPlaying(p)
+        }
+        val wanderAutoAdvancing = p.playbackState == Player.STATE_ENDED &&
+            MediaController.wanderMode.value &&
+            !SleepTimerManager.isFinishingAfterCurrentSong()
+        val resolved = resolveUiPlayingState(
+            currentUiPlaying = MediaViewModelObject.isPlaying.value,
+            playerIsPlaying = p.isPlaying,
+            playWhenReady = p.playWhenReady,
+            playbackState = p.playbackState,
+            suppressionReason = p.playbackSuppressionReason,
+            pausePending = FadeExo.isPausePending,
+            hasPendingNetworkRetry = ::networkRecovery.isInitialized && networkRecovery.hasPendingNetworkRetry,
+            wanderAutoAdvancing = wanderAutoAdvancing
+        )
+        if (MediaViewModelObject.isPlaying.value != resolved) {
+            MediaViewModelObject.isPlaying.value = resolved
+        }
+        updateWaitingUi(p)
     }
 
     /**
@@ -411,25 +442,18 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun isPlaying(): Boolean = player.isPlaying
 
-        override fun getAvailableCommands(): Player.Commands {
-            val base = super.getAvailableCommands()
-            return if (MediaController.wanderMode.value) {
-                base.buildUpon()
-                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .build()
-            } else base
-        }
+        override fun getAvailableCommands(): Player.Commands =
+            resolveWanderAvailableCommands(
+                base = super.getAvailableCommands(),
+                wanderMode = MediaController.wanderMode.value
+            )
 
-        override fun isCommandAvailable(command: Int): Boolean {
-            if (MediaController.wanderMode.value &&
-                (command == Player.COMMAND_SEEK_TO_PREVIOUS ||
-                    command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-            ) {
-                return false
-            }
-            return super.isCommandAvailable(command)
-        }
+        override fun isCommandAvailable(command: Int): Boolean =
+            resolveWanderCommandAvailable(
+                command = command,
+                wanderMode = MediaController.wanderMode.value,
+                fallback = { super.isCommandAvailable(it) }
+            )
 
         override fun seekToPreviousMediaItem() {
             if (!MediaController.wanderMode.value) super.seekToPreviousMediaItem()
@@ -441,6 +465,9 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun hasPreviousMediaItem(): Boolean =
             !MediaController.wanderMode.value && super.hasPreviousMediaItem()
+
+        override fun hasNextMediaItem(): Boolean =
+            MediaController.wanderMode.value || super.hasNextMediaItem()
 
         override fun seekToNextMediaItem() {
             if (MediaController.wanderMode.value) {
@@ -474,25 +501,45 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             super.onIsPlayingChanged(isPlaying)
-            if (!shouldPublishPlaybackState(isPlaying, player.playWhenReady, FadeExo.isPausePending)) return
-            MediaViewModelObject.isPlaying.value = isPlaying
+            syncPlaybackUiState(player)
         }
 
         override fun onPlayerError(error: PlaybackException) {
             android.util.Log.e("Flamingo", "播放错误: ${error.errorCodeName}", error)
             super.onPlayerError(error)
             networkRecovery.handlePlayerError(player, error)
+            syncPlaybackUiState(player)
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
             networkRecovery.cancelStaleRetryIfNeeded(player)
+            if (events.containsAny(
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION
+                )
+            ) {
+                networkRecovery.onPlaybackStateSample(player)
+            }
             val currentUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
             if (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady && !FadeExo.isPausePending) {
                 cacheManager.pauseFullTrackCacheForBuffering()
             } else if (player.playbackState == Player.STATE_READY && !isPlaybackStalled && !networkRecovery.hasPendingNetworkRetry) {
                 currentUri?.let { cacheManager.scheduleFullTrackCacheResume(it) }
             }
-            updateWaitingUi(player)
+            if (events.containsAny(
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+                    Player.EVENT_PLAYER_ERROR,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION
+                )
+            ) {
+                syncPlaybackUiState(player)
+            } else {
+                updateWaitingUi(player)
+            }
             super.onEvents(player, events)
 
             if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
@@ -574,10 +621,12 @@ class YosPlaybackService : MediaSessionService() {
                 toggleShuffle()
                 setCustomButtons(player)
             } else if (customCommand.customAction == repeatMode) {
-                player.repeatMode = when (player.repeatMode) {
-                    REPEAT_MODE_OFF -> REPEAT_MODE_ALL
-                    REPEAT_MODE_ALL -> REPEAT_MODE_ONE
-                    else -> REPEAT_MODE_OFF
+                if (!MediaController.wanderMode.value) {
+                    player.repeatMode = when (player.repeatMode) {
+                        REPEAT_MODE_OFF -> REPEAT_MODE_ALL
+                        REPEAT_MODE_ALL -> REPEAT_MODE_ONE
+                        else -> REPEAT_MODE_OFF
+                    }
                 }
                 setCustomButtons(player)
             }

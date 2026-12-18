@@ -31,10 +31,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import yos.music.liquidglass.LiquidGlassBackdropState
+import yos.music.liquidglass.LiquidGlassDock
+import yos.music.player.ui.theme.isFlamingoInDarkMode
 
 @Stable
 data class NavItem(val label: String, val iconResId: Int)
@@ -224,3 +226,77 @@ fun RowScope.NavigatorItem(
             fontWeight = FontWeight.Medium
         )
     }
+
+/**
+ * Floating iOS 26/27-style Liquid Glass Bottom Dock (ported from prism_ui NavigationDock).
+ * Renders a refracting glass pill with an interactive sliding raised-glass lens.
+ */
+@Composable
+fun LiquidGlassBottomDock(
+    nowLabel: () -> String,
+    onLabelChange: (String) -> Unit,
+    items: List<NavItem>,
+    backdrop: LiquidGlassBackdropState?,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isFlamingoInDarkMode()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomMargin = if (navBottom > 10.dp) navBottom else 10.dp
+    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+    val activeColor = MaterialTheme.colorScheme.primary
+    val currentLabel = nowLabel()
+    val selectedIndex = remember(items, currentLabel) {
+        items.indexOfFirst { it.label == currentLabel }.coerceAtLeast(0)
+    }
+    val inactiveColor = if (isDark) Color(0xFFC4C4CC) else Color(0xFF424248)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = 0.dp,
+                bottom = bottomMargin
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        LiquidGlassDock(
+            itemCount = items.size,
+            selectedIndex = selectedIndex,
+            onSelect = { idx ->
+                items.getOrNull(idx)?.let { onLabelChange(it.label) }
+            },
+            backdrop = backdrop,
+            isDark = isDark,
+            dockHeight = 62.dp,
+            barPadding = 4.dp,
+            surfaceContainer = surfaceContainer,
+            activeColor = activeColor,
+            modifier = Modifier.fillMaxWidth()
+        ) { index, _ ->
+            val item = items[index]
+            Column(
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 1.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    painter = painterResource(item.iconResId),
+                    contentDescription = item.label,
+                    tint = inactiveColor,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = item.label,
+                    color = inactiveColor,
+                    fontSize = 11.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}

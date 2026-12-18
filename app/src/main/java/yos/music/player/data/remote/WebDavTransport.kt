@@ -79,7 +79,7 @@ internal class WebDavTransport : RemoteTransport {
         val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath).trimEnd('/') + "/"
 
-        val body = client.newCall(
+        val (propfindCode, body) = client.newCall(
             Request.Builder().url(url)
                 .method("PROPFIND", propfindBody)
                 .header("Depth", "1")
@@ -89,20 +89,29 @@ internal class WebDavTransport : RemoteTransport {
             if (!resp.isSuccessful) {
                 throw java.io.IOException("WebDAV PROPFIND failed: HTTP ${resp.code}")
             }
-            resp.body?.string() ?: ""
+            resp.code to (resp.body?.string() ?: "")
         }
 
         lastListBody = body
 
         if (body.isNotBlank()) {
             val selfPath = android.net.Uri.parse(url).path?.trimEnd('/') ?: ""
-            val result = parsePropfind(body, remotePath, selfPath)
-            if (result.isNotEmpty()) return result
+            val parsed = WebDavPropfindParser.parseDetailed(body, remotePath, selfPath)
+            // 合法的 WebDAV multistatus 响应（含仅返回自身条目的空目录）直接返回，
+            // 不能降级去 GET 目录——OpenList/AList 等严格 WebDAV 服务端对目录 GET 返回 405。
+            if (parsed.isValidMultistatus || parsed.files.isNotEmpty()) {
+                return parsed.files
+            }
+        } else if (propfindCode == 207) {
+            return emptyList()
         }
 
         val getBody = client.newCall(
             Request.Builder().url(url).header("User-Agent", "Flamingo/1.0").build()
         ).execute().use { resp ->
+            if (resp.code == 405 && propfindCode == 207) {
+                return emptyList()
+            }
             if (!resp.isSuccessful) {
                 throw java.io.IOException("WebDAV list fallback failed: HTTP ${resp.code}")
             }

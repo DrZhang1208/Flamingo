@@ -8,6 +8,10 @@
     <string name="page_library_songs">歌曲</string>
     <string name="page_settings_title">設定</string>
     <string name="page_library_title">資料庫</string>
+    <string name="page_playlists_tab_title">歌單</string>
+    <string name="page_mine_title">我的</string>
+    <string name="mine_add_source">新增來源</string>
+    <string name="mine_download_cache">下載與快取</string>
     <string name="home_recommend_title">試試這些</string>
     <string name="home_recommend_subtitle">來自你的資料庫</string>
     <string name="playlist_unavailable_title">未能顯示播放清單</string>
@@ -97,6 +101,16 @@
     <string name="settings_performance_ui_basic">基本</string>
     <string name="settings_performance_ui_blur_effect_desc">工具欄的模糊效果，可能導致性能問題。</string>
     <string name="settings_performance_ui_blur_effect_title">工具欄模糊</string>
+    <string name="settings_performance_ui_glass_effect_title">液態玻璃與模糊效果</string>
+    <string name="settings_performance_ui_glass_effect_desc">控制導覽列、迷你播放器與播放控制項的材質效果。Android 13 及以上支援完整 AGSL 液態玻璃折射與高光；較舊系統會自動降級為高斯模糊或半透明樣式。</string>
+    <string name="settings_performance_ui_glass_mode_ultra">液態玻璃（極致）</string>
+    <string name="settings_performance_ui_glass_mode_standard">液態玻璃（標準）</string>
+    <string name="settings_performance_ui_glass_mode_blur">經典毛玻璃</string>
+    <string name="settings_performance_ui_glass_mode_off">關閉</string>
+    <string name="settings_performance_ui_tab_transition_title">底欄切換動畫</string>
+    <string name="settings_performance_ui_tab_transition_desc">設定切換主頁、歌單、資料庫與「我的」分頁時的過渡動畫樣式。</string>
+    <string name="settings_performance_ui_tab_transition_fade">漸變</string>
+    <string name="settings_performance_ui_tab_transition_slide">平移</string>
     <string name="settings_performance_lyric_style_font_weight_desc">設置後需要重啟應用生效。</string>
     <string name="playlist_shuffle_desc">當前正處於隨機播放模式。</string>
     <string name="playlist_wander_title">漫遊模式</string>

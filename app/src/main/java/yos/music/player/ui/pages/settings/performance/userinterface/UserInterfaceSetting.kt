@@ -8,8 +8,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
+import yos.music.liquidglass.LiquidGlassRenderMode
 import yos.music.player.R
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.data.libraries.TabTransitionMode
 import yos.music.player.ui.pages.settings.Divider
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.GroupSpacerMedium
@@ -50,16 +52,61 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
 
                             Divider()
 
-                            SwitchItem(
-                                title = stringResource(id = R.string.settings_performance_ui_blur_effect_title),
-                                // desc = stringResource(id = R.string.settings_performance_ui_blur_effect_desc),
-                                onClick = {
-                                    SettingsLibrary.BarBlurEffect = !SettingsLibrary.BarBlurEffect
-                                },
-                                checkedLambda = { SettingsLibrary.BarBlurEffect }
+                            val ultraLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_ultra)
+                            val standardLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_standard)
+                            val blurLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_blur)
+                            val offLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_off)
+                            val modeOptions = remember(ultraLabel, standardLabel, blurLabel, offLabel) {
+                                listOf(
+                                    LiquidGlassRenderMode.GLASS_ULTRA to ultraLabel,
+                                    LiquidGlassRenderMode.GLASS_STANDARD to standardLabel,
+                                    LiquidGlassRenderMode.LEGACY_BLUR to blurLabel,
+                                    LiquidGlassRenderMode.OFF to offLabel
+                                )
+                            }
+                            val currentMode = SettingsLibrary.liquidGlassRenderMode
+                            val currentLabel = modeOptions.firstOrNull { it.first == currentMode }?.second ?: ultraLabel
+
+                            SelectItem(
+                                title = stringResource(id = R.string.settings_performance_ui_glass_effect_title),
+                                items = modeOptions.map { it.second },
+                                value = currentLabel,
+                                onValueChange = { selectedLabel ->
+                                    val selectedMode = modeOptions.firstOrNull { it.second == selectedLabel }?.first
+                                        ?: LiquidGlassRenderMode.GLASS_ULTRA
+                                    SettingsLibrary.setLiquidGlassRenderMode(selectedMode)
+                                }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_blur_effect_desc))
+                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_glass_effect_desc))
+
+                        GroupSpacerMedium()
+
+                        RoundColumn {
+                            val tabFadeLabel = stringResource(id = R.string.settings_performance_ui_tab_transition_fade)
+                            val tabSlideLabel = stringResource(id = R.string.settings_performance_ui_tab_transition_slide)
+                            val tabTransitionOptions = remember(tabFadeLabel, tabSlideLabel) {
+                                listOf(
+                                    TabTransitionMode.FADE to tabFadeLabel,
+                                    TabTransitionMode.SLIDE to tabSlideLabel
+                                )
+                            }
+                            val currentTabMode = SettingsLibrary.tabTransitionMode
+                            val currentTabLabel = tabTransitionOptions.firstOrNull { it.first == currentTabMode }?.second
+                                ?: tabFadeLabel
+
+                            SelectItem(
+                                title = stringResource(id = R.string.settings_performance_ui_tab_transition_title),
+                                items = tabTransitionOptions.map { it.second },
+                                value = currentTabLabel,
+                                onValueChange = { selectedLabel ->
+                                    val selectedMode = tabTransitionOptions.firstOrNull { it.second == selectedLabel }?.first
+                                        ?: TabTransitionMode.FADE
+                                    SettingsLibrary.setTabTransitionMode(selectedMode)
+                                }
+                            )
+                        }
+                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_tab_transition_desc))
 
                         GroupSpacerMedium()
 

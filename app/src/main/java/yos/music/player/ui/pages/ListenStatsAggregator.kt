@@ -6,6 +6,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.data.libraries.ListenStatsLibrary
@@ -164,12 +166,13 @@ fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
         }
     }
 
+    val durationSnapshot = ListenStatsLibrary.getDurationSnapshot()
     val weekUriDurations = ListenStatsLibrary.getUriDurationsInRecentDays(7)
-    val allDurationOf: (String) -> Long = { uri -> ListenStatsLibrary.getListenDuration(uri) }
+    val allDurationOf: (String) -> Long = { uri -> durationSnapshot[uri] ?: 0L }
     // 周时长按天分桶数据从启用日起积累；未积累的歌曲先回退累计时长，
     // 列表不出现空时长行，积累后自然切换为周内真实值
     val weekDurationOf: (String) -> Long = { uri ->
-        weekUriDurations[uri]?.takeIf { it > 0L } ?: ListenStatsLibrary.getListenDuration(uri)
+        weekUriDurations[uri]?.takeIf { it > 0L } ?: (durationSnapshot[uri] ?: 0L)
     }
 
     return ListenStatsUiData(
@@ -196,23 +199,49 @@ fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
     )
 }
 
-/** 进程级统计缓存：返回主页重建组合时作为首帧数据，避免区块先消失一帧再出现造成的底部闪烁 */
+/** 进程级统计缓存与互斥锁：主页/我的同时订阅时只计算一次，避免并发重复全量聚合 */
+private val listenStatsComputeMutex = Mutex()
+
 @Volatile
 private var listenStatsCache: ListenStatsUiData? = null
+
+@Volatile
+private var listenStatsCacheVersion: Int = Int.MIN_VALUE
+
+@Volatile
+private var listenStatsCacheSongsRef: List<YosMediaItem>? = null
+
+@Volatile
+private var listenStatsCacheSongsSize: Int = -1
 
 /** 订阅歌曲库与统计版本号，在后台线程计算；无数据时为 null */
 @Composable
 fun rememberListenStatsUiData(): ListenStatsUiData? {
     val songs = MusicLibrary.songs
     val version = ListenStatsLibrary.version
+    val cacheHit = listenStatsCacheVersion == version &&
+        listenStatsCacheSongsRef === songs &&
+        listenStatsCacheSongsSize == songs.size
+    if (cacheHit) {
+        return listenStatsCache
+    }
     return produceState<ListenStatsUiData?>(listenStatsCache, version, songs) {
-        val fresh = withContext(Dispatchers.Default) {
-            runCatching { computeListenStatsUiData(songs) }.getOrNull()
-        }
-        // 重算结果为 null（无任何数据）时保留旧缓存意义不大，但也不用刻意清除：
-        // 版本号再变化时会重新计算覆盖
-        if (fresh != null) {
-            listenStatsCache = fresh
+        val fresh = listenStatsComputeMutex.withLock {
+            if (listenStatsCacheVersion == version &&
+                listenStatsCacheSongsRef === songs &&
+                listenStatsCacheSongsSize == songs.size
+            ) {
+                listenStatsCache
+            } else {
+                withContext(Dispatchers.Default) {
+                    runCatching { computeListenStatsUiData(songs) }.getOrNull()
+                }.also { computed ->
+                    listenStatsCache = computed
+                    listenStatsCacheVersion = version
+                    listenStatsCacheSongsRef = songs
+                    listenStatsCacheSongsSize = songs.size
+                }
+            }
         }
         value = fresh
     }.value

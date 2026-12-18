@@ -68,6 +68,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -111,6 +112,13 @@ import yos.music.player.ui.widgets.PlayerProgressState
 import yos.music.player.ui.widgets.VolumeSliderState
 import yos.music.player.ui.widgets.audio.MusicQualityIndicator
 import yos.music.player.ui.widgets.basic.ImageQuality
+import androidx.compose.ui.geometry.Rect
+import yos.music.player.ui.widgets.basic.FloatingMenuItem
+import yos.music.player.ui.widgets.basic.FloatingPopupMenu
+import yos.music.player.ui.widgets.basic.PopupTriggerScrollDelayMs
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
+import yos.music.liquidglass.LocalLiquidGlassBackdrop
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.OptionDialogPage
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
@@ -133,7 +141,6 @@ internal fun ActionButtonsRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val dp = 28.dp
-
         val context = LocalContext.current
 
         Box(
@@ -182,30 +189,33 @@ internal fun ActionButtonsRow(
 
         Spacer(modifier = Modifier.width(14.dp))
 
-        // 三点菜单
+        // 三点菜单（FlClash 风格浮动液态玻璃菜单）
         var showMoreMenu = remember { mutableStateOf(false) }
-        var menuPage = remember { mutableStateOf(NowPlayingMenuPage.More) }
+        var activeDialogPage = remember { mutableStateOf<NowPlayingMenuPage?>(null) }
         // 跨页保留：新建歌单输入内容
         val newPlaylistName = remember { mutableStateOf("") }
         var showArtistPicker = remember { mutableStateOf(false) }
         var showSleepTimerWarning = remember { mutableStateOf(false) }
-        val menuOpenCount = remember { mutableIntStateOf(0) }
-        var btnPos = remember { mutableStateOf(Offset.Zero) }
+        val dialogOpenCount = remember { mutableIntStateOf(0) }
+        val menuAnchor = remember { mutableStateOf(Rect.Zero) }
+        val menuController = rememberFloatingPopupMenuController()
 
         val menuOpen = showMoreMenu.value
 
         Box(
             modifier = menuModifier
+                .floatingPopupMenuTrigger(
+                    controller = menuController,
+                    isOpen = { showMoreMenu.value },
+                    onAnchorBounds = { menuAnchor.value = it },
+                    onOpen = { showMoreMenu.value = true },
+                    holdDelayMs = PopupTriggerScrollDelayMs
+                )
                 .overlayEffect()
                 .graphicsLayer {
                     rotationZ = 90f
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }
-                .onGloballyPositioned { btnPos.value = it.localToRoot(Offset.Zero) }
-                .clickable(
-                    onClick = { showMoreMenu.value = true; menuOpenCount.intValue++; menuPage.value = NowPlayingMenuPage.More },
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() })
                 .size(dp),
             contentAlignment = Alignment.Center
         ) {
@@ -230,118 +240,164 @@ internal fun ActionButtonsRow(
             }
         }
 
-        // 菜单弹出
+        // 浮动菜单弹出
         val music = musicPlayingLambda()
         if (music != null && showMoreMenu.value) {
-            key(menuOpenCount.intValue) {
-            // 定时关闭页的滑条与开关状态：本次打开菜单期间跨页保留
-            val sleepMinutes = remember { mutableFloatStateOf(15f) }
-            val sleepExtendToSongEnd = remember {
-                mutableStateOf(
-                    if (yos.music.player.code.SleepTimerManager.isActive.value) yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value
-                    else SettingsLibrary.SleepTimerExtendToSongEnd
-                )
+            val isFav = FavPlayListLibrary.isFavorite(music)
+            val sleepLabel = if (yos.music.player.code.SleepTimerManager.isActive.value) {
+                if (yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value &&
+                    yos.music.player.code.SleepTimerManager.remainingSeconds.intValue == 0
+                ) {
+                    "定时关闭 (播完退出)"
+                } else {
+                    "定时关闭 (${yos.music.player.code.SleepTimerManager.getFormattedRemainingTime()})"
+                }
+            } else {
+                "定时关闭"
             }
-            val npMenuScope = rememberCoroutineScope()
-            val morePage = OptionDialogPage(
-                key = NowPlayingMenuPage.More,
-                title = music.title ?: defaultTitle,
-                subTitle = "${music.artistsName ?: defaultArtistsName}${music.album?.let { " · $it" } ?: ""}",
-                icon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ShadowImageWithCache(
-                            dataLambda = { music.thumb }, contentDescription = null,
-                            modifier = Modifier.size(52.dp), cornerRadius = 6.dp,
-                            shadowAlpha = 0f, imageQuality = ImageQuality.LOW
-                        )
+            val menuItems = listOf(
+                FloatingMenuItem(
+                    label = "添加到歌单",
+                    icon = Icons.Filled.Add,
+                    onClick = {
+                        activeDialogPage.value = NowPlayingMenuPage.PlaylistPicker
+                        dialogOpenCount.intValue++
                     }
-                },
-                horizontalTitle = true,
-                content = { dismiss ->
-                    val items = listOf(
-                        Triple("添加到歌单", Icons.Filled.Add, { menuPage.value = NowPlayingMenuPage.PlaylistPicker }),
-                        Triple("下一首播放", Icons.AutoMirrored.Filled.PlaylistPlay, {
-                            val currentMusic = MediaController.musicPlaying.value ?: return@Triple
-                            val list = MediaController.playingMusicList.value?.toMutableList() ?: return@Triple
-                            val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
-                            if (currentIdx >= 0) {
-                                list.add(currentIdx + 1, music)
-                                MediaController.playingMusicList.value = list
-                                MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
-                                Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
-                            }
-                            dismiss()
-                        }),
-                        Triple(if (FavPlayListLibrary.isFavorite(music)) "从喜爱移除" else "添加到喜爱",
-                            if (FavPlayListLibrary.isFavorite(music)) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        {
-                            if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
-                            else FavPlayListLibrary.addMusic(music)
-                            dismiss()
-                        }),
-                        // 定时关闭菜单项 - 动态显示剩余时间
-                        Triple(
-                            if (yos.music.player.code.SleepTimerManager.isActive.value) {
-                                if (yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value && yos.music.player.code.SleepTimerManager.remainingSeconds.intValue == 0) {
-                                    "定时关闭 (等待播完退出)"
-                                } else {
-                                    "定时关闭 (${yos.music.player.code.SleepTimerManager.getFormattedRemainingTime()})"
-                                }
-                            } else {
-                                "定时关闭"
-                            },
-                            if (yos.music.player.code.SleepTimerManager.isActive.value) Icons.Filled.Timer else Icons.Outlined.Timer,
-                            {
-                                menuPage.value = NowPlayingMenuPage.SleepTimer
-                            }
-                        ),
-                        Triple("歌曲信息", Icons.Outlined.Info, { menuPage.value = NowPlayingMenuPage.Detail }),
-                        Triple("编辑信息", Icons.Outlined.Edit, {
-                            dismiss.after {
-                                closeSheet()
-                                yos.music.player.ui.widgets.basic.SongMetadataEditorHost.open(music, navController)
-                            }
-                        })
-                    )
-                    Column(
-                        Modifier.clip(YosRoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.onSecondary)
+                ),
+                FloatingMenuItem(
+                    label = "下一首播放",
+                    icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                    onClick = {
+                        val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
+                        val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
+                        val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
+                        if (currentIdx >= 0) {
+                            list.add(currentIdx + 1, music)
+                            MediaController.playingMusicList.value = list
+                            MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
+                            Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ),
+                FloatingMenuItem(
+                    label = if (isFav) "从喜爱移除" else "添加到喜爱",
+                    icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    onClick = {
+                        if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
+                        else FavPlayListLibrary.addMusic(music)
+                    }
+                ),
+                FloatingMenuItem(
+                    label = sleepLabel,
+                    icon = if (yos.music.player.code.SleepTimerManager.isActive.value) Icons.Filled.Timer else Icons.Outlined.Timer,
+                    isSelected = yos.music.player.code.SleepTimerManager.isActive.value,
+                    dividerBefore = true,
+                    onClick = {
+                        activeDialogPage.value = NowPlayingMenuPage.SleepTimer
+                        dialogOpenCount.intValue++
+                    }
+                ),
+                FloatingMenuItem(
+                    label = "歌曲信息",
+                    icon = Icons.Outlined.Info,
+                    dividerBefore = true,
+                    onClick = {
+                        activeDialogPage.value = NowPlayingMenuPage.Detail
+                        dialogOpenCount.intValue++
+                    }
+                ),
+                FloatingMenuItem(
+                    label = "编辑信息",
+                    icon = Icons.Outlined.Edit,
+                    onClick = {
+                        closeSheet()
+                        yos.music.player.ui.widgets.basic.SongMetadataEditorHost.open(music, navController)
+                    }
+                )
+            )
+
+            FloatingPopupMenu(
+                anchorBounds = menuAnchor.value,
+                items = menuItems,
+                onDismissRequest = { showMoreMenu.value = false },
+                backdrop = LocalLiquidGlassBackdrop.current,
+                forceDark = true,
+                controller = menuController,
+                header = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items.forEachIndexed { index, (label, icon, onClick) ->
-                            if (index > 0) Spacer(Modifier.fillMaxWidth().alpha(0.08f).height(0.5.dp).background(Color.Black withNight Color.White))
-                            Row(
-                                Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onClick).padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(label, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                                Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onBackground)
-                            }
+                        ShadowImageWithCache(
+                            dataLambda = { music.thumb },
+                            contentDescription = null,
+                            modifier = Modifier.size(36.dp),
+                            cornerRadius = 6.dp,
+                            shadowAlpha = 0f,
+                            imageQuality = ImageQuality.LOW
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = music.title ?: defaultTitle,
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${music.artistsName ?: defaultArtistsName}${music.album?.let { " · $it" } ?: ""}",
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.alpha(0.60f)
+                            )
                         }
                     }
                 }
             )
-            OptionDialog(
-                pages = listOf(
-                    morePage,
-                    yos.music.player.ui.widgets.basic.playlistPickerDialogPage(
-                        key = NowPlayingMenuPage.PlaylistPicker,
-                        music = music, context = context, newPlaylistName = newPlaylistName,
-                        onCreateClick = { menuPage.value = NowPlayingMenuPage.CreatePlaylist }
-                    ),
-                    yos.music.player.ui.widgets.basic.createPlaylistDialogPage(
-                        NowPlayingMenuPage.CreatePlaylist, music, context, newPlaylistName
-                    ) { menuPage.value = NowPlayingMenuPage.PlaylistPicker },
-                    yos.music.player.ui.widgets.basic.songDetailDialogPage(NowPlayingMenuPage.Detail, music),
-                    yos.music.player.ui.pages.sleepTimerDialogPage(
-                        key = NowPlayingMenuPage.SleepTimer,
-                        context = context,
-                        currentSongUri = music.uri?.toString(),
-                        minutes = sleepMinutes,
-                        extendToSongEnd = sleepExtendToSongEnd
+        }
+
+        // 二级浮动对话框（添加到歌单 / 新建歌单 / 定时关闭 / 歌曲信息）
+        val targetDialogPage = activeDialogPage.value
+        if (music != null && targetDialogPage != null) {
+            key(dialogOpenCount.intValue) {
+                val sleepMinutes = remember { mutableFloatStateOf(15f) }
+                val sleepExtendToSongEnd = remember {
+                    mutableStateOf(
+                        if (yos.music.player.code.SleepTimerManager.isActive.value) yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value
+                        else SettingsLibrary.SleepTimerExtendToSongEnd
                     )
-                ),
-                currentPage = menuPage.value,
-                onDismissRequest = { showMoreMenu.value = false }
-            )
+                }
+                OptionDialog(
+                    pages = listOf(
+                        yos.music.player.ui.widgets.basic.playlistPickerDialogPage(
+                            key = NowPlayingMenuPage.PlaylistPicker,
+                            music = music,
+                            context = context,
+                            newPlaylistName = newPlaylistName,
+                            onCreateClick = { activeDialogPage.value = NowPlayingMenuPage.CreatePlaylist }
+                        ),
+                        yos.music.player.ui.widgets.basic.createPlaylistDialogPage(
+                            NowPlayingMenuPage.CreatePlaylist,
+                            music,
+                            context,
+                            newPlaylistName
+                        ) { activeDialogPage.value = NowPlayingMenuPage.PlaylistPicker },
+                        yos.music.player.ui.widgets.basic.songDetailDialogPage(NowPlayingMenuPage.Detail, music),
+                        yos.music.player.ui.pages.sleepTimerDialogPage(
+                            key = NowPlayingMenuPage.SleepTimer,
+                            context = context,
+                            currentSongUri = music.uri?.toString(),
+                            minutes = sleepMinutes,
+                            extendToSongEnd = sleepExtendToSongEnd
+                        )
+                    ),
+                    currentPage = targetDialogPage,
+                    onDismissRequest = { activeDialogPage.value = null }
+                )
             }
         }
 
@@ -715,10 +771,15 @@ internal fun PlayerControl(
                                         indication = UnboundedRippleIndication,
                                         interactionSource = remember { MutableInteractionSource() }
                                     ) {
+                                        val mc = mediaControl
                                         val nowPlaying = isPlayingLambda() || MediaViewModelObject.isBuffering.value
-                                        if (nowPlaying) mediaControl?.fadePause()
-                                        else mediaControl?.fadePlay()
-                                        isPlayingOnChanged(!nowPlaying)
+                                        if (nowPlaying) {
+                                            if (mc != null) mc.fadePause() else isPlayingOnChanged(false)
+                                        } else if (mc != null && mc.mediaItemCount > 0) {
+                                            mc.fadePlay()
+                                        } else {
+                                            isPlayingOnChanged(false)
+                                        }
                                         Vibrator.click(context)
                                     },
                                 contentAlignment = Alignment.Center

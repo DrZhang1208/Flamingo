@@ -1,10 +1,14 @@
 package yos.music.player.ui.pages.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +35,26 @@ import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.ui.widgets.basic.YosWrapper
 
+
+/**
+ * 设置页统一的垂直展开容器：无额外上下边距，统一采用垂直展开 + 淡入淡出过渡。
+ */
+@Composable
+fun SettingsExpandableSection(
+    visible: Boolean,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            content = content
+        )
+    }
+}
 
 @Composable
 fun SelectItem(
@@ -67,19 +91,11 @@ fun SelectItem(
 
         }
 
-        AnimatedVisibility(visible = expanded.value) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    //.clip(RoundedCornerShape(16.dp))
-                    //.background(Color(0x0D333333) withNight Color(0x0DF1F1F1))
-                    .padding(vertical = 10.dp)
-            ) {
-                items.forEach {
-                    key(it) {
-                        SelectObjectItem(content = it, onValueChange) { newValue ->
-                            expanded.value = newValue
-                        }
+        SettingsExpandableSection(visible = expanded.value) {
+            items.forEach {
+                key(it) {
+                    SelectObjectItem(content = it, onValueChange) { newValue ->
+                        expanded.value = newValue
                     }
                 }
             }
@@ -93,17 +109,19 @@ fun SelectObjectItem(
     onValueChange: (String) -> Unit,
     expandedOnChanged: (Boolean) -> Unit
 ) =
-    Box(
-        Modifier
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
             .clickable {
                 onValueChange(content)
                 expandedOnChanged(false)
-            }) {
+            }
+            .padding(horizontal = 28.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
-            text = content, modifier = Modifier
-                .padding(horizontal = 18.5.dp, vertical = 8.dp)
-                .alpha(0.6f)
+            text = content,
+            fontSize = 15.sp
         )
     }
 
