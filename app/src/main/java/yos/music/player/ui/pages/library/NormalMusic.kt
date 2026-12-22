@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,7 +24,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
@@ -54,9 +60,13 @@ import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.toUI
 import androidx.compose.ui.geometry.Rect
+import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
+import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
@@ -64,6 +74,7 @@ import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosWrapper
+import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 
 /** 各列表来源对应的独立排序偏好：互不共享，改一个不影响其它入口 */
 private fun sortPrefOf(kind: LibraryListKind): Pair<Int, Boolean> = when (kind) {
@@ -72,6 +83,7 @@ private fun sortPrefOf(kind: LibraryListKind): Pair<Int, Boolean> = when (kind) 
     LibraryListKind.FOLDER -> SettingsLibrary.FolderSongSort to SettingsLibrary.FolderSongDescending
     LibraryListKind.RECENT_ADDED -> SettingsLibrary.RecentAddedSongSort to SettingsLibrary.RecentAddedSongDescending
     LibraryListKind.RECENT_PLAYED -> SettingsLibrary.RecentPlayedSongSort to SettingsLibrary.RecentPlayedSongDescending
+    LibraryListKind.DOWNLOADS -> SettingsLibrary.DownloadsSongSort to SettingsLibrary.DownloadsSongDescending
 }
 
 private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean) {
@@ -96,6 +108,10 @@ private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean)
             SettingsLibrary.RecentPlayedSongSort = sort
             SettingsLibrary.RecentPlayedSongDescending = descending
         }
+        LibraryListKind.DOWNLOADS -> {
+            SettingsLibrary.DownloadsSongSort = sort
+            SettingsLibrary.DownloadsSongDescending = descending
+        }
     }
 }
 
@@ -113,24 +129,39 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
             .fillMaxSize()
         /*.statusBarsPadding()*/
     ) {
-        val currentList = LibraryObject.getTargetListWithTitle().second
+        val completedUris by OfflineDownloadManager.completedUris.collectAsState()
+        val currentList = if (listKind == LibraryListKind.DOWNLOADS) {
+            remember(completedUris) { OfflineDownloadManager.getOfflineMediaItems() }
+        } else {
+            LibraryObject.getTargetListWithTitle().second
+        }
 
         val searchText = remember("NormalMusic_searchText") {
             mutableStateOf("")
         }
 
-        val showMusic = remember("NormalMusic_showMusic") {
+        val showMusic = remember(currentList) {
             derivedStateOf {
                 currentList.isEmpty()
             }
         }
         if (showMusic.value) {
-            val message =
-                if (currentList == null) stringResource(id = R.string.tip_scanning) else stringResource(
-                    id = R.string.tip_no_song
-                )
+            val message = if (listKind == LibraryListKind.DOWNLOADS) {
+                "暂无已下载的离线歌曲"
+            } else {
+                stringResource(id = R.string.tip_no_song)
+            }
             Title(
-                title = pageTitle, onBack = onBack
+                title = pageTitle,
+                onBack = onBack,
+                rightBarIcon = if (listKind == LibraryListKind.DOWNLOADS) {
+                    {
+                        TitleBarIcon(
+                            icon = Icons.Rounded.CloudDownload,
+                            onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
+                        )
+                    }
+                } else null
             ) {
                 item("tip_no_song") {
                     Column(
@@ -155,8 +186,8 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
 
             // 加入排序和搜索关键字作为 key，确保这些变更时立即重新过滤/排序；
             // 排序偏好按 listKind 各自独立读取，不同入口互不影响
-            LaunchedEffect(trigger, searchText.value, sortValue, sortDescending) {
-                val currentMusicList = LibraryObject.getTargetListWithTitle().second
+            LaunchedEffect(trigger, currentList, searchText.value, sortValue, sortDescending) {
+                val currentMusicList = currentList
                 if (!useSearch.value) {
                     val cached = LibraryIndexCache.peekSortedSongs(currentMusicList, sortValue, sortDescending)
                     if (cached != null) {
@@ -184,17 +215,32 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
             val scope = rememberCoroutineScope()
 
             val showSortDialog = remember { mutableStateOf(false) }
+            val showBatchConfirm = remember { mutableStateOf(false) }
             val sortAnchor = remember { mutableStateOf(Rect.Zero) }
             val sortMenuController = rememberFloatingPopupMenuController()
 
+            val hasRemoteSongs = remember(list.value) { list.value.any { it.serverId != null } }
+            val allRemoteDownloaded = remember(list.value, completedUris) {
+                hasRemoteSongs && list.value.all { it.serverId == null || it.uri?.toString() in completedUris }
+            }
+
             Box(Modifier.fillMaxSize()) {
+                if (showBatchConfirm.value) {
+                    val pendingBatch = list.value.filter { it.serverId != null && it.uri?.toString() !in completedUris }
+                    BatchDownloadConfirmDialog(
+                        pendingCount = pendingBatch.size,
+                        onConfirm = { triggerBatchDownloadWithFeedback(pendingBatch, context) },
+                        onDismiss = { showBatchConfirm.value = false }
+                    )
+                }
                 if (showSortDialog.value) {
-                    // 「最近播放」额外提供“最近播放时间”选项（保持调用方传入的时间顺序），
-                    // 其它来源的歌曲本身没有“最近播放”这个时间维度，不提供该选项
+                    // 「最近播放」额外提供“最近播放时间”选项，「已下载」提供“下载时间”选项
                     val sortOptions = remember(listKind) {
                         buildList {
                             if (listKind == LibraryListKind.RECENT_PLAYED) {
                                 add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "最近播放时间")
+                            } else if (listKind == LibraryListKind.DOWNLOADS) {
+                                add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "下载时间")
                             }
                             add(SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题")
                             add(SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑")
@@ -220,6 +266,27 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                 Title(
                     title = pageTitle, onBack = onBack,
                     rightBarIcon = {
+                        if (listKind == LibraryListKind.DOWNLOADS) {
+                            TitleBarIcon(
+                                icon = Icons.Rounded.CloudDownload,
+                                onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        } else if (hasRemoteSongs) {
+                            TitleBarIcon(
+                                icon = if (allRemoteDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                onBack = {
+                                    val pendingBatch = list.value.filter { it.serverId != null && it.uri?.toString() !in completedUris }
+                                    if (pendingBatch.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
+                                        showBatchConfirm.value = true
+                                    } else {
+                                        val target = if (pendingBatch.isNotEmpty()) pendingBatch else list.value.filter { it.serverId != null }
+                                        triggerBatchDownloadWithFeedback(target, context)
+                                    }
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         TitleBarIcon(
                             modifier = Modifier.floatingPopupMenuTrigger(
                                 controller = sortMenuController,
@@ -307,7 +374,8 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                             MusicList(
                                 music,
                                 navController,
-                                showRemoveFromPlaylist = true
+                                showRemoveFromPlaylist = listKind == LibraryListKind.PLAYLIST,
+                                isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                             ) {
                                 scope.launch(Dispatchers.IO) {
                                     MediaController.prepare(

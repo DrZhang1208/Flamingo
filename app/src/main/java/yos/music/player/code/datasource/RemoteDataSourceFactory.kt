@@ -1,9 +1,11 @@
 package yos.music.player.code.datasource
 
 import android.content.Context
+import android.net.Uri
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.ServerType
 
@@ -34,6 +36,13 @@ class RemoteDataSource(
     override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
         val uri = dataSpec.uri
         val rawUri = uri.toString()
+        val localDownload = OfflineDownloadManager.getDownloadedFile(rawUri)
+        if (localDownload != null) {
+            delegate = defaultFactory.createDataSource()
+            listener?.let { delegate?.addTransferListener(it) }
+            val localSpec = dataSpec.buildUpon().setUri(Uri.fromFile(localDownload)).build()
+            return delegate!!.open(localSpec)
+        }
         val scheme = uri.scheme ?: when {
             rawUri.startsWith("webdav://") -> "webdav"
             rawUri.startsWith("smb://") -> "smb"

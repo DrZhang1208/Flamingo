@@ -2,7 +2,7 @@ package yos.music.player.ui.pages.settings
 
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,6 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Storage
@@ -36,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,11 +47,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,22 +64,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.code.MediaController
 import yos.music.player.code.YosPlaybackService
 import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.code.utils.others.Vibrator
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.remote.RemoteTagDatabase
+import yos.music.player.ui.UI
+import yos.music.player.ui.pages.updateCachedMineCacheBytes
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
 import java.io.File
 import java.util.Locale
+
+private val StorageHeroCardShape = YosRoundedCornerShape(20.dp)
+private val StorageHeroBadgeShape = YosRoundedCornerShape(12.dp)
+private val CacheLimitCardShape = YosRoundedCornerShape(18.dp)
+private val CacheRowIconShape = YosRoundedCornerShape(9.dp)
+private val StorageHeroBadgeBrush = Brush.linearGradient(listOf(Color(0xFF10B981), Color(0xFF0EA5E9)))
+private val DownloadAccentColor = Color(0xFF10B981)
+private val CoverAccentColor = Color(0xFF5E5CE6)
+private val LyricAccentColor = Color(0xFF30B94C)
+private val DangerAccentColor = Color(0xFFE53935)
+private val SegmentedBarSpring = spring<Float>(stiffness = 280f)
 
 @Immutable
 internal data class CacheLimitOption(
@@ -94,15 +119,21 @@ internal data class StorageBreakdown(
     val totalBytes: Long,
     val audioFraction: Float,
     val coverFraction: Float,
-    val limitUsageFraction: Float?
+    val limitUsageFraction: Float?,
+    val downloadBytes: Long = 0L,
+    val downloadFraction: Float = 0f
 )
 
 @Immutable
 private data class CacheSnapshot(
+    val downloadBytes: Long = 0L,
     val audioBytes: Long = 0L,
     val coverBytes: Long = 0L,
     val tagCount: Int = 0
 )
+
+@Volatile
+private var cachedDownloadAndCacheSnapshot: CacheSnapshot? = null
 
 internal fun formatStorageSize(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0L)
@@ -120,11 +151,14 @@ internal fun formatStorageSize(bytes: Long): String {
 internal fun computeStorageBreakdown(
     audioBytes: Long,
     coverBytes: Long,
-    limitMb: Int
+    limitMb: Int,
+    downloadBytes: Long = 0L
 ): StorageBreakdown {
+    val safeDownload = downloadBytes.coerceAtLeast(0L)
     val safeAudio = audioBytes.coerceAtLeast(0L)
     val safeCover = coverBytes.coerceAtLeast(0L)
-    val total = safeAudio + safeCover
+    val total = safeDownload + safeAudio + safeCover
+    val downloadFrac = if (total > 0L) (safeDownload.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
     val audioFrac = if (total > 0L) (safeAudio.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
     val coverFrac = if (total > 0L) (safeCover.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
     val limitUsage = if (limitMb > 0) {
@@ -137,7 +171,9 @@ internal fun computeStorageBreakdown(
         totalBytes = total,
         audioFraction = audioFrac,
         coverFraction = coverFrac,
-        limitUsageFraction = limitUsage
+        limitUsageFraction = limitUsage,
+        downloadBytes = safeDownload,
+        downloadFraction = downloadFrac
     )
 }
 
@@ -170,26 +206,42 @@ private fun isCacheMetadataFile(file: File): Boolean {
 }
 
 private enum class CacheClearTarget {
-    AUDIO, TAGS_AND_COVERS, LYRICS, ALL
+    AUDIO, TAGS_AND_COVERS, LYRICS, ALL, DOWNLOADS
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadAndCache(
     navController: NavController,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onOpenDownloadsList: (() -> Unit)? = null,
+    onOpenDownloadQueue: (() -> Unit)? = null
 ) = SettingBackground {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDark = isFlamingoInDarkMode()
 
+    val downloadSummary by OfflineDownloadManager.summary.collectAsState()
+    val pendingCount = downloadSummary.activeCount + downloadSummary.pausedCount + downloadSummary.failedCount
+
     var refreshKey by remember { mutableIntStateOf(0) }
-    var snapshot by remember { mutableStateOf(CacheSnapshot()) }
+    var snapshot by remember {
+        mutableStateOf(
+            cachedDownloadAndCacheSnapshot ?: CacheSnapshot(
+                downloadBytes = downloadSummary.totalDownloadedBytes
+            )
+        )
+    }
     var selectedLimitMb by remember { mutableIntStateOf(SettingsLibrary.RemoteCacheSizeMB) }
     var clearConfirm by remember { mutableStateOf<CacheClearTarget?>(null) }
 
-    LaunchedEffect(refreshKey) {
-        snapshot = withContext(Dispatchers.IO) {
+    LaunchedEffect(refreshKey, downloadSummary.totalDownloadedBytes, downloadSummary.completedCount) {
+        // Delay initial disk traversal past NavHost's slide-in transition so opening feels instant.
+        if (refreshKey == 0) {
+            delay(340L)
+        }
+        val fresh = withContext(Dispatchers.IO) {
+            val downloadBytes = OfflineDownloadManager.computeFreshDiskBytes()
             val activeAudio = YosPlaybackService.getCachedResourceBytes()
             val audioBytes = if (activeAudio > 0L) {
                 activeAudio
@@ -198,24 +250,44 @@ fun DownloadAndCache(
             }
             val coverBytes = computeDirectorySizeBytes(RemoteTagDatabase.coverDir())
             val tagCount = runCatching { RemoteTagDatabase.count() }.getOrDefault(0)
-
             CacheSnapshot(
+                downloadBytes = downloadBytes,
                 audioBytes = audioBytes,
                 coverBytes = coverBytes,
                 tagCount = tagCount
             )
         }
+        cachedDownloadAndCacheSnapshot = fresh
+        snapshot = fresh
+        updateCachedMineCacheBytes(fresh.audioBytes + fresh.coverBytes)
     }
 
-    val breakdown = remember(snapshot.audioBytes, snapshot.coverBytes, selectedLimitMb) {
-        computeStorageBreakdown(snapshot.audioBytes, snapshot.coverBytes, selectedLimitMb)
+    val breakdown = remember(snapshot.downloadBytes, snapshot.audioBytes, snapshot.coverBytes, selectedLimitMb) {
+        computeStorageBreakdown(
+            audioBytes = snapshot.audioBytes,
+            coverBytes = snapshot.coverBytes,
+            limitMb = selectedLimitMb,
+            downloadBytes = snapshot.downloadBytes
+        )
     }
 
     val audioColor = MaterialTheme.colorScheme.primary
-    val coverColor = Color(0xFF5E5CE6)
-    val lyricColor = Color(0xFF30B94C)
     val cardSurface = MaterialTheme.colorScheme.surfaceContainer
     val borderColor = (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.08f else 0.06f)
+    val trackBgColor = (Color.Black withNight Color.White).copy(alpha = 0.08f)
+
+    // Draw-phase animated bar fractions (zero per-frame layout / recomposition).
+    val dlAnim = remember { Animatable(if (breakdown.totalBytes > 0L) breakdown.downloadFraction else 0f) }
+    val audioAnim = remember { Animatable(if (breakdown.totalBytes > 0L) breakdown.audioFraction else 0f) }
+    val coverAnim = remember { Animatable(if (breakdown.totalBytes > 0L) breakdown.coverFraction else 0f) }
+    LaunchedEffect(breakdown.totalBytes, breakdown.downloadFraction, breakdown.audioFraction, breakdown.coverFraction) {
+        val targetDl = if (breakdown.totalBytes > 0L) breakdown.downloadFraction else 0f
+        val targetAudio = if (breakdown.totalBytes > 0L) breakdown.audioFraction else 0f
+        val targetCover = if (breakdown.totalBytes > 0L) breakdown.coverFraction else 0f
+        launch { dlAnim.animateTo(targetDl, SegmentedBarSpring) }
+        launch { audioAnim.animateTo(targetAudio, SegmentedBarSpring) }
+        launch { coverAnim.animateTo(targetCover, SegmentedBarSpring) }
+    }
 
     Title(
         title = stringResource(id = R.string.mine_download_cache),
@@ -227,9 +299,9 @@ fun DownloadAndCache(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp)
-                        .clip(YosRoundedCornerShape(20.dp))
+                        .clip(StorageHeroCardShape)
                         .background(cardSurface)
-                        .border(0.75.dp, borderColor, YosRoundedCornerShape(20.dp))
+                        .border(0.75.dp, borderColor, StorageHeroCardShape)
                         .padding(18.dp)
                 ) {
                     Row(
@@ -239,12 +311,8 @@ fun DownloadAndCache(
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .clip(YosRoundedCornerShape(12.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF10B981), Color(0xFF0EA5E9))
-                                    )
-                                ),
+                                .clip(StorageHeroBadgeShape)
+                                .background(StorageHeroBadgeBrush),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -257,7 +325,7 @@ fun DownloadAndCache(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = "已占用缓存空间",
+                                text = "已占用存储空间",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
                             )
@@ -277,7 +345,7 @@ fun DownloadAndCache(
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = "上限 $limitLabel",
+                                text = "缓存上限 $limitLabel",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = audioColor
@@ -287,54 +355,54 @@ fun DownloadAndCache(
 
                     Spacer(Modifier.height(16.dp))
 
-                    // Segmented proportional bar
-                    val animAudio by animateFloatAsState(
-                        targetValue = if (breakdown.totalBytes > 0L) breakdown.audioFraction else 0f,
-                        animationSpec = spring(stiffness = 280f),
-                        label = "AudioBarFrac"
-                    )
-                    val animCover by animateFloatAsState(
-                        targetValue = if (breakdown.totalBytes > 0L) breakdown.coverFraction else 0f,
-                        animationSpec = spring(stiffness = 280f),
-                        label = "CoverBarFrac"
-                    )
-
-                    Row(
+                    // Single draw-phase 3-segment proportional bar.
+                    Spacer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(CircleShape)
-                            .background((Color.Black withNight Color.White).copy(alpha = 0.08f))
-                    ) {
-                        if (animAudio > 0.005f) {
-                            Box(
-                                Modifier
-                                    .weight(animAudio.coerceAtLeast(0.02f))
-                                    .fillMaxHeight()
-                                    .background(audioColor)
-                            )
-                        }
-                        if (animCover > 0.005f) {
-                            if (animAudio > 0.005f) Spacer(Modifier.width(2.dp))
-                            Box(
-                                Modifier
-                                    .weight(animCover.coerceAtLeast(0.02f))
-                                    .fillMaxHeight()
-                                    .background(coverColor)
-                            )
-                        }
-                        val remaining = (1f - animAudio - animCover).coerceAtLeast(0f)
-                        if (remaining > 0.005f) {
-                            Spacer(Modifier.weight(remaining))
-                        }
-                    }
+                            .drawBehind {
+                                drawRect(trackBgColor)
+                                val barW = size.width
+                                val barH = size.height
+                                val gap = 2.dp.toPx()
+                                val minSeg = barW * 0.02f
+                                val rawDl = dlAnim.value
+                                val rawAudio = audioAnim.value
+                                val rawCover = coverAnim.value
+                                val segments = buildList {
+                                    if (rawDl > 0.005f) add(DownloadAccentColor to (barW * rawDl).coerceAtLeast(minSeg))
+                                    if (rawAudio > 0.005f) add(audioColor to (barW * rawAudio).coerceAtLeast(minSeg))
+                                    if (rawCover > 0.005f) add(CoverAccentColor to (barW * rawCover).coerceAtLeast(minSeg))
+                                }
+                                var x = 0f
+                                segments.forEachIndexed { idx, (color, segWidth) ->
+                                    val w = segWidth.coerceAtMost((barW - x).coerceAtLeast(0f))
+                                    if (w > 0f) {
+                                        drawRect(
+                                            color = color,
+                                            topLeft = Offset(x, 0f),
+                                            size = Size(w, barH)
+                                        )
+                                        x += w
+                                        if (idx < segments.lastIndex) x += gap
+                                    }
+                                }
+                            }
+                    )
 
                     Spacer(Modifier.height(14.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        StorageLegendChip(
+                            color = DownloadAccentColor,
+                            label = "离线下载",
+                            value = "${formatStorageSize(breakdown.downloadBytes)} · ${downloadSummary.completedCount} 首",
+                            modifier = Modifier.weight(1f)
+                        )
                         StorageLegendChip(
                             color = audioColor,
                             label = "音频缓存",
@@ -342,12 +410,174 @@ fun DownloadAndCache(
                             modifier = Modifier.weight(1f)
                         )
                         StorageLegendChip(
-                            color = coverColor,
+                            color = CoverAccentColor,
                             label = "封面与标签",
-                            value = "${formatStorageSize(breakdown.coverBytes)} · ${snapshot.tagCount} 条",
+                            value = formatStorageSize(breakdown.coverBytes),
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+            }
+
+            item("download_management") {
+                GroupSpacer()
+                ListHeader("下载管理")
+                RoundColumn {
+                    val queueSubtitle = when {
+                        downloadSummary.activeCount > 0 ->
+                            "正在下载 ${downloadSummary.activeCount} 首" +
+                                if (downloadSummary.pausedCount + downloadSummary.failedCount > 0) {
+                                    " · 暂停/失败 ${downloadSummary.pausedCount + downloadSummary.failedCount} 首"
+                                } else ""
+                        pendingCount > 0 ->
+                            "暂停/失败 $pendingCount 首 · 点击查看"
+                        else -> "查看正在下载与排队任务"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (onOpenDownloadQueue != null) onOpenDownloadQueue()
+                                else navController.toUI(UI.DownloadQueue)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CacheRowIcon(
+                            icon = Icons.Rounded.Downloading,
+                            tint = Color(0xFF0EA5E9),
+                            isDark = isDark
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "下载列表",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = queueSubtitle,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (pendingCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.14f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "$pendingCount",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DownloadAccentColor
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_action_next),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .height(11.dp)
+                                .alpha(0.3f),
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+
+                    Divider()
+
+                    val completedCount = downloadSummary.completedCount
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (onOpenDownloadsList != null) onOpenDownloadsList()
+                                else navController.toUI(UI.Downloads)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CacheRowIcon(
+                            icon = Icons.Rounded.DownloadDone,
+                            tint = DownloadAccentColor,
+                            isDark = isDark
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "已下载音乐",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (completedCount > 0) {
+                                    "$completedCount 首可离线播放 · ${formatStorageSize(breakdown.downloadBytes)}"
+                                } else {
+                                    "尚未下载远程歌曲"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (completedCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.12f))
+                                    .clickable {
+                                        Vibrator.click(context)
+                                        scope.launch(Dispatchers.IO) {
+                                            val offlineItems = OfflineDownloadManager.getOfflineMediaItems()
+                                            if (offlineItems.isNotEmpty()) {
+                                                MediaController.prepare(offlineItems.first(), offlineItems)
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "播放",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DownloadAccentColor
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_action_next),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .height(11.dp)
+                                .alpha(0.3f),
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+
+            item("download_settings") {
+                GroupSpacer()
+                ListHeader("下载设置")
+                RoundColumn {
+                    SwitchItem(
+                        title = "仅在 Wi-Fi 下下载",
+                        desc = "开启后在移动网络下自动暂停下载任务",
+                        onClick = {
+                            SettingsLibrary.DownloadWifiOnly = !SettingsLibrary.DownloadWifiOnly
+                            OfflineDownloadManager.onWifiOnlySettingChanged()
+                        },
+                        checkedLambda = { SettingsLibrary.DownloadWifiOnly }
+                    )
                 }
             }
 
@@ -358,12 +588,12 @@ fun DownloadAndCache(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp)
-                        .clip(YosRoundedCornerShape(18.dp))
+                        .clip(CacheLimitCardShape)
                         .background(cardSurface)
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "播放远程 SMB / WebDAV 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目。",
+                        text = "播放远程 SMB / WebDAV 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响已下载的离线音乐）。",
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
@@ -406,13 +636,13 @@ fun DownloadAndCache(
 
             item("cleanup_actions") {
                 GroupSpacer()
-                ListHeader("缓存清理")
+                ListHeader("存储与缓存清理")
                 RoundColumn {
                     CacheActionRow(
                         icon = Icons.Rounded.MusicNote,
                         iconTint = audioColor,
                         title = "清除音频缓存",
-                        subtitle = "删除远程歌曲本地缓存文件",
+                        subtitle = "不影响已下载的离线音乐",
                         trailing = formatStorageSize(breakdown.audioBytes),
                         isDark = isDark,
                         onClick = { clearConfirm = CacheClearTarget.AUDIO }
@@ -420,9 +650,9 @@ fun DownloadAndCache(
                     Divider()
                     CacheActionRow(
                         icon = Icons.Rounded.Image,
-                        iconTint = coverColor,
+                        iconTint = CoverAccentColor,
                         title = "清除标签与封面缓存",
-                        subtitle = "清空远程歌曲解析缓存的标签与专辑封面",
+                        subtitle = "不影响已下载歌曲的本地封面",
                         trailing = "${snapshot.tagCount} 条",
                         isDark = isDark,
                         onClick = { clearConfirm = CacheClearTarget.TAGS_AND_COVERS }
@@ -430,9 +660,9 @@ fun DownloadAndCache(
                     Divider()
                     CacheActionRow(
                         icon = Icons.Rounded.Subtitles,
-                        iconTint = lyricColor,
+                        iconTint = LyricAccentColor,
                         title = "清除歌词缓存",
-                        subtitle = "重置已加载的歌词解析缓存",
+                        subtitle = "重置已加载的内存歌词缓存",
                         trailing = "内存",
                         isDark = isDark,
                         onClick = { clearConfirm = CacheClearTarget.LYRICS }
@@ -440,13 +670,30 @@ fun DownloadAndCache(
                     Divider()
                     CacheActionRow(
                         icon = Icons.Rounded.CleaningServices,
-                        iconTint = Color(0xFFE53935),
+                        iconTint = DangerAccentColor,
                         title = "一键清理全部缓存",
-                        subtitle = "同时释放音频、标签封面与歌词缓存",
-                        trailing = formatStorageSize(breakdown.totalBytes),
+                        subtitle = "释放临时缓存，保留已下载离线音乐",
+                        trailing = formatStorageSize(breakdown.audioBytes + breakdown.coverBytes),
                         isDestructive = true,
                         isDark = isDark,
                         onClick = { clearConfirm = CacheClearTarget.ALL }
+                    )
+                    Divider()
+                    CacheActionRow(
+                        icon = Icons.Rounded.DeleteSweep,
+                        iconTint = DangerAccentColor,
+                        title = "清空全部离线下载",
+                        subtitle = "删除所有已下载的远程歌曲及离线附件",
+                        trailing = "${downloadSummary.completedCount} 首",
+                        isDestructive = true,
+                        isDark = isDark,
+                        onClick = {
+                            if (downloadSummary.completedCount > 0 || pendingCount > 0) {
+                                clearConfirm = CacheClearTarget.DOWNLOADS
+                            } else {
+                                Toast.makeText(context, "暂无已下载内容", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     )
                 }
                 Spacer(Modifier.height(24.dp))
@@ -456,40 +703,52 @@ fun DownloadAndCache(
 
     clearConfirm?.let { target ->
         val (dialogTitle, dialogSubtitle) = when (target) {
-            CacheClearTarget.AUDIO -> "清除音频缓存" to "确定要清除所有已缓存的远程歌曲文件吗？下次播放时将重新从服务器缓冲。"
-            CacheClearTarget.TAGS_AND_COVERS -> "清除标签与封面缓存" to "确定要清除远程音乐标签与封面缓存吗？媒体库会在后续浏览时重新解析。"
+            CacheClearTarget.AUDIO -> "清除音频缓存" to "确定要清除所有临时音频缓存吗？已下载的离线音乐不会受影响。"
+            CacheClearTarget.TAGS_AND_COVERS -> "清除标签与封面缓存" to "确定要清除远程音乐标签与封面缓存吗？已下载歌曲的本地封面会继续保留。"
             CacheClearTarget.LYRICS -> "清除歌词缓存" to "确定要清除当前内存中的歌词缓存吗？"
-            CacheClearTarget.ALL -> "清理全部缓存" to "确定要同时清理音频、远程标签封面与歌词缓存吗？本地歌曲文件不会受影响。"
+            CacheClearTarget.ALL -> "清理全部缓存" to "确定要清理临时音频、标签封面与歌词缓存吗？已下载的离线音乐和本地歌曲不会受影响。"
+            CacheClearTarget.DOWNLOADS -> "清空全部离线下载" to "确定要删除全部 ${downloadSummary.completedCount} 首已下载离线歌曲及下载任务吗？删除后离线将无法播放。"
         }
         OptionDialog(
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = null,
-                    tint = Color(0xFFE53935),
+                    tint = DangerAccentColor,
                     modifier = Modifier.size(30.dp)
                 )
             },
             title = dialogTitle,
             subTitle = dialogSubtitle,
             content = null,
-            positiveContent = "清理",
+            positiveContent = if (target == CacheClearTarget.DOWNLOADS) "删除" else "清理",
             onPositive = {
                 clearConfirm = null
                 scope.launch(Dispatchers.IO) {
                     val audioDir = File(context.cacheDir, "audio_cache")
                     when (target) {
                         CacheClearTarget.AUDIO -> clearAudioCacheFiles(audioDir)
-                        CacheClearTarget.TAGS_AND_COVERS -> RemoteTagDatabase.clearAll()
+                        CacheClearTarget.TAGS_AND_COVERS -> {
+                            RemoteTagDatabase.clearAll()
+                            OfflineDownloadManager.refreshCoversAfterTagCacheCleared()
+                        }
                         CacheClearTarget.LYRICS -> LyricsController.clearCache()
                         CacheClearTarget.ALL -> {
                             clearAudioCacheFiles(audioDir)
                             RemoteTagDatabase.clearAll()
+                            OfflineDownloadManager.refreshCoversAfterTagCacheCleared()
                             LyricsController.clearCache()
+                        }
+                        CacheClearTarget.DOWNLOADS -> {
+                            OfflineDownloadManager.clearAllDownloads()
                         }
                     }
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "清理完成", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            if (target == CacheClearTarget.DOWNLOADS) "已清空离线下载" else "清理完成",
+                            Toast.LENGTH_SHORT
+                        ).show()
                         refreshKey++
                     }
                 }
@@ -527,17 +786,17 @@ private fun StorageLegendChip(
                 .clip(CircleShape)
                 .background(color)
         )
-        Spacer(Modifier.width(7.dp))
+        Spacer(Modifier.width(6.dp))
         Column {
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f),
                 maxLines = 1
             )
             Text(
                 text = value,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -556,7 +815,7 @@ private fun CacheRowIcon(
     Box(
         modifier = Modifier
             .size(32.dp)
-            .clip(YosRoundedCornerShape(9.dp))
+            .clip(CacheRowIconShape)
             .background(tint.copy(alpha = if (isDark) 0.22f else 0.12f)),
         contentAlignment = Alignment.Center
     ) {
@@ -594,7 +853,7 @@ private fun CacheActionRow(
                 text = title,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = if (isDestructive) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurface
+                color = if (isDestructive) DangerAccentColor else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = subtitle,

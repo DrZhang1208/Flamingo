@@ -199,7 +199,25 @@ fun Settings(
                                         pushPane("${UI.Settings.RemoteFolderPicker}/$sid")
                                     }
                                 )
-                                UI.Settings.DownloadAndCache -> DownloadAndCache(navController)
+                                UI.Settings.DownloadAndCache -> DownloadAndCache(
+                                    navController,
+                                    onOpenDownloadsList = {
+                                        pushPane(UI.Downloads)
+                                    },
+                                    onOpenDownloadQueue = {
+                                        pushPane(UI.DownloadQueue)
+                                    }
+                                )
+                                UI.Downloads -> yos.music.player.ui.pages.library.DownloadsPage(
+                                    navController = navController,
+                                    initialTab = yos.music.player.ui.pages.library.DownloadsTab.DOWNLOADED,
+                                    onBack = popPane
+                                )
+                                UI.DownloadQueue -> yos.music.player.ui.pages.library.DownloadsPage(
+                                    navController = navController,
+                                    initialTab = yos.music.player.ui.pages.library.DownloadsTab.ACTIVE,
+                                    onBack = popPane
+                                )
                                 UI.Settings.LyricSetting -> LyricSetting(navController)
                                 UI.Settings.UserInterfaceSetting -> UserInterfaceSetting(navController)
                                 UI.Settings.NotificationSetting -> NotificationSetting(navController)

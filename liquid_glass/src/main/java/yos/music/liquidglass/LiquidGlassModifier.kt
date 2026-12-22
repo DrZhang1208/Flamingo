@@ -50,6 +50,7 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.ceil
@@ -366,7 +367,7 @@ private class LiquidGlassNode(
                     canvas.scale(captureScaleX, captureScaleY)
                 }
                 canvas.translate(transform.offsetX, transform.offsetY)
-                if (kotlin.math.abs(transform.invScaleX - 1f) > 0.001f || kotlin.math.abs(transform.invScaleY - 1f) > 0.001f) {
+                if (kotlin.math.abs(transform.invScaleX - 1f) > 1e-5f || kotlin.math.abs(transform.invScaleY - 1f) > 1e-5f) {
                     canvas.scale(transform.invScaleX, transform.invScaleY)
                 }
                 drawLayer(source.graphicsLayer)
@@ -382,7 +383,7 @@ private class LiquidGlassNode(
         drawIntoCanvas { canvas ->
             canvas.save()
             canvas.translate(transform.offsetX, transform.offsetY)
-            if (kotlin.math.abs(transform.invScaleX - 1f) > 0.001f || kotlin.math.abs(transform.invScaleY - 1f) > 0.001f) {
+            if (kotlin.math.abs(transform.invScaleX - 1f) > 1e-5f || kotlin.math.abs(transform.invScaleY - 1f) > 1e-5f) {
                 canvas.scale(transform.invScaleX, transform.invScaleY)
             }
             drawLayer(source.graphicsLayer)
@@ -533,8 +534,8 @@ private class LiquidGlassNode(
             cached.blurPxKey == blurPxKey &&
             kotlin.math.abs(cached.srcRootLeft - placement.srcRootLeft) <= 0.25f &&
             kotlin.math.abs(cached.srcRootTop - placement.srcRootTop) <= 0.25f &&
-            kotlin.math.abs(cached.srcScaleX - placement.srcScaleX) <= 0.001f &&
-            kotlin.math.abs(cached.srcScaleY - placement.srcScaleY) <= 0.001f &&
+            kotlin.math.abs(cached.srcScaleX - placement.srcScaleX) <= 1e-4f &&
+            kotlin.math.abs(cached.srcScaleY - placement.srcScaleY) <= 1e-4f &&
             rectEncloses(cached.slotInRoot, neededClamped)
         ) {
             return cached.slotInRoot
@@ -608,6 +609,7 @@ private class LiquidGlassNode(
         }
         baseBlurSlot.release(ctx)
         hazeBlurSlot.release(ctx)
+        shadowCache.release(ctx)
         if (!isAttached) {
             attachedGraphicsContext = null
         }
@@ -642,7 +644,7 @@ private class LiquidGlassNode(
 
         val shapePath = getOrBuildShapePath(size, layoutDirection, this)
         if (shadows.isNotEmpty()) {
-            with(shadowCache) { draw(shapePath, shadows) }
+            with(shadowCache) { draw(ensureGraphicsContext(), shapePath, shadows) }
         }
 
         val source = backdrop
@@ -750,7 +752,7 @@ private class LiquidGlassNode(
             null
         }
         val canReuseFrozen = frozenKey != null && frozenKey == cachedFrozenSliceKey && layer.renderEffect === renderEffect
-        val liveSliceKey = if (!freezeTransformCapture && holdBoundsInRoot == null) {
+        val liveSliceKey = if (!freezeTransformCapture) {
             RecordedBackdropSliceKey(
                 sourceIdentity = System.identityHashCode(source),
                 sourceDrawVersion = source.sourceDrawVersion,
@@ -1171,8 +1173,8 @@ internal data class BackdropSliceTransform(
     fun approximatelyEquals(other: BackdropSliceTransform): Boolean =
         kotlin.math.abs(offsetX - other.offsetX) <= 0.25f &&
             kotlin.math.abs(offsetY - other.offsetY) <= 0.25f &&
-            kotlin.math.abs(invScaleX - other.invScaleX) <= 0.001f &&
-            kotlin.math.abs(invScaleY - other.invScaleY) <= 0.001f
+            kotlin.math.abs(invScaleX - other.invScaleX) <= 1e-4f &&
+            kotlin.math.abs(invScaleY - other.invScaleY) <= 1e-4f
 }
 
 /**
@@ -1260,7 +1262,7 @@ internal class DownscaledBlurSlot {
                 canvas.save()
                 canvas.scale(0.5f, 0.5f)
                 canvas.translate(snappedX, snappedY)
-                if (kotlin.math.abs(transform.invScaleX - 1f) > 0.001f || kotlin.math.abs(transform.invScaleY - 1f) > 0.001f) {
+                if (kotlin.math.abs(transform.invScaleX - 1f) > 1e-5f || kotlin.math.abs(transform.invScaleY - 1f) > 1e-5f) {
                     canvas.scale(transform.invScaleX, transform.invScaleY)
                 }
                 drawLayer(source.graphicsLayer)
@@ -1438,79 +1440,161 @@ internal fun computeMipPyramidSpec(
 }
 
 /**
- * Per-node cache for the EvenOdd exterior clip mask and framework [BlurMaskFilter]
- * paints used by [drawLiquidGlassOutsideShadows], avoiding per-frame path and
- * blur-filter allocations on every scroll tick.
+ * GPU-cached offscreen outside shadow layer: renders the blurred drop shadow ONCE
+ * into a [GraphicsLayer] keyed by shape, size, shadow spec, and density (invariant
+ * to `scaleX`/`scaleY`/`translationX`/`translationY` during 120Hz bloom and elastic
+ * press animations). Eliminates per-frame CPU [BlurMaskFilter] bitmap uploads and
+ * concave EvenOdd clip masks.
  */
 internal class OutsideShadowCache {
     private var cachedKey: Any? = null
-    private var cachedMask: Path? = null
-    private var cachedPaints: List<android.graphics.Paint?> = emptyList()
+    private var shadowLayer: GraphicsLayer? = null
+    private val blurLayers = ArrayList<GraphicsLayer>(2)
+    private var cachedReach: Float = 0f
 
-    fun DrawScope.draw(shapePath: Path, shadows: List<LiquidGlassShadow>) {
+    fun DrawScope.draw(
+        ctx: GraphicsContext,
+        shapePath: Path,
+        shadows: List<LiquidGlassShadow>
+    ) {
         if (shadows.isEmpty()) return
         val key = QuadKey(shapePath, size, shadows, density)
-        val mask: Path
-        val paints: List<android.graphics.Paint?>
-        if (key == cachedKey && cachedMask != null) {
-            mask = cachedMask!!
-            paints = cachedPaints
-        } else {
-            var reach = 0f
-            val builtPaints = ArrayList<android.graphics.Paint?>(shadows.size)
+        val existing = shadowLayer
+        if (key == cachedKey && existing != null && existing.size.width > 0 && existing.size.height > 0) {
+            translate(left = -cachedReach, top = -cachedReach) {
+                drawLayer(existing)
+            }
+            return
+        }
+
+        var reach = 0f
+        for (shadow in shadows) {
+            if (shadow.color.alpha <= 0.001f) continue
+            val ox = shadow.offset.x.toPx()
+            val oy = shadow.offset.y.toPx()
+            val dist = kotlin.math.sqrt(ox * ox + oy * oy)
+            val blurPx = shadow.blurRadius.toPx()
+            reach = max(reach, dist + shadow.spread.toPx() + blurPx * 2.5f)
+        }
+        if (reach < 1f) return
+
+        val reachInt = ceil(reach).toInt()
+        val totalW = (ceil(size.width).toInt() + reachInt * 2).coerceAtLeast(1)
+        val totalH = (ceil(size.height).toInt() + reachInt * 2).coerceAtLeast(1)
+        val target = existing ?: ctx.createGraphicsLayer().also { shadowLayer = it }
+        target.compositingStrategy = CompositingStrategy.Offscreen
+        target.clip = false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            var blurSlotIdx = 0
+            val prepared = ArrayList<Triple<LiquidGlassShadow, GraphicsLayer?, Int>>(shadows.size)
             for (shadow in shadows) {
-                if (shadow.color.alpha <= 0.001f) {
-                    builtPaints.add(null)
-                    continue
-                }
-                val ox = shadow.offset.x.toPx()
-                val oy = shadow.offset.y.toPx()
-                val dist = kotlin.math.sqrt(ox * ox + oy * oy)
+                if (shadow.color.alpha <= 0.001f) continue
                 val blurPx = shadow.blurRadius.toPx()
-                reach = max(reach, dist + shadow.spread.toPx() + blurPx * 2.5f)
-                builtPaints.add(
-                    Paint().asFrameworkPaint().apply {
-                        isAntiAlias = true
-                        color = shadow.color.toArgb()
-                        style = android.graphics.Paint.Style.FILL
-                        if (blurPx > 0.5f) {
-                            maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                if (blurPx > 0.5f) {
+                    val div = computeBlurDownscaleDivisor(blurPx)
+                    val bw = ((totalW + div - 1) / div).coerceAtLeast(1)
+                    val bh = ((totalH + div - 1) / div).coerceAtLeast(1)
+                    val bLayer = if (blurSlotIdx < blurLayers.size) {
+                        blurLayers[blurSlotIdx]
+                    } else {
+                        ctx.createGraphicsLayer().also { blurLayers.add(it) }
+                    }
+                    blurSlotIdx++
+                    bLayer.clip = false
+                    bLayer.renderEffect = null
+                    val ox = shadow.offset.x.toPx()
+                    val oy = shadow.offset.y.toPx()
+                    val invDiv = 1f / div.toFloat()
+                    recordLayerSafely(bLayer, IntSize(bw, bh)) {
+                        drawIntoCanvas { canvas ->
+                            canvas.save()
+                            canvas.scale(invDiv, invDiv)
+                            canvas.translate(reachInt + ox, reachInt + oy)
+                            drawPath(path = shapePath, color = shadow.color)
+                            canvas.restore()
                         }
                     }
-                )
+                    val sigma = (blurPx * invDiv).coerceAtLeast(0.5f)
+                    bLayer.renderEffect = RenderEffect.createBlurEffect(
+                        sigma,
+                        sigma,
+                        Shader.TileMode.DECAL
+                    ).asComposeRenderEffect()
+                    prepared.add(Triple(shadow, bLayer, div))
+                } else {
+                    prepared.add(Triple(shadow, null, 1))
+                }
             }
-            val shapeBounds = shapePath.getBounds()
-            mask = Path().apply {
-                fillType = PathFillType.EvenOdd
-                addRect(
-                    Rect(
-                        min(0f, shapeBounds.left) - reach,
-                        min(0f, shapeBounds.top) - reach,
-                        max(size.width, shapeBounds.right) + reach,
-                        max(size.height, shapeBounds.bottom) + reach
-                    )
-                )
-                addPath(shapePath)
+            recordLayerSafely(target, IntSize(totalW, totalH)) {
+                for ((shadow, bLayer, div) in prepared) {
+                    if (bLayer != null) {
+                        val scale = div.toFloat()
+                        drawIntoCanvas { canvas ->
+                            canvas.save()
+                            canvas.scale(scale, scale)
+                            drawLayer(bLayer)
+                            canvas.restore()
+                        }
+                    } else {
+                        val ox = shadow.offset.x.toPx()
+                        val oy = shadow.offset.y.toPx()
+                        translate(left = reachInt + ox, top = reachInt + oy) {
+                            drawPath(path = shapePath, color = shadow.color)
+                        }
+                    }
+                }
+                translate(left = reachInt.toFloat(), top = reachInt.toFloat()) {
+                    drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
+                }
             }
-            paints = builtPaints
-            cachedKey = key
-            cachedMask = mask
-            cachedPaints = paints
-        }
-        clipPath(mask) {
-            drawIntoCanvas { canvas ->
-                val nativeCanvas = canvas.nativeCanvas
-                val androidPath = shapePath.asAndroidPath()
-                for (i in shadows.indices) {
-                    val paint = paints.getOrNull(i) ?: continue
-                    val shadow = shadows[i]
-                    nativeCanvas.save()
-                    nativeCanvas.translate(shadow.offset.x.toPx(), shadow.offset.y.toPx())
-                    nativeCanvas.drawPath(androidPath, paint)
-                    nativeCanvas.restore()
+        } else {
+            val androidPath = shapePath.asAndroidPath()
+            recordLayerSafely(target, IntSize(totalW, totalH)) {
+                drawIntoCanvas { canvas ->
+                    val nativeCanvas = canvas.nativeCanvas
+                    for (shadow in shadows) {
+                        if (shadow.color.alpha <= 0.001f) continue
+                        val blurPx = shadow.blurRadius.toPx()
+                        val paint = Paint().asFrameworkPaint().apply {
+                            isAntiAlias = true
+                            color = shadow.color.toArgb()
+                            style = android.graphics.Paint.Style.FILL
+                            if (blurPx > 0.5f) {
+                                maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                            }
+                        }
+                        nativeCanvas.save()
+                        nativeCanvas.translate(reachInt + shadow.offset.x.toPx(), reachInt + shadow.offset.y.toPx())
+                        nativeCanvas.drawPath(androidPath, paint)
+                        nativeCanvas.restore()
+                    }
+                }
+                translate(left = reachInt.toFloat(), top = reachInt.toFloat()) {
+                    drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
                 }
             }
         }
+
+        cachedKey = key
+        cachedReach = reachInt.toFloat()
+        translate(left = -cachedReach, top = -cachedReach) {
+            drawLayer(target)
+        }
+    }
+
+    fun release(ctx: GraphicsContext?) {
+        val target = shadowLayer
+        shadowLayer = null
+        cachedKey = null
+        cachedReach = 0f
+        if (ctx != null) {
+            if (target != null) ctx.releaseGraphicsLayer(target)
+            for (bLayer in blurLayers) {
+                ctx.releaseGraphicsLayer(bLayer)
+            }
+        }
+        blurLayers.clear()
     }
 }
 
@@ -2004,7 +2088,7 @@ private class LiquidGlassProgressiveBlurNode(
                     canvas.scale(captureScaleX, captureScaleY)
                 }
                 canvas.translate(transform.offsetX, transform.offsetY)
-                if (kotlin.math.abs(transform.invScaleX - 1f) > 0.001f || kotlin.math.abs(transform.invScaleY - 1f) > 0.001f) {
+                if (kotlin.math.abs(transform.invScaleX - 1f) > 1e-5f || kotlin.math.abs(transform.invScaleY - 1f) > 1e-5f) {
                     canvas.scale(transform.invScaleX, transform.invScaleY)
                 }
                 drawLayer(source.graphicsLayer)
@@ -2362,7 +2446,7 @@ private data class ProgressiveBlurCacheKey(
 /**
  * Draws [shadows] strictly outside [shape] so translucent glass panes are never darkened internally.
  */
-internal fun Modifier.liquidGlassOutsideShadows(
+fun Modifier.liquidGlassOutsideShadows(
     shape: Shape,
     shadows: List<LiquidGlassShadow>
 ): Modifier = this then LiquidGlassOutsideShadowsElement(shape, shadows)
@@ -2384,13 +2468,26 @@ private data class LiquidGlassOutsideShadowsElement(
 private class LiquidGlassOutsideShadowsNode(
     var shape: Shape,
     var shadows: List<LiquidGlassShadow>
-) : Modifier.Node(), DrawModifierNode {
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
     private var cachedKey: Any? = null
     private var cachedPath: Path? = null
     private val shadowCache = OutsideShadowCache()
+    private var attachedGraphicsContext: GraphicsContext? = null
+
+    override fun onDetach() {
+        val ctx = (if (isAttached) currentValueOf(LocalGraphicsContext) else null) ?: attachedGraphicsContext
+        shadowCache.release(ctx)
+        attachedGraphicsContext = null
+    }
+
+    override fun onReset() {
+        val ctx = (if (isAttached) currentValueOf(LocalGraphicsContext) else null) ?: attachedGraphicsContext
+        shadowCache.release(ctx)
+    }
 
     override fun ContentDrawScope.draw() {
         if (shadows.isNotEmpty() && size.width >= 1f && size.height >= 1f) {
+            val ctx = currentValueOf(LocalGraphicsContext).also { attachedGraphicsContext = it }
             val key = Triple(shape, size, layoutDirection)
             val path = if (key == cachedKey && cachedPath != null) {
                 cachedPath!!
@@ -2400,7 +2497,7 @@ private class LiquidGlassOutsideShadowsNode(
                     cachedPath = it
                 }
             }
-            with(shadowCache) { draw(path, shadows) }
+            with(shadowCache) { draw(ctx, path, shadows) }
         }
         drawContent()
     }
@@ -2413,6 +2510,29 @@ private class LiquidGlassOutsideShadowsNode(
  * SkSL recompilation after warm-up.
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object RuntimeShaderPool {
+    private const val MAX_PER_SOURCE = 12
+    private val lock = Any()
+    private val pools = HashMap<String, ArrayDeque<RuntimeShader>>(4)
+
+    fun acquire(source: String): RuntimeShader {
+        synchronized(lock) {
+            pools[source]?.removeLastOrNull()?.let { return it }
+        }
+        return RuntimeShader(source)
+    }
+
+    fun release(source: String, shader: RuntimeShader) {
+        synchronized(lock) {
+            val deque = pools.getOrPut(source) { ArrayDeque(MAX_PER_SOURCE) }
+            if (deque.size < MAX_PER_SOURCE) {
+                deque.addLast(shader)
+            }
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal class RuntimeShaderRing(
     private val source: String,
     capacity: Int = 4
@@ -2423,11 +2543,17 @@ internal class RuntimeShaderRing(
     fun next(): RuntimeShader {
         val idx = cursor
         cursor = (cursor + 1) % slots.size
-        return slots[idx] ?: RuntimeShader(source).also { slots[idx] = it }
+        return slots[idx] ?: RuntimeShaderPool.acquire(source).also { slots[idx] = it }
     }
 
     fun clear() {
-        slots.fill(null)
+        for (i in slots.indices) {
+            val shader = slots[i]
+            if (shader != null) {
+                RuntimeShaderPool.release(source, shader)
+                slots[i] = null
+            }
+        }
         cursor = 0
     }
 }
@@ -2581,7 +2707,10 @@ internal fun Modifier.dockGlassRenderer(
     baseLensStyle: LiquidGlassStyle,
     restingPlatter: Color,
     fallbackColor: Color,
-    isDark: Boolean
+    isDark: Boolean,
+    dockCornerRadius: Dp = Dp.Unspecified,
+    lensCornerRadius: Dp = Dp.Unspecified,
+    baseInnerHeight: Dp
 ): Modifier = this then DockGlassRendererElement(
     appBackdrop = appBackdrop,
     restBoundsProvider = restBoundsProvider,
@@ -2590,7 +2719,10 @@ internal fun Modifier.dockGlassRenderer(
     baseLensStyle = baseLensStyle,
     restingPlatter = restingPlatter,
     fallbackColor = fallbackColor,
-    isDark = isDark
+    isDark = isDark,
+    dockCornerRadius = dockCornerRadius,
+    lensCornerRadius = lensCornerRadius,
+    baseInnerHeight = baseInnerHeight
 )
 
 private data class DockGlassRendererElement(
@@ -2601,7 +2733,10 @@ private data class DockGlassRendererElement(
     val baseLensStyle: LiquidGlassStyle,
     val restingPlatter: Color,
     val fallbackColor: Color,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val dockCornerRadius: Dp,
+    val lensCornerRadius: Dp,
+    val baseInnerHeight: Dp
 ) : ModifierNodeElement<DockGlassRendererNode>() {
     override fun create(): DockGlassRendererNode = DockGlassRendererNode(
         appBackdrop = appBackdrop,
@@ -2611,7 +2746,10 @@ private data class DockGlassRendererElement(
         baseLensStyle = baseLensStyle,
         restingPlatter = restingPlatter,
         fallbackColor = fallbackColor,
-        isDark = isDark
+        isDark = isDark,
+        dockCornerRadius = dockCornerRadius,
+        lensCornerRadius = lensCornerRadius,
+        baseInnerHeight = baseInnerHeight
     )
 
     override fun update(node: DockGlassRendererNode) {
@@ -2623,7 +2761,10 @@ private data class DockGlassRendererElement(
             baseLensStyle = baseLensStyle,
             restingPlatter = restingPlatter,
             fallbackColor = fallbackColor,
-            isDark = isDark
+            isDark = isDark,
+            dockCornerRadius = dockCornerRadius,
+            lensCornerRadius = lensCornerRadius,
+            baseInnerHeight = baseInnerHeight
         )
     }
 }
@@ -2636,7 +2777,10 @@ private class DockGlassRendererNode(
     private var baseLensStyle: LiquidGlassStyle,
     private var restingPlatter: Color,
     private var fallbackColor: Color,
-    private var isDark: Boolean
+    private var isDark: Boolean,
+    private var dockCornerRadius: Dp,
+    private var lensCornerRadius: Dp,
+    private var baseInnerHeight: Dp
 ) : Modifier.Node(),
     DrawModifierNode,
     CompositionLocalConsumerModifierNode {
@@ -2662,10 +2806,12 @@ private class DockGlassRendererNode(
     private var cachedLensRenderEffect: ComposeRenderEffect? = null
 
     private var cachedPillSize: Size = Size.Unspecified
+    private var cachedPillCornerPx: Float = -1f
     private var cachedPillPath: Path? = null
     private var cachedDockSliceKey: RecordedBackdropSliceKey? = null
     private var attachedGraphicsContext: GraphicsContext? = null
 
+    private val reusablePlatterPath = Path()
     private val reusableLensPath = Path()
     private val reusableLensOutsideMask = Path().apply { fillType = PathFillType.EvenOdd }
     private var cachedLensShadowBlurPx: Float = -1f
@@ -2734,7 +2880,10 @@ private class DockGlassRendererNode(
         baseLensStyle: LiquidGlassStyle,
         restingPlatter: Color,
         fallbackColor: Color,
-        isDark: Boolean
+        isDark: Boolean,
+        dockCornerRadius: Dp,
+        lensCornerRadius: Dp,
+        baseInnerHeight: Dp
     ) {
         if (this.appBackdrop !== appBackdrop) {
             this.appBackdrop?.removeListener(onAppSourceDrawn)
@@ -2748,7 +2897,10 @@ private class DockGlassRendererNode(
             this.baseLensStyle != baseLensStyle ||
             this.restingPlatter != restingPlatter ||
             this.fallbackColor != fallbackColor ||
-            this.isDark != isDark
+            this.isDark != isDark ||
+            this.dockCornerRadius != dockCornerRadius ||
+            this.lensCornerRadius != lensCornerRadius ||
+            this.baseInnerHeight != baseInnerHeight
         this.restBoundsProvider = restBoundsProvider
         this.frameProvider = frameProvider
         this.dockStyle = dockStyle
@@ -2756,6 +2908,9 @@ private class DockGlassRendererNode(
         this.restingPlatter = restingPlatter
         this.fallbackColor = fallbackColor
         this.isDark = isDark
+        this.dockCornerRadius = dockCornerRadius
+        this.lensCornerRadius = lensCornerRadius
+        this.baseInnerHeight = baseInnerHeight
         if (changed && isAttached) {
             invalidateDraw()
         }
@@ -2778,20 +2933,21 @@ private class DockGlassRendererNode(
             lensSliceLayer = it
         }
 
-    private fun getOrBuildPillPath(size: Size): Path {
-        if (cachedPillSize == size && cachedPillPath != null) {
+    private fun getOrBuildPillPath(size: Size, cornerPx: Float): Path {
+        if (cachedPillSize == size &&
+            cachedPillCornerPx == cornerPx &&
+            cachedPillPath != null
+        ) {
             return cachedPillPath!!
         }
-        val r = min(size.width, size.height) * 0.5f
         val path = Path().apply {
-            addRoundRect(
-                androidx.compose.ui.geometry.RoundRect(
-                    rect = Rect(0f, 0f, size.width, size.height),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
-                )
+            addSuperellipseRoundRect(
+                rect = Rect(0f, 0f, size.width, size.height),
+                radiusPx = cornerPx
             )
         }
         cachedPillSize = size
+        cachedPillCornerPx = cornerPx
         cachedPillPath = path
         return path
     }
@@ -2859,7 +3015,7 @@ private class DockGlassRendererNode(
         drawIntoCanvas { canvas ->
             canvas.save()
             canvas.translate(t.offsetX, t.offsetY)
-            if (kotlin.math.abs(t.invScaleX - 1f) > 0.001f || kotlin.math.abs(t.invScaleY - 1f) > 0.001f) {
+            if (kotlin.math.abs(t.invScaleX - 1f) > 1e-5f || kotlin.math.abs(t.invScaleY - 1f) > 1e-5f) {
                 canvas.scale(t.invScaleX, t.invScaleY)
             }
             drawLayer(source.graphicsLayer)
@@ -2869,17 +3025,24 @@ private class DockGlassRendererNode(
 
     private fun DrawScope.drawRestingPlatter(
         lensRect: Rect,
-        liftClamped: Float
+        liftClamped: Float,
+        baseInnerHeightPx: Float,
+        baseLensCornerPx: Float
     ) {
         val restFactor = 1f - liftClamped
         val platterAlpha = restingPlatter.alpha * restFactor
         if (platterAlpha <= 0.002f || lensRect.width <= 1f || lensRect.height <= 1f) return
-        val r = min(lensRect.width, lensRect.height) * 0.5f
-        drawRoundRect(
-            color = restingPlatter.copy(alpha = platterAlpha),
-            topLeft = lensRect.topLeft,
-            size = lensRect.size,
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
+        val r = computeDynamicLensCornerRadiusPx(
+            lensWidthPx = lensRect.width,
+            lensHeightPx = lensRect.height,
+            baseInnerHeightPx = baseInnerHeightPx,
+            baseInnerRadiusPx = baseLensCornerPx
+        )
+        reusablePlatterPath.reset()
+        reusablePlatterPath.addSuperellipseRoundRect(lensRect, r)
+        drawPath(
+            path = reusablePlatterPath,
+            color = restingPlatter.copy(alpha = platterAlpha)
         )
     }
 
@@ -2955,7 +3118,19 @@ private class DockGlassRendererNode(
 
         val frame = frameProvider(this, size)
         val restBounds = restBoundsProvider()
-        val pillPath = getOrBuildPillPath(size)
+        val halfMinPx = min(size.width, size.height) * 0.5f
+        val dockCornerPx = if (dockCornerRadius == Dp.Unspecified) {
+            halfMinPx
+        } else {
+            min(dockCornerRadius.toPx(), halfMinPx)
+        }
+        val baseInnerHeightPx = baseInnerHeight.toPx()
+        val baseLensCornerPx = if (lensCornerRadius == Dp.Unspecified) {
+            -1f
+        } else {
+            lensCornerRadius.toPx()
+        }
+        val pillPath = getOrBuildPillPath(size, dockCornerPx)
 
         val source = appBackdrop
         val canSampleBackdrop = enabled &&
@@ -2972,7 +3147,9 @@ private class DockGlassRendererNode(
                 pillPath = pillPath,
                 effectiveDockStyle = effectiveDockStyle,
                 quality = quality,
-                frame = frame
+                frame = frame,
+                baseInnerHeightPx = baseInnerHeightPx,
+                baseLensCornerPx = baseLensCornerPx
             )
         } else if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             drawApi31DockAndLens(
@@ -2980,11 +3157,18 @@ private class DockGlassRendererNode(
                 restBounds = restBounds,
                 pillPath = pillPath,
                 effectiveDockStyle = effectiveDockStyle,
-                frame = frame
+                frame = frame,
+                baseInnerHeightPx = baseInnerHeightPx,
+                baseLensCornerPx = baseLensCornerPx
             )
         } else {
             drawSimpleFrost(pillPath, effectiveDockStyle, frame.glow, overCapture = false)
-            drawRestingPlatter(frame.lensRectInDock, frame.liftClamped)
+            drawRestingPlatter(
+                lensRect = frame.lensRectInDock,
+                liftClamped = frame.liftClamped,
+                baseInnerHeightPx = baseInnerHeightPx,
+                baseLensCornerPx = baseLensCornerPx
+            )
         }
 
         drawContent()
@@ -2997,7 +3181,9 @@ private class DockGlassRendererNode(
         pillPath: Path,
         effectiveDockStyle: LiquidGlassStyle,
         quality: LiquidGlassQuality,
-        frame: DockGlassFrame
+        frame: DockGlassFrame,
+        baseInnerHeightPx: Float,
+        baseLensCornerPx: Float
     ) {
         // --- Layer 0: Frosted dock pill (evaluated ONCE at full unclipped bar size) ---
         val barBleedDp = computeBackdropBleedDp(effectiveDockStyle, quality)
@@ -3102,8 +3288,13 @@ private class DockGlassRendererNode(
 
         val widthDp = size.width / density
         val heightDp = size.height / density
-        val pillRadiusDp = min(widthDp, heightDp) * 0.5f
-        val barCorners = CornerRadiiDp(pillRadiusDp, pillRadiusDp, pillRadiusDp, pillRadiusDp)
+        val halfMinDp = min(widthDp, heightDp) * 0.5f
+        val dockRadiusDp = if (dockCornerRadius == Dp.Unspecified) {
+            halfMinDp
+        } else {
+            min(dockCornerRadius.value, halfMinDp)
+        }
+        val barCorners = CornerRadiiDp(dockRadiusDp, dockRadiusDp, dockRadiusDp, dockRadiusDp)
 
         val dockEffectKey = EffectCacheKey(
             layerWidth = barLayerW,
@@ -3165,7 +3356,12 @@ private class DockGlassRendererNode(
                     drawLayer(dLayer)
                 }
             }
-            drawRestingPlatter(lensRect, frame.liftClamped)
+            drawRestingPlatter(
+                lensRect = lensRect,
+                liftClamped = frame.liftClamped,
+                baseInnerHeightPx = baseInnerHeightPx,
+                baseLensCornerPx = baseLensCornerPx
+            )
             return
         }
 
@@ -3183,7 +3379,12 @@ private class DockGlassRendererNode(
                 translate(left = -barBleedPx, top = -barBleedPx) {
                     drawLayer(dLayer)
                 }
-                drawRestingPlatter(lensRect, frame.liftClamped)
+                drawRestingPlatter(
+                    lensRect = lensRect,
+                    liftClamped = frame.liftClamped,
+                    baseInnerHeightPx = baseInnerHeightPx,
+                    baseLensCornerPx = baseLensCornerPx
+                )
             }
         }
         drawLayer(baked)
@@ -3195,14 +3396,14 @@ private class DockGlassRendererNode(
             baseLensStyle
         }).scale(frame.liftSeen)
 
-        val lensRadiusPx = min(lensRect.width, lensRect.height) * 0.5f
-        reusableLensPath.reset()
-        reusableLensPath.addRoundRect(
-            androidx.compose.ui.geometry.RoundRect(
-                rect = lensRect,
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(lensRadiusPx, lensRadiusPx)
-            )
+        val lensRadiusPx = computeDynamicLensCornerRadiusPx(
+            lensWidthPx = lensRect.width,
+            lensHeightPx = lensRect.height,
+            baseInnerHeightPx = baseInnerHeightPx,
+            baseInnerRadiusPx = baseLensCornerPx
         )
+        reusableLensPath.reset()
+        reusableLensPath.addSuperellipseRoundRect(lensRect, lensRadiusPx)
         val lensPath = reusableLensPath
         val lensShadow = LiquidGlassShadow.lensShadow(isDark = isDark, liftAmount = frame.liftSeen)
         if (lensShadow.color.alpha > 0.001f) {
@@ -3282,7 +3483,7 @@ private class DockGlassRendererNode(
 
         val lensWidthDp = lensRect.width / density
         val lensHeightDp = lensRect.height / density
-        val lensRadiusDp = min(lensWidthDp, lensHeightDp) * 0.5f
+        val lensRadiusDp = (lensRadiusPx / density).coerceAtMost(min(lensWidthDp, lensHeightDp) * 0.5f)
         val lensCorners = CornerRadiiDp(lensRadiusDp, lensRadiusDp, lensRadiusDp, lensRadiusDp)
 
         val lensEffectKey = EffectCacheKey(
@@ -3347,7 +3548,9 @@ private class DockGlassRendererNode(
         restBounds: Rect,
         pillPath: Path,
         effectiveDockStyle: LiquidGlassStyle,
-        frame: DockGlassFrame
+        frame: DockGlassFrame,
+        baseInnerHeightPx: Float,
+        baseLensCornerPx: Float
     ) {
         val blurDp = if (effectiveDockStyle.haze > 0f) effectiveDockStyle.hazeBlur else effectiveDockStyle.blur
         val blurPx = blurDp * density
@@ -3392,7 +3595,12 @@ private class DockGlassRendererNode(
             }
         }
         drawSimpleFrost(pillPath, effectiveDockStyle, frame.glow, overCapture = true)
-        drawRestingPlatter(frame.lensRectInDock, frame.liftClamped)
+        drawRestingPlatter(
+            lensRect = frame.lensRectInDock,
+            liftClamped = frame.liftClamped,
+            baseInnerHeightPx = baseInnerHeightPx,
+            baseLensCornerPx = baseLensCornerPx
+        )
     }
 }
 
@@ -3410,29 +3618,44 @@ internal fun Modifier.dockLensContentPass(
     lensRectProvider: Density.(Size) -> Rect,
     liftSeenProvider: () -> Float,
     baseContentStyle: LiquidGlassStyle,
-    groundColor: Color
+    groundColor: Color,
+    baseInnerHeight: Dp,
+    baseLensCornerRadius: Dp = Dp.Unspecified
 ): Modifier = this then DockLensContentElement(
     lensRectProvider = lensRectProvider,
     liftSeenProvider = liftSeenProvider,
     baseContentStyle = baseContentStyle,
-    groundColor = groundColor
+    groundColor = groundColor,
+    baseInnerHeight = baseInnerHeight,
+    baseLensCornerRadius = baseLensCornerRadius
 )
 
 private data class DockLensContentElement(
     val lensRectProvider: Density.(Size) -> Rect,
     val liftSeenProvider: () -> Float,
     val baseContentStyle: LiquidGlassStyle,
-    val groundColor: Color
+    val groundColor: Color,
+    val baseInnerHeight: Dp,
+    val baseLensCornerRadius: Dp
 ) : ModifierNodeElement<DockLensContentNode>() {
     override fun create(): DockLensContentNode = DockLensContentNode(
         lensRectProvider = lensRectProvider,
         liftSeenProvider = liftSeenProvider,
         baseContentStyle = baseContentStyle,
-        groundColor = groundColor
+        groundColor = groundColor,
+        baseInnerHeight = baseInnerHeight,
+        baseLensCornerRadius = baseLensCornerRadius
     )
 
     override fun update(node: DockLensContentNode) {
-        node.updateParams(lensRectProvider, liftSeenProvider, baseContentStyle, groundColor)
+        node.updateParams(
+            lensRectProvider = lensRectProvider,
+            liftSeenProvider = liftSeenProvider,
+            baseContentStyle = baseContentStyle,
+            groundColor = groundColor,
+            baseInnerHeight = baseInnerHeight,
+            baseLensCornerRadius = baseLensCornerRadius
+        )
     }
 }
 
@@ -3440,7 +3663,9 @@ private class DockLensContentNode(
     private var lensRectProvider: Density.(Size) -> Rect,
     private var liftSeenProvider: () -> Float,
     private var baseContentStyle: LiquidGlassStyle,
-    private var groundColor: Color
+    private var groundColor: Color,
+    private var baseInnerHeight: Dp,
+    private var baseLensCornerRadius: Dp
 ) : Modifier.Node(),
     DrawModifierNode,
     CompositionLocalConsumerModifierNode {
@@ -3453,6 +3678,7 @@ private class DockLensContentNode(
     private var cachedEffectKey: Any? = null
     private var cachedRenderEffect: ComposeRenderEffect? = null
     private var cachedLensPathRect: Rect = Rect.Zero
+    private var cachedLensPathCornerPx: Float = -1f
     private val reusableLensPath = Path()
 
     private fun releaseContentLayer() {
@@ -3484,13 +3710,20 @@ private class DockLensContentNode(
         lensRectProvider: Density.(Size) -> Rect,
         liftSeenProvider: () -> Float,
         baseContentStyle: LiquidGlassStyle,
-        groundColor: Color
+        groundColor: Color,
+        baseInnerHeight: Dp,
+        baseLensCornerRadius: Dp
     ) {
-        val changed = this.baseContentStyle != baseContentStyle || this.groundColor != groundColor
+        val changed = this.baseContentStyle != baseContentStyle ||
+            this.groundColor != groundColor ||
+            this.baseInnerHeight != baseInnerHeight ||
+            this.baseLensCornerRadius != baseLensCornerRadius
         this.lensRectProvider = lensRectProvider
         this.liftSeenProvider = liftSeenProvider
         this.baseContentStyle = baseContentStyle
         this.groundColor = groundColor
+        this.baseInnerHeight = baseInnerHeight
+        this.baseLensCornerRadius = baseLensCornerRadius
         if (changed && isAttached) {
             invalidateDraw()
         }
@@ -3516,16 +3749,17 @@ private class DockLensContentNode(
             liftSeen > 0f &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-        if (cachedLensPathRect != lensRect) {
-            val r = min(lensRect.width, lensRect.height) * 0.5f
+        val lensRadiusPx = computeDynamicLensCornerRadiusPx(
+            lensWidthPx = lensRect.width,
+            lensHeightPx = lensRect.height,
+            baseInnerHeightPx = baseInnerHeight.toPx(),
+            baseInnerRadiusPx = if (baseLensCornerRadius == Dp.Unspecified) -1f else baseLensCornerRadius.toPx()
+        )
+        if (cachedLensPathRect != lensRect || cachedLensPathCornerPx != lensRadiusPx) {
             reusableLensPath.reset()
-            reusableLensPath.addRoundRect(
-                androidx.compose.ui.geometry.RoundRect(
-                    rect = lensRect,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
-                )
-            )
+            reusableLensPath.addSuperellipseRoundRect(lensRect, lensRadiusPx)
             cachedLensPathRect = lensRect
+            cachedLensPathCornerPx = lensRadiusPx
         }
         val lensPath = reusableLensPath
 
@@ -3536,13 +3770,14 @@ private class DockLensContentNode(
             return
         }
 
-        drawApi33LensContent(lensRect, lensPath, liftSeen)
+        drawApi33LensContent(lensRect, lensPath, lensRadiusPx, liftSeen)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun ContentDrawScope.drawApi33LensContent(
         lensRect: Rect,
         lensPath: Path,
+        lensRadiusPx: Float,
         liftSeen: Float
     ) {
         val scaledStyle = baseContentStyle.copy(ground = groundColor).scale(liftSeen)
@@ -3567,7 +3802,7 @@ private class DockLensContentNode(
 
         val widthDp = lensRect.width / density
         val heightDp = lensRect.height / density
-        val radiusDp = min(widthDp, heightDp) * 0.5f
+        val radiusDp = (lensRadiusPx / density).coerceAtMost(min(widthDp, heightDp) * 0.5f)
         val corners = CornerRadiiDp(radiusDp, radiusDp, radiusDp, radiusDp)
 
         val effectKey = EffectCacheKey(
@@ -3624,5 +3859,781 @@ private class DockLensContentNode(
                 drawLayer(layer)
             }
         }
+    }
+}
+
+/**
+ * World-space placement of a morphing glass pane relative to root coordinates,
+ * allowing [Modifier.morphingLiquidGlass] to cancel ancestor `graphicsLayer`
+ * scale/translation identically so backdrop refraction never stretches or slides.
+ */
+data class MorphGlassPlacement(
+    val rootLeft: Float,
+    val rootTop: Float,
+    val scaleX: Float,
+    val scaleY: Float
+)
+
+/**
+ * Draw-phase morphing Liquid Glass container with unified GPU [clipPath] clipping
+ * for both glass refraction and overlaid content.
+ *
+ * Uses 64px-quantized offscreen FBOs so growing height during drag/expand never
+ * stretches a frozen resting texture and never reallocates textures every frame.
+ * Clipping glass and content to the exact same `addSuperellipseRoundRect` path
+ * prevents HWUI `Outline.Generic` corner leaks under `CompositingStrategy.Auto`.
+ */
+fun Modifier.morphingLiquidGlass(
+    backdrop: LiquidGlassBackdropState?,
+    style: LiquidGlassStyle,
+    fallbackColor: Color,
+    rectProvider: Density.(Size) -> Rect,
+    cornerRadiusPxProvider: Density.(Size) -> Float,
+    placementProvider: Density.(Size) -> MorphGlassPlacement,
+    glassAlphaProvider: () -> Float,
+    clipContentProvider: () -> Boolean = { true }
+): Modifier = this then MorphingLiquidGlassElement(
+    backdrop = backdrop,
+    style = style,
+    fallbackColor = fallbackColor,
+    rectProvider = rectProvider,
+    cornerRadiusPxProvider = cornerRadiusPxProvider,
+    placementProvider = placementProvider,
+    glassAlphaProvider = glassAlphaProvider,
+    clipContentProvider = clipContentProvider
+)
+
+private data class MorphingLiquidGlassElement(
+    val backdrop: LiquidGlassBackdropState?,
+    val style: LiquidGlassStyle,
+    val fallbackColor: Color,
+    val rectProvider: Density.(Size) -> Rect,
+    val cornerRadiusPxProvider: Density.(Size) -> Float,
+    val placementProvider: Density.(Size) -> MorphGlassPlacement,
+    val glassAlphaProvider: () -> Float,
+    val clipContentProvider: () -> Boolean
+) : ModifierNodeElement<MorphingLiquidGlassNode>() {
+    override fun create(): MorphingLiquidGlassNode = MorphingLiquidGlassNode(
+        backdrop = backdrop,
+        style = style,
+        fallbackColor = fallbackColor,
+        rectProvider = rectProvider,
+        cornerRadiusPxProvider = cornerRadiusPxProvider,
+        placementProvider = placementProvider,
+        glassAlphaProvider = glassAlphaProvider,
+        clipContentProvider = clipContentProvider
+    )
+
+    override fun update(node: MorphingLiquidGlassNode) {
+        node.updateParams(
+            backdrop = backdrop,
+            style = style,
+            fallbackColor = fallbackColor,
+            rectProvider = rectProvider,
+            cornerRadiusPxProvider = cornerRadiusPxProvider,
+            placementProvider = placementProvider,
+            glassAlphaProvider = glassAlphaProvider,
+            clipContentProvider = clipContentProvider
+        )
+    }
+}
+
+private class MorphingLiquidGlassNode(
+    backdrop: LiquidGlassBackdropState?,
+    private var style: LiquidGlassStyle,
+    private var fallbackColor: Color,
+    private var rectProvider: Density.(Size) -> Rect,
+    private var cornerRadiusPxProvider: Density.(Size) -> Float,
+    private var placementProvider: Density.(Size) -> MorphGlassPlacement,
+    private var glassAlphaProvider: () -> Float,
+    private var clipContentProvider: () -> Boolean
+) : Modifier.Node(),
+    DrawModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var backdrop: LiquidGlassBackdropState? = backdrop
+    private var glassLayer: GraphicsLayer? = null
+    private val baseBlurSlot = DownscaledBlurSlot()
+    private val hazeBlurSlot = DownscaledBlurSlot()
+    private var shaderRing: Any? = null
+    private var cachedEffectKey: Any? = null
+    private var cachedRenderEffect: ComposeRenderEffect? = null
+    private var cachedCurvesKey: Any? = null
+    private var cachedCurves: FloatArray? = null
+    private var cachedSliceKey: RecordedBackdropSliceKey? = null
+    private var attachedGraphicsContext: GraphicsContext? = null
+
+    private var cachedPathRect: Rect = Rect.Zero
+    private var cachedPathRadiusPx: Float = -1f
+    private val reusablePath = Path()
+
+    private val onSourceDrawn: () -> Unit = {
+        cachedSliceKey = null
+        if (isAttached) {
+            invalidateDraw()
+        }
+    }
+
+    override fun onAttach() {
+        backdrop?.addListener(onSourceDrawn)
+    }
+
+    override fun onDetach() {
+        backdrop?.removeListener(onSourceDrawn)
+        releaseLayers()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (shaderRing as? RuntimeShaderRing)?.clear()
+        }
+        shaderRing = null
+        cachedEffectKey = null
+        cachedRenderEffect = null
+    }
+
+    override fun onReset() {
+        releaseLayers()
+    }
+
+    private fun ensureGraphicsContext(): GraphicsContext =
+        currentValueOf(LocalGraphicsContext).also { attachedGraphicsContext = it }
+
+    private fun releaseLayers() {
+        val ctx = (if (isAttached) currentValueOf(LocalGraphicsContext) else null) ?: attachedGraphicsContext
+        cachedSliceKey = null
+        glassLayer?.let { layer ->
+            glassLayer = null
+            ctx?.releaseGraphicsLayer(layer)
+        }
+        baseBlurSlot.release(ctx)
+        hazeBlurSlot.release(ctx)
+        if (!isAttached) {
+            attachedGraphicsContext = null
+        }
+    }
+
+    fun updateParams(
+        backdrop: LiquidGlassBackdropState?,
+        style: LiquidGlassStyle,
+        fallbackColor: Color,
+        rectProvider: Density.(Size) -> Rect,
+        cornerRadiusPxProvider: Density.(Size) -> Float,
+        placementProvider: Density.(Size) -> MorphGlassPlacement,
+        glassAlphaProvider: () -> Float,
+        clipContentProvider: () -> Boolean
+    ) {
+        if (this.backdrop !== backdrop) {
+            this.backdrop?.removeListener(onSourceDrawn)
+            this.backdrop = backdrop
+            cachedSliceKey = null
+            if (isAttached) {
+                backdrop?.addListener(onSourceDrawn)
+            }
+        }
+        val changed = this.style != style || this.fallbackColor != fallbackColor
+        this.style = style
+        this.fallbackColor = fallbackColor
+        this.rectProvider = rectProvider
+        this.cornerRadiusPxProvider = cornerRadiusPxProvider
+        this.placementProvider = placementProvider
+        this.glassAlphaProvider = glassAlphaProvider
+        this.clipContentProvider = clipContentProvider
+        if (changed && isAttached) {
+            invalidateDraw()
+        }
+    }
+
+    private fun ensureGlassLayer(): GraphicsLayer =
+        glassLayer ?: ensureGraphicsContext().createGraphicsLayer().also { glassLayer = it }
+
+    private fun computeTransform(
+        source: LiquidGlassBackdropState,
+        placement: MorphGlassPlacement,
+        bleedPx: Float
+    ): BackdropSliceTransform {
+        val curSrcBounds = source.sourceCoordinates?.takeIf { it.isAttached }?.unclippedBoundsInRoot()
+            ?: source.sourceBoundsInRoot
+        val srcScaleX = if (source.sourceSize.width > 0 && curSrcBounds.width > 0.5f) {
+            source.sourceSize.width.toFloat() / curSrcBounds.width
+        } else 1f
+        val srcScaleY = if (source.sourceSize.height > 0 && curSrcBounds.height > 0.5f) {
+            source.sourceSize.height.toFloat() / curSrcBounds.height
+        } else 1f
+        val srcRootLeft = if (curSrcBounds.width > 0.5f) curSrcBounds.left else source.sourcePositionInRoot.x
+        val srcRootTop = if (curSrcBounds.height > 0.5f) curSrcBounds.top else source.sourcePositionInRoot.y
+        val pScaleX = placement.scaleX.coerceAtLeast(0.01f)
+        val pScaleY = placement.scaleY.coerceAtLeast(0.01f)
+        val invScaleX = 1f / (pScaleX * srcScaleX).coerceAtLeast(0.01f)
+        val invScaleY = 1f / (pScaleY * srcScaleY).coerceAtLeast(0.01f)
+        val offsetX = bleedPx - (placement.rootLeft - srcRootLeft) / pScaleX
+        val offsetY = bleedPx - (placement.rootTop - srcRootTop) / pScaleY
+        return BackdropSliceTransform(offsetX, offsetY, invScaleX, invScaleY)
+    }
+
+    private fun DrawScope.drawAlignedSource(
+        source: LiquidGlassBackdropState,
+        t: BackdropSliceTransform
+    ) {
+        drawIntoCanvas { canvas ->
+            canvas.save()
+            canvas.translate(t.offsetX, t.offsetY)
+            if (kotlin.math.abs(t.invScaleX - 1f) > 1e-5f || kotlin.math.abs(t.invScaleY - 1f) > 1e-5f) {
+                canvas.scale(t.invScaleX, t.invScaleY)
+            }
+            drawLayer(source.graphicsLayer)
+            canvas.restore()
+        }
+    }
+
+    private fun DrawScope.drawSimpleFrost(
+        shapePath: Path,
+        effectiveStyle: LiquidGlassStyle,
+        alphaScale: Float,
+        overCapture: Boolean
+    ) {
+        val baseAlpha = if (overCapture) effectiveStyle.tint.alpha else min(1f, effectiveStyle.tint.alpha + 0.2f)
+        drawPath(
+            path = shapePath,
+            color = effectiveStyle.tint.copy(alpha = (baseAlpha * alphaScale).coerceIn(0f, 1f))
+        )
+        if (effectiveStyle.rim > 0f) {
+            val rimAlpha = (effectiveStyle.rim * alphaScale).coerceIn(0f, 1f)
+            drawPath(
+                path = shapePath,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = rimAlpha),
+                        Color.White.copy(alpha = rimAlpha * 0.15f),
+                        Color.White.copy(alpha = rimAlpha * 0.5f)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                ),
+                style = Stroke(width = (effectiveStyle.rimWidth * 2f) * density)
+            )
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val clipContent = clipContentProvider()
+        val rect = rectProvider(this, size)
+        val radiusPx = cornerRadiusPxProvider(this, size)
+        val glassAlpha = glassAlphaProvider().coerceIn(0f, 1f)
+
+        if (!clipContent || rect.width <= 1f || rect.height <= 1f) {
+            drawContent()
+            return
+        }
+
+        if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx) {
+            reusablePath.reset()
+            reusablePath.addSuperellipseRoundRect(rect, radiusPx)
+            cachedPathRect = rect
+            cachedPathRadiusPx = radiusPx
+        }
+        val shapePath = reusablePath
+
+        val config = currentValueOf(LocalLiquidGlassConfig)
+        val effectiveStyle = if (config.quality == LiquidGlassQuality.STANDARD) {
+            style.standardTier()
+        } else {
+            style
+        }
+        val source = backdrop
+        val canSampleBackdrop = config.enabled &&
+            source != null &&
+            source.hasRecordedContent &&
+            !source.isRecording &&
+            source.sourceSize.width > 0 &&
+            source.sourceSize.height > 0
+
+        clipPath(shapePath) {
+            if (glassAlpha > 0.002f) {
+                if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    this@draw.drawApi33MorphGlass(
+                        source = source,
+                        rect = rect,
+                        radiusPx = radiusPx,
+                        effectiveStyle = effectiveStyle,
+                        quality = config.quality,
+                        glassAlpha = glassAlpha
+                    )
+                } else if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    this@draw.drawApi31MorphGlass(
+                        source = source,
+                        rect = rect,
+                        shapePath = shapePath,
+                        effectiveStyle = effectiveStyle,
+                        glassAlpha = glassAlpha
+                    )
+                } else {
+                    drawSimpleFrost(shapePath, effectiveStyle, glassAlpha, overCapture = false)
+                }
+            }
+            this@draw.drawContent()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun ContentDrawScope.drawApi33MorphGlass(
+        source: LiquidGlassBackdropState,
+        rect: Rect,
+        radiusPx: Float,
+        effectiveStyle: LiquidGlassStyle,
+        quality: LiquidGlassQuality,
+        glassAlpha: Float
+    ) {
+        val bleedDp = computeBackdropBleedDp(effectiveStyle, quality)
+        val bleedPx = ceil(bleedDp * density).coerceAtLeast(0f)
+        val rawW = ceil(rect.width + bleedPx * 2f).toInt().coerceAtLeast(1)
+        val rawH = ceil(rect.height + bleedPx * 2f).toInt().coerceAtLeast(1)
+        val quantW = quantizeLayerExtent(rawW, 64)
+        val quantH = quantizeLayerExtent(rawH, 64)
+
+        val gLayer = ensureGlassLayer()
+        gLayer.clip = true
+        val graphicsContext = ensureGraphicsContext()
+        val blurPx = effectiveStyle.blur * density
+        val hazePx = effectiveStyle.hazeBlur * density
+        val useDualHaze = quality == LiquidGlassQuality.ULTRA && effectiveStyle.haze > 0f && hazePx > 0.5f
+        val blurDiv = if (blurPx > 0.5f) computeBlurDownscaleDivisor(blurPx) else 1
+        val hazeDiv = if (useDualHaze) computeBlurDownscaleDivisor(hazePx) else 1
+        val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
+        val backdropAlreadyBlurred = useDualHaze || useDownscaledBase
+        val placement = placementProvider(this, size)
+        val transform = computeTransform(source, placement, bleedPx)
+
+        val sliceKey = RecordedBackdropSliceKey(
+            sourceIdentity = System.identityHashCode(source),
+            sourceDrawVersion = source.sourceDrawVersion,
+            layerWidth = quantW,
+            layerHeight = quantH,
+            bleedPx = bleedPx,
+            blurPxKey = (blurPx * 16f).toInt(),
+            hazePxKey = if (useDualHaze) (hazePx * 16f).toInt() else 0,
+            hazeAlphaKey = if (useDualHaze) (effectiveStyle.haze.coerceIn(0f, 1f) * 255f).toInt() else 0,
+            blurDiv = blurDiv,
+            hazeDiv = if (useDualHaze) hazeDiv else 1,
+            quality = quality,
+            fillColorArgb = fallbackColor.value.toLong(),
+            transform = transform
+        )
+        val canReuseBackdrop = sliceKey.matches(cachedSliceKey) &&
+            gLayer.size.width == quantW &&
+            gLayer.size.height == quantH
+
+        if (!canReuseBackdrop) {
+            if (backdropAlreadyBlurred) {
+                if (useDownscaledBase) {
+                    val bLayer = baseBlurSlot.recordPyramid(
+                        scope = this,
+                        ctx = graphicsContext,
+                        source = source,
+                        layerWidth = quantW,
+                        layerHeight = quantH,
+                        divisor = blurDiv,
+                        transform = transform,
+                        fillColor = fallbackColor
+                    )
+                    val s = blurPx / baseBlurSlot.lastDivisor.toFloat()
+                    baseBlurSlot.applyBlur(bLayer, s, s)
+                }
+                if (useDualHaze) {
+                    val hLayer = hazeBlurSlot.recordPyramid(
+                        scope = this,
+                        ctx = graphicsContext,
+                        source = source,
+                        layerWidth = quantW,
+                        layerHeight = quantH,
+                        divisor = hazeDiv,
+                        transform = transform,
+                        fillColor = fallbackColor,
+                        targetAlpha = effectiveStyle.haze.coerceIn(0f, 1f)
+                    )
+                    val s = hazePx / hazeBlurSlot.lastDivisor.toFloat()
+                    hazeBlurSlot.applyBlur(hLayer, s, s)
+                }
+                recordLayerSafely(gLayer, IntSize(quantW, quantH)) {
+                    if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
+                    if (useDownscaledBase) {
+                        baseBlurSlot.drawUpscaledTo(this)
+                    } else {
+                        drawAlignedSource(source, transform)
+                    }
+                    if (useDualHaze) {
+                        hazeBlurSlot.drawUpscaledTo(this)
+                    }
+                }
+            } else {
+                recordLayerSafely(gLayer, IntSize(quantW, quantH)) {
+                    if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
+                    drawAlignedSource(source, transform)
+                }
+            }
+            cachedSliceKey = sliceKey
+        }
+
+        val widthDp = rect.width / density
+        val heightDp = rect.height / density
+        val radiusDp = (radiusPx / density).coerceAtMost(min(widthDp, heightDp) * 0.5f)
+        val corners = CornerRadiiDp(radiusDp, radiusDp, radiusDp, radiusDp)
+
+        val effectKey = EffectCacheKey(
+            layerWidth = quantW,
+            layerHeight = quantH,
+            bleedPx = bleedPx,
+            paneWidth = rect.width,
+            paneHeight = rect.height,
+            density = density,
+            corners = corners,
+            style = effectiveStyle,
+            rim = null,
+            glow = LiquidGlassGlow.None,
+            quality = quality
+        )
+        val renderEffect = if (effectKey == cachedEffectKey && cachedRenderEffect != null) {
+            cachedRenderEffect!!
+        } else {
+            val curvesKey = Triple(widthDp, heightDp, corners)
+            val curves = if (curvesKey == cachedCurvesKey && cachedCurves != null) {
+                cachedCurves!!
+            } else {
+                liquidGlassCornerCurves(widthDp, heightDp, corners).also {
+                    cachedCurvesKey = curvesKey
+                    cachedCurves = it
+                }
+            }
+            val ring = (shaderRing as? RuntimeShaderRing)
+                ?: RuntimeShaderRing(LIQUID_GLASS_CORE_SHADER).also { shaderRing = it }
+            buildLiquidGlassCoreRenderEffect(
+                shaderRing = ring,
+                backdropWidthPx = quantW.toFloat(),
+                backdropHeightPx = quantH.toFloat(),
+                bleedPx = bleedPx,
+                widthDp = widthDp,
+                heightDp = heightDp,
+                density = density,
+                corners = corners,
+                curves = curves,
+                rimUniforms = RimUniforms.Empty,
+                style = effectiveStyle,
+                rim = null,
+                glow = LiquidGlassGlow.None,
+                quality = quality,
+                backdropAlreadyBlurred = backdropAlreadyBlurred
+            ).asComposeRenderEffect().also {
+                cachedEffectKey = effectKey
+                cachedRenderEffect = it
+            }
+        }
+        gLayer.renderEffect = renderEffect
+        gLayer.alpha = glassAlpha
+
+        translate(left = rect.left - bleedPx, top = rect.top - bleedPx) {
+            drawLayer(gLayer)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun ContentDrawScope.drawApi31MorphGlass(
+        source: LiquidGlassBackdropState,
+        rect: Rect,
+        shapePath: Path,
+        effectiveStyle: LiquidGlassStyle,
+        glassAlpha: Float
+    ) {
+        val blurDp = if (effectiveStyle.haze > 0f) effectiveStyle.hazeBlur else effectiveStyle.blur
+        val blurPx = blurDp * density
+        val bleedPx = ceil(min(blurPx * 1.5f, 36f)).coerceAtLeast(0f)
+        val quantW = quantizeLayerExtent(ceil(rect.width + bleedPx * 2f).toInt().coerceAtLeast(1), 64)
+        val quantH = quantizeLayerExtent(ceil(rect.height + bleedPx * 2f).toInt().coerceAtLeast(1), 64)
+
+        val gLayer = ensureGlassLayer()
+        val placement = placementProvider(this, size)
+        val transform = computeTransform(source, placement, bleedPx)
+        recordLayerSafely(gLayer, IntSize(quantW, quantH)) {
+            if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
+            drawAlignedSource(source, transform)
+        }
+        val opticsMatrix = android.graphics.ColorMatrix(
+            opticsColorMatrix(effectiveStyle.saturation, effectiveStyle.brightness).values
+        )
+        val colorEffect = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(opticsMatrix))
+        val effect = if (blurPx > 0.5f) {
+            RenderEffect.createChainEffect(
+                colorEffect,
+                RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+            )
+        } else {
+            colorEffect
+        }
+        gLayer.renderEffect = effect.asComposeRenderEffect()
+        gLayer.alpha = glassAlpha
+        translate(left = rect.left - bleedPx, top = rect.top - bleedPx) {
+            drawLayer(gLayer)
+        }
+        drawSimpleFrost(shapePath, effectiveStyle, glassAlpha, overCapture = true)
+    }
+}
+
+/**
+ * Draw-phase GPU-blurred outside shadow tracker for morphing `RSuperellipse` sheets.
+ * Reuses a 64px-quantized offscreen buffer and downscaled `RenderEffect.createBlurEffect`
+ * with `BlendMode.DstOut` interior cutout so shadows track the live expanding/collapsing
+ * contour seamlessly without darkening translucent glass or running CPU `BlurMaskFilter`.
+ */
+fun Modifier.morphingOutsideShadows(
+    shadows: List<LiquidGlassShadow>,
+    rectProvider: Density.(Size) -> Rect,
+    cornerRadiusPxProvider: Density.(Size) -> Float,
+    alphaProvider: () -> Float
+): Modifier = this then MorphingOutsideShadowsElement(
+    shadows = shadows,
+    rectProvider = rectProvider,
+    cornerRadiusPxProvider = cornerRadiusPxProvider,
+    alphaProvider = alphaProvider
+)
+
+private data class MorphingOutsideShadowsElement(
+    val shadows: List<LiquidGlassShadow>,
+    val rectProvider: Density.(Size) -> Rect,
+    val cornerRadiusPxProvider: Density.(Size) -> Float,
+    val alphaProvider: () -> Float
+) : ModifierNodeElement<MorphingOutsideShadowsNode>() {
+    override fun create(): MorphingOutsideShadowsNode = MorphingOutsideShadowsNode(
+        shadows = shadows,
+        rectProvider = rectProvider,
+        cornerRadiusPxProvider = cornerRadiusPxProvider,
+        alphaProvider = alphaProvider
+    )
+
+    override fun update(node: MorphingOutsideShadowsNode) {
+        node.updateParams(shadows, rectProvider, cornerRadiusPxProvider, alphaProvider)
+    }
+}
+
+private class MorphingOutsideShadowsNode(
+    private var shadows: List<LiquidGlassShadow>,
+    private var rectProvider: Density.(Size) -> Rect,
+    private var cornerRadiusPxProvider: Density.(Size) -> Float,
+    private var alphaProvider: () -> Float
+) : Modifier.Node(),
+    DrawModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var shadowLayer: GraphicsLayer? = null
+    private val blurLayers = mutableListOf<GraphicsLayer>()
+    private var attachedGraphicsContext: GraphicsContext? = null
+
+    private var cachedPathRect: Rect = Rect.Zero
+    private var cachedPathRadiusPx: Float = -1f
+    private val reusablePath = Path()
+
+    private var cachedRect: Rect = Rect.Zero
+    private var cachedRadiusPx: Float = -1f
+    private var cachedShadows: List<LiquidGlassShadow>? = null
+    private var cachedDensity: Float = -1f
+    private var cachedReach: Float = 0f
+
+    override fun onDetach() {
+        releaseLayers()
+    }
+
+    override fun onReset() {
+        releaseLayers()
+    }
+
+    private fun ensureGraphicsContext(): GraphicsContext =
+        currentValueOf(LocalGraphicsContext).also { attachedGraphicsContext = it }
+
+    private fun releaseLayers() {
+        val ctx = (if (isAttached) currentValueOf(LocalGraphicsContext) else null) ?: attachedGraphicsContext
+        val target = shadowLayer
+        shadowLayer = null
+        cachedShadows = null
+        if (ctx != null) {
+            if (target != null) ctx.releaseGraphicsLayer(target)
+            for (b in blurLayers) {
+                ctx.releaseGraphicsLayer(b)
+            }
+        }
+        blurLayers.clear()
+        if (!isAttached) {
+            attachedGraphicsContext = null
+        }
+    }
+
+    fun updateParams(
+        shadows: List<LiquidGlassShadow>,
+        rectProvider: Density.(Size) -> Rect,
+        cornerRadiusPxProvider: Density.(Size) -> Float,
+        alphaProvider: () -> Float
+    ) {
+        val changed = this.shadows != shadows
+        this.shadows = shadows
+        this.rectProvider = rectProvider
+        this.cornerRadiusPxProvider = cornerRadiusPxProvider
+        this.alphaProvider = alphaProvider
+        if (changed && isAttached) {
+            cachedShadows = null
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val alpha = alphaProvider().coerceIn(0f, 1f)
+        val rect = rectProvider(this, size)
+        val radiusPx = cornerRadiusPxProvider(this, size)
+        if (shadows.isEmpty() || alpha <= 0.002f || rect.width <= 1f || rect.height <= 1f) {
+            drawContent()
+            return
+        }
+
+        if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx) {
+            reusablePath.reset()
+            reusablePath.addSuperellipseRoundRect(rect, radiusPx)
+            cachedPathRect = rect
+            cachedPathRadiusPx = radiusPx
+        }
+        val shapePath = reusablePath
+
+        val existing = shadowLayer
+        if (existing != null &&
+            cachedRect == rect &&
+            cachedRadiusPx == radiusPx &&
+            cachedShadows == shadows &&
+            cachedDensity == density &&
+            existing.size.width > 0 &&
+            existing.size.height > 0
+        ) {
+            existing.alpha = alpha
+            translate(left = rect.left - cachedReach, top = rect.top - cachedReach) {
+                drawLayer(existing)
+            }
+            drawContent()
+            return
+        }
+
+        var reach = 0f
+        for (shadow in shadows) {
+            if (shadow.color.alpha <= 0.001f) continue
+            val ox = shadow.offset.x.toPx()
+            val oy = shadow.offset.y.toPx()
+            val dist = kotlin.math.sqrt(ox * ox + oy * oy)
+            val blurPx = shadow.blurRadius.toPx()
+            reach = max(reach, dist + shadow.spread.toPx() + blurPx * 2.5f)
+        }
+        if (reach < 1f) {
+            drawContent()
+            return
+        }
+
+        val ctx = ensureGraphicsContext()
+        val reachInt = ceil(reach).toInt()
+        val quantW = quantizeLayerExtent(ceil(rect.width).toInt() + reachInt * 2, 64)
+        val quantH = quantizeLayerExtent(ceil(rect.height).toInt() + reachInt * 2, 64)
+        val target = existing ?: ctx.createGraphicsLayer().also { shadowLayer = it }
+        target.compositingStrategy = CompositingStrategy.Offscreen
+        target.clip = false
+        val shiftX = reachInt - rect.left
+        val shiftY = reachInt - rect.top
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            var blurSlotIdx = 0
+            val prepared = ArrayList<Triple<LiquidGlassShadow, GraphicsLayer?, Int>>(shadows.size)
+            for (shadow in shadows) {
+                if (shadow.color.alpha <= 0.001f) continue
+                val blurPx = shadow.blurRadius.toPx()
+                if (blurPx > 0.5f) {
+                    val div = computeBlurDownscaleDivisor(blurPx)
+                    val bw = ((quantW + div - 1) / div).coerceAtLeast(1)
+                    val bh = ((quantH + div - 1) / div).coerceAtLeast(1)
+                    val bLayer = if (blurSlotIdx < blurLayers.size) {
+                        blurLayers[blurSlotIdx]
+                    } else {
+                        ctx.createGraphicsLayer().also { blurLayers.add(it) }
+                    }
+                    blurSlotIdx++
+                    bLayer.clip = false
+                    bLayer.renderEffect = null
+                    val ox = shadow.offset.x.toPx()
+                    val oy = shadow.offset.y.toPx()
+                    val invDiv = 1f / div.toFloat()
+                    recordLayerSafely(bLayer, IntSize(bw, bh)) {
+                        drawIntoCanvas { canvas ->
+                            canvas.save()
+                            canvas.scale(invDiv, invDiv)
+                            canvas.translate(shiftX + ox, shiftY + oy)
+                            drawPath(path = shapePath, color = shadow.color)
+                            canvas.restore()
+                        }
+                    }
+                    val sigma = (blurPx * invDiv).coerceAtLeast(0.5f)
+                    bLayer.renderEffect = RenderEffect.createBlurEffect(
+                        sigma,
+                        sigma,
+                        Shader.TileMode.DECAL
+                    ).asComposeRenderEffect()
+                    prepared.add(Triple(shadow, bLayer, div))
+                } else {
+                    prepared.add(Triple(shadow, null, 1))
+                }
+            }
+            recordLayerSafely(target, IntSize(quantW, quantH)) {
+                for ((shadow, bLayer, div) in prepared) {
+                    if (bLayer != null) {
+                        val scale = div.toFloat()
+                        drawIntoCanvas { canvas ->
+                            canvas.save()
+                            canvas.scale(scale, scale)
+                            drawLayer(bLayer)
+                            canvas.restore()
+                        }
+                    } else {
+                        translate(left = shiftX + shadow.offset.x.toPx(), top = shiftY + shadow.offset.y.toPx()) {
+                            drawPath(path = shapePath, color = shadow.color)
+                        }
+                    }
+                }
+                translate(left = shiftX, top = shiftY) {
+                    drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
+                }
+            }
+        } else {
+            val androidPath = shapePath.asAndroidPath()
+            recordLayerSafely(target, IntSize(quantW, quantH)) {
+                drawIntoCanvas { canvas ->
+                    val nativeCanvas = canvas.nativeCanvas
+                    for (shadow in shadows) {
+                        if (shadow.color.alpha <= 0.001f) continue
+                        val blurPx = shadow.blurRadius.toPx()
+                        val paint = Paint().asFrameworkPaint().apply {
+                            isAntiAlias = true
+                            color = shadow.color.toArgb()
+                            style = android.graphics.Paint.Style.FILL
+                            if (blurPx > 0.5f) {
+                                maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                            }
+                        }
+                        nativeCanvas.save()
+                        nativeCanvas.translate(shiftX + shadow.offset.x.toPx(), shiftY + shadow.offset.y.toPx())
+                        nativeCanvas.drawPath(androidPath, paint)
+                        nativeCanvas.restore()
+                    }
+                }
+                translate(left = shiftX, top = shiftY) {
+                    drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
+                }
+            }
+        }
+
+        cachedRect = rect
+        cachedRadiusPx = radiusPx
+        cachedShadows = shadows
+        cachedDensity = density
+        cachedReach = reachInt.toFloat()
+        target.alpha = alpha
+        translate(left = rect.left - cachedReach, top = rect.top - cachedReach) {
+            drawLayer(target)
+        }
+        drawContent()
     }
 }

@@ -7,7 +7,7 @@ import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.YosMediaItem
 
 /** NormalMusic 页面打开的列表类别：决定使用哪一套独立排序偏好（见 SettingsLibrary） */
-enum class LibraryListKind { SONGS, PLAYLIST, FOLDER, RECENT_ADDED, RECENT_PLAYED }
+enum class LibraryListKind { SONGS, PLAYLIST, FOLDER, RECENT_ADDED, RECENT_PLAYED, DOWNLOADS }
 
 @Stable
 object LibraryObject {

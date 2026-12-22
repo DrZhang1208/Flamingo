@@ -237,9 +237,24 @@
     <string name="listen_stats_disabled">Listening history is turned off in Settings.</string>
     <string name="listen_stats_duration_and_plays">%1$s · %2$d plays</string>
     <string name="listen_stats_week_and_plays">%1$s this week · %2$d plays</string>
+    <string name="play_count_times">%d plays</string>
+    <string name="play_count_summary">%1$d/%2$d played · %3$d total plays</string>
+    <string name="play_count_empty_search">No matching songs.</string>
+    <string name="play_count_history_disabled_hint">Listening history is off in Settings; showing saved counts only.</string>
+    <string name="mine_stats_title">Stats</string>
     <string name="home_quick_shuffle">Wander</string>
     <string name="home_quick_favorites">Favorites</string>
     <string name="home_quick_recent_added">Recently Added</string>
         <string name="home_entry_songs_count">%d Songs</string>
     <string name="home_quick_shuffle_desc">Wander your library</string>
+    <string name="page_library_downloads">Downloaded</string>
+    <string name="download_notification_channel">Offline Downloads</string>
+    <string name="download_notification_channel_desc">Shows progress while downloading music for offline listening</string>
+    <string name="download_notification_downloading">Downloading offline music</string>
+    <string name="download_notification_batch_progress">%1$d/%2$d completed · %3$d%%</string>
+    <string name="download_notification_single_progress">Downloading %1$d%%</string>
+    <string name="download_action_pause">Pause</string>
+    <string name="download_action_cancel">Cancel</string>
+    <string name="download_notification_completed_title">Downloads complete</string>
+    <string name="download_notification_completed_text">%1$d songs ready for offline playback</string>
 </resources>

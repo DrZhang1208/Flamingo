@@ -60,8 +60,11 @@ import yos.music.player.ui.UI.Settings.Companion.ExoplayerSetting
 import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.pages.HomeNav
 import yos.music.player.ui.pages.ListenStatsPage
+import yos.music.player.ui.pages.PlayCountStatsPage
 import yos.music.player.ui.pages.MainTabIndex
 import yos.music.player.ui.pages.MainTabState
+import yos.music.player.ui.pages.library.DownloadsPage
+import yos.music.player.ui.pages.library.DownloadsTab
 import yos.music.player.ui.pages.library.Library
 import yos.music.player.ui.pages.library.LibrarySectionPane
 import yos.music.player.ui.pages.library.NormalMusic
@@ -160,16 +163,41 @@ internal fun SharedTransitionScope.AppNavHost(
                     initialPane = LibrarySectionPane.Playlists
                 ) else PlayLists(navController, onBack = safeBack)
             }
+            composable(UI.Downloads) {
+                if (isLandscapeNow) Library(
+                    navController,
+                    initialPane = LibrarySectionPane.Downloads
+                ) else DownloadsPage(
+                    navController = navController,
+                    initialTab = DownloadsTab.DOWNLOADED,
+                    onBack = safeBack
+                )
+            }
+            composable(UI.DownloadQueue) {
+                DownloadsPage(
+                    navController = navController,
+                    initialTab = DownloadsTab.ACTIVE,
+                    onBack = safeBack
+                )
+            }
+
             composable(UI.NormalMusic) {
                 if (isLandscapeNow) {
-                    // 歌曲页=歌曲分栏；歌单详情=播放列表分栏压歌单
+                    // 歌曲页=歌曲分栏；已下载=已下载分栏；歌单详情=播放列表分栏压歌单
                     val target = LibraryObject.getTargetListWithTitle()
+                    val listKind = LibraryObject.getTargetListKind()
                     val songsLabel = context.getString(R.string.page_library_songs)
-                    if (target.first == songsLabel) Library(navController) else Library(
-                        navController,
-                        initialPane = LibrarySectionPane.Playlists,
-                        initialDetail = target.first
-                    )
+                    when {
+                        listKind == yos.music.player.data.objects.LibraryListKind.DOWNLOADS ->
+                            Library(navController, initialPane = LibrarySectionPane.Downloads)
+                        target.first == songsLabel ->
+                            Library(navController)
+                        else -> Library(
+                            navController,
+                            initialPane = LibrarySectionPane.Playlists,
+                            initialDetail = target.first
+                        )
+                    }
                 } else NormalMusic(navController, onBack = safeBack)
             }
             composable(UI.LocalAlbums) {
@@ -199,6 +227,10 @@ internal fun SharedTransitionScope.AppNavHost(
 
             composable(UI.ListenStats) {
                 ListenStatsPage(navController)
+            }
+
+            composable(UI.PlayCountStats) {
+                PlayCountStatsPage(navController, onBack = safeBack)
             }
 
             composable(UI.EditMetadata) {
@@ -365,7 +397,8 @@ internal fun MainNavigationChrome(
                     UI.Settings.UserInterfaceSetting,
                     UI.Settings.NotificationSetting,
                     UI.Settings.RemoteServerManagement,
-                    UI.Settings.DownloadAndCache
+                    UI.Settings.DownloadAndCache,
+                    UI.PlayCountStats
                 )
             }
             LaunchedEffect(route.value, tabState.currentPage, homeLabel, playlistsLabel, libraryLabel, mineLabel) {

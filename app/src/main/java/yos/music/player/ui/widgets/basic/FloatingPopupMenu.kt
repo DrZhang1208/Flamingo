@@ -19,7 +19,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -667,6 +666,10 @@ private fun FloatingPopupMenuOverlayContent(
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
     var hasMeasured by remember { mutableStateOf(false) }
     var containerOrigin by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember {
+        val dm = context.resources.displayMetrics
+        mutableStateOf(IntSize(dm.widthPixels, dm.heightPixels))
+    }
     val preElasticCardCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val levelTargets = remember { mutableMapOf<Int, MenuLevelHitTarget>() }
     val edgeGracePx = with(density) { 28.dp.toPx() }
@@ -777,7 +780,8 @@ private fun FloatingPopupMenuOverlayContent(
         )
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(hasMeasured) {
+        if (!hasMeasured) return@LaunchedEffect
         Vibrator.click(context)
         progress.animateTo(1f, animationSpec = FlClashMotionSpecs.PopupOpenSpring)
     }
@@ -863,12 +867,15 @@ private fun FloatingPopupMenuOverlayContent(
     val marginPx = with(density) { 16.dp.roundToPx() }
     val anchorGapPx = with(density) { 6.dp.roundToPx() }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .onPlaced { coords ->
                 val pos = coords.positionInRoot()
                 if (containerOrigin != pos) containerOrigin = pos
+                if (viewportSize != coords.size && coords.size.width > 0 && coords.size.height > 0) {
+                    viewportSize = coords.size
+                }
             }
             .drawBehind {
                 val scrimAlpha = progress.value.coerceIn(0f, 1f) * scrimBaseAlpha
@@ -882,7 +889,6 @@ private fun FloatingPopupMenuOverlayContent(
                 onClick = { requestDismiss() }
             )
     ) {
-        val viewportSize = IntSize(constraints.maxWidth, constraints.maxHeight)
         val placement = remember(
             anchorBounds,
             menuSize,
@@ -940,8 +946,9 @@ private fun FloatingPopupMenuOverlayContent(
                 Rect(left, top, left + menuSize.width, top + menuSize.height)
             }
         }
-        val holdCaptureBounds = remember(targetCaptureBounds, elasticMaxGrowthPx) {
-            targetCaptureBounds?.let { computeElasticHoldBoundsInRoot(it, elasticMaxGrowthPx) }
+        val bloomOvershootMarginPx = with(density) { 16.dp.toPx() }
+        val holdCaptureBounds = remember(targetCaptureBounds, elasticMaxGrowthPx, bloomOvershootMarginPx) {
+            targetCaptureBounds?.let { computeElasticHoldBoundsInRoot(it, elasticMaxGrowthPx, bloomOvershootMarginPx) }
         }
         val liveCardBoundsProvider = remember(targetCaptureBounds, placement.transformOrigin, elasticMaxGrowthPx) {
             val rest = targetCaptureBounds ?: return@remember null
@@ -1095,8 +1102,10 @@ private fun FloatingPopupMenuOverlayContent(
                     onClick = {}
                 )
         ) {
+            val isElasticActive = elastic.isActive
             LiquidGlassFloatingCard(
-                backdrop = if (hasMeasured) backdrop else null,
+                backdrop = backdrop,
+                glassCaptureActive = hasMeasured,
                 style = glassStyle,
                 rim = glassRim,
                 shadows = glassShadows,
@@ -1106,54 +1115,33 @@ private fun FloatingPopupMenuOverlayContent(
                 glassOverlayTint = glassLegibilityTint,
                 elasticPressScale = 1f,
                 repositionKey = targetCaptureBounds,
+                freezeTransformCapture = !isElasticActive,
+                fixedCaptureBoundsInRoot = if (isElasticActive) null else targetCaptureBounds,
                 holdBoundsInRoot = holdCaptureBounds,
-                liveBoundsInRootProvider = liveCardBoundsProvider,
+                liveBoundsInRootProvider = if (isElasticActive) liveCardBoundsProvider else null,
                 modifier = Modifier
                     .widthIn(min = minCardWidth, max = maxCardWidth)
                     .heightIn(max = maxCardHeight)
             ) {
                 CompositionLocalProvider(LocalContentColor provides foregroundColor) {
-                    val currentDepth = submenuStack.size
-
-                    AnimatedContent(
-                        targetState = currentDepth,
-                        transitionSpec = {
-                            val forward = targetState > initialState
-                            val slideSpec = spring<IntOffset>(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = 420f
-                            )
-                            val fadeSpec = tween<Float>(durationMillis = 180)
-                            val enter = slideInHorizontally(slideSpec) { if (forward) it / 3 else -it / 3 } + fadeIn(fadeSpec)
-                            val exit = slideOutHorizontally(slideSpec) { if (forward) -it / 3 else it / 3 } + fadeOut(fadeSpec)
-                            (enter togetherWith exit).using(SizeTransform(clip = false))
-                        },
-                        label = "FloatingPopupMenuLevel"
-                    ) { depth ->
-                        val level = if (depth == 0) {
-                            MenuLevel(title = null, items = rootItems)
-                        } else {
-                            val cached = remember(depth) { arrayOfNulls<MenuLevel>(1) }
-                            val live = submenuStack.getOrNull(depth - 1)
-                            if (live != null) cached[0] = live
-                            cached[0] ?: MenuLevel(title = null, items = rootItems)
+                    val hasSubmenus = remember(rootItems) { rootItems.any { it.subItems.isNotEmpty() } }
+                    if (!hasSubmenus) {
+                        val hitTarget = remember {
+                            levelTargets.getOrPut(0) { MenuLevelHitTarget() }
                         }
-                        val hitTarget = remember(depth) {
-                            levelTargets.getOrPut(depth) { MenuLevelHitTarget() }
-                        }
-                        DisposableEffect(depth, hitTarget) {
+                        DisposableEffect(hitTarget) {
                             onDispose {
-                                if (levelTargets[depth] === hitTarget) {
-                                    levelTargets.remove(depth)
+                                if (levelTargets[0] === hitTarget) {
+                                    levelTargets.remove(0)
                                 }
                             }
                         }
                         FloatingMenuLevelBody(
-                            level = level,
-                            isRoot = depth == 0,
-                            highlightedIndex = if (depth == submenuStack.size) selection.highlightedIndex else MenuNoHitIndex,
+                            level = remember(rootItems) { MenuLevel(title = null, items = rootItems) },
+                            isRoot = true,
+                            highlightedIndex = selection.highlightedIndex,
                             hitTarget = hitTarget,
-                            header = if (depth == 0) header else null,
+                            header = header,
                             minWidth = minCardWidth,
                             maxWidth = maxCardWidth,
                             isDark = isDark,
@@ -1166,6 +1154,61 @@ private fun FloatingPopupMenuOverlayContent(
                                 requestDismiss(after = item.onClick)
                             }
                         )
+                    } else {
+                        val currentDepth = submenuStack.size
+
+                        AnimatedContent(
+                            targetState = currentDepth,
+                            transitionSpec = {
+                                val forward = targetState > initialState
+                                val slideSpec = spring<IntOffset>(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 420f
+                                )
+                                val fadeSpec = tween<Float>(durationMillis = 180)
+                                val enter = slideInHorizontally(slideSpec) { if (forward) it / 3 else -it / 3 } + fadeIn(fadeSpec)
+                                val exit = slideOutHorizontally(slideSpec) { if (forward) -it / 3 else it / 3 } + fadeOut(fadeSpec)
+                                (enter togetherWith exit).using(SizeTransform(clip = false))
+                            },
+                            label = "FloatingPopupMenuLevel"
+                        ) { depth ->
+                            val level = if (depth == 0) {
+                                MenuLevel(title = null, items = rootItems)
+                            } else {
+                                val cached = remember(depth) { arrayOfNulls<MenuLevel>(1) }
+                                val live = submenuStack.getOrNull(depth - 1)
+                                if (live != null) cached[0] = live
+                                cached[0] ?: MenuLevel(title = null, items = rootItems)
+                            }
+                            val hitTarget = remember(depth) {
+                                levelTargets.getOrPut(depth) { MenuLevelHitTarget() }
+                            }
+                            DisposableEffect(depth, hitTarget) {
+                                onDispose {
+                                    if (levelTargets[depth] === hitTarget) {
+                                        levelTargets.remove(depth)
+                                    }
+                                }
+                            }
+                            FloatingMenuLevelBody(
+                                level = level,
+                                isRoot = depth == 0,
+                                highlightedIndex = if (depth == submenuStack.size) selection.highlightedIndex else MenuNoHitIndex,
+                                hitTarget = hitTarget,
+                                header = if (depth == 0) header else null,
+                                minWidth = minCardWidth,
+                                maxWidth = maxCardWidth,
+                                isDark = isDark,
+                                primaryColor = primaryColor,
+                                foregroundColor = foregroundColor,
+                                onNavigateBack = ::navigateBack,
+                                onOpenSubmenu = ::openSubmenu,
+                                onActivateItem = { item ->
+                                    Vibrator.click(context)
+                                    requestDismiss(after = item.onClick)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1204,8 +1247,15 @@ private fun FloatingMenuLevelBody(
     Column(
         modifier = Modifier
             .verticalScroll(scrollState)
-            .widthIn(min = minWidth, max = maxWidth)
-            .width(IntrinsicSize.Max)
+            .then(
+                if (header != null) {
+                    Modifier.width(maxWidth)
+                } else {
+                    Modifier
+                        .widthIn(min = minWidth, max = maxWidth)
+                        .width(IntrinsicSize.Max)
+                }
+            )
             .padding(6.dp)
     ) {
         if (!isRoot) {

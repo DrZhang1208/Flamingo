@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +72,8 @@ import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.SleepTimerManager
 import yos.music.player.code.utils.others.Vibrator
+import yos.music.player.data.download.DownloadSummary
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.PlayListLibrary
@@ -100,6 +103,11 @@ private var cachedMineCacheBytes: Long = 0L
 private var cachedMineStatsUpdatedAtMs: Long = 0L
 
 private const val MINE_CACHE_REFRESH_TTL_MS = 15_000L
+
+internal fun updateCachedMineCacheBytes(bytes: Long) {
+    cachedMineCacheBytes = bytes.coerceAtLeast(0L)
+    cachedMineStatsUpdatedAtMs = android.os.SystemClock.elapsedRealtime()
+}
 
 // 统一复用缓存了 Outline 的平滑圆角（YosRoundedCornerShape），
 // 卡片、Logo、图标徽章与统计胶囊全部保持连续曲率平滑圆角。
@@ -161,8 +169,19 @@ fun Mine(
     val remoteSongCount = remember(songs.size) { songs.count { !it.serverId.isNullOrBlank() } }
     val localSongCount = (songs.size - remoteSongCount).coerceAtLeast(0)
 
-    var serverCount by remember { mutableIntStateOf(cachedMineServerCount) }
+    var serverCount by remember {
+        mutableIntStateOf(
+            if (cachedMineStatsUpdatedAtMs == 0L) {
+                runCatching { RemoteServerManager.getAllServers().size }
+                    .getOrDefault(cachedMineServerCount)
+                    .also { cachedMineServerCount = it }
+            } else {
+                cachedMineServerCount
+            }
+        )
+    }
     var totalCacheBytes by remember { mutableLongStateOf(cachedMineCacheBytes) }
+    val downloadSummary by OfflineDownloadManager.summary.collectAsState()
     var isScanning by remember { mutableStateOf(false) }
 
     // Sleep timer dialog state (hosted inline on Mine via FlClash floating OptionDialog)
@@ -175,10 +194,8 @@ fun Mine(
         if (cachedMineStatsUpdatedAtMs != 0L && now - cachedMineStatsUpdatedAtMs < MINE_CACHE_REFRESH_TTL_MS) {
             return@LaunchedEffect
         }
-        // 避开 320ms Tab 切换滑入期，防止切入动画中途触发磁盘遍历与重组
-        if (cachedMineStatsUpdatedAtMs != 0L) {
-            delay(360L)
-        }
+        // 避开 Tab 切换滑入期，防止首帧切入动画中途触发磁盘遍历与重组
+        delay(if (cachedMineStatsUpdatedAtMs == 0L) 260L else 360L)
         val (servers, cacheBytes) = withContext(Dispatchers.IO) {
             val sCount = runCatching { RemoteServerManager.getAllServers().size }.getOrDefault(0)
             val cBytes = runCatching { computeTotalFlamingoCacheBytes(context) }.getOrDefault(0L)
@@ -286,6 +303,7 @@ fun Mine(
                             MineCoreBentoRow(
                                 serverCount = serverCount,
                                 totalCacheBytes = totalCacheBytes,
+                                downloadSummary = downloadSummary,
                                 surfaceColor = surfaceCardColor,
                                 borderColor = surfaceBorderColor,
                                 isDark = isDark,
@@ -345,6 +363,7 @@ fun Mine(
                         MineCoreBentoRow(
                             serverCount = serverCount,
                             totalCacheBytes = totalCacheBytes,
+                            downloadSummary = downloadSummary,
                             surfaceColor = surfaceCardColor,
                             borderColor = surfaceBorderColor,
                             isDark = isDark,
@@ -400,9 +419,9 @@ fun Mine(
                     MineListRow(
                         icon = Icons.Rounded.BarChart,
                         iconBrush = MineListenStatsBrush,
-                        title = stringResource(id = R.string.listen_stats_title),
+                        title = stringResource(id = R.string.mine_stats_title),
                         badge = listenStats?.let { "播放 ${it.totalPlays} 次" } ?: "查看统计",
-                        onClick = { navController.toUI(UI.ListenStats) }
+                        onClick = { navController.toUI(UI.PlayCountStats) }
                     )
                     MineRowDivider(isDark)
                     MineListRow(
@@ -693,12 +712,24 @@ private fun MineStatMetricDivider(isDark: Boolean) {
 private fun MineCoreBentoRow(
     serverCount: Int,
     totalCacheBytes: Long,
+    downloadSummary: DownloadSummary,
     surfaceColor: Color,
     borderColor: Color,
     isDark: Boolean,
     onAddSource: () -> Unit,
     onDownloadCache: () -> Unit
 ) {
+    val downloadCacheSubtitle = when {
+        downloadSummary.activeCount > 0 ->
+            "正在下载 ${downloadSummary.activeCount} 首 · 已下 ${downloadSummary.completedCount} 首"
+        downloadSummary.completedCount > 0 && totalCacheBytes > 0L ->
+            "已下 ${downloadSummary.completedCount} 首 · 缓存 ${formatStorageSize(totalCacheBytes)}"
+        downloadSummary.completedCount > 0 ->
+            "已下载 ${downloadSummary.completedCount} 首 · ${formatStorageSize(downloadSummary.totalDownloadedBytes)}"
+        totalCacheBytes > 0L ->
+            "已用缓存 ${formatStorageSize(totalCacheBytes)}"
+        else -> "离线下载与缓存管理"
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -717,7 +748,7 @@ private fun MineCoreBentoRow(
             icon = Icons.Rounded.CloudDownload,
             iconBrush = MineDownloadCacheBrush,
             title = stringResource(id = R.string.mine_download_cache),
-            subtitle = if (totalCacheBytes > 0L) "已用 ${formatStorageSize(totalCacheBytes)}" else "缓存管理与上限",
+            subtitle = downloadCacheSubtitle,
             surfaceColor = surfaceColor,
             borderColor = borderColor,
             modifier = Modifier.weight(1f),

@@ -42,6 +42,7 @@ import androidx.compose.foundation.background
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,15 +61,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.PlayListLibrary
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
@@ -81,6 +87,8 @@ import yos.music.player.ui.toUI
 
 /** 歌曲菜单的二级对话框页面（浮动菜单关闭后呈现的完整表单/信息对话框） */
 private enum class SongDialogPage { PlaylistPicker, CreatePlaylist, Detail }
+
+private val SongMenuHeaderCoverShape = YosRoundedCornerShape(6.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -123,139 +131,191 @@ fun SongMenuIcon(
     )
 
     if (showMenu) {
+        val songUriKey = music.uri?.toString()
+        val downloadRecordFlow = remember(music.serverId, songUriKey) {
+            if (music.serverId == null || songUriKey == null) {
+                flowOf(null)
+            } else {
+                OfflineDownloadManager.records
+                    .map { it[songUriKey] }
+                    .distinctUntilChanged()
+            }
+        }
+        val initialDownloadRecord = remember(music.serverId, songUriKey) {
+            if (music.serverId == null || songUriKey == null) null
+            else OfflineDownloadManager.getRecord(songUriKey)
+        }
+        val downloadRecord by downloadRecordFlow.collectAsState(initial = initialDownloadRecord)
         val isFav = FavPlayListLibrary.isFavorite(music)
-        val targetPlaylist = if (showRemoveFromPlaylist) {
-            val (playlistTitle, _) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
-            PlayListLibrary.playList.find { it.name == playlistTitle }
-        } else null
+        val targetPlaylist = remember(showRemoveFromPlaylist) {
+            if (showRemoveFromPlaylist) {
+                val (playlistTitle, _) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
+                PlayListLibrary.playList.find { it.name == playlistTitle }
+            } else {
+                null
+            }
+        }
 
-        val menuItems = buildList {
-            add(
-                FloatingMenuItem(
-                    label = "添加到歌单",
-                    icon = Icons.Filled.Add,
-                    onClick = {
-                        activeDialogPage = SongDialogPage.PlaylistPicker
-                        dialogOpenCount++
-                    }
-                )
-            )
-            add(
-                FloatingMenuItem(
-                    label = "下一首播放",
-                    icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                    onClick = {
-                        val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
-                        val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
-                        val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
-                        if (currentIdx < 0) return@FloatingMenuItem
-                        list.add(currentIdx + 1, music)
-                        MediaController.playingMusicList.value = list
-                        MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
-                        Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
-                    }
-                )
-            )
-            add(
-                FloatingMenuItem(
-                    label = if (isFav) "从喜爱移除" else "添加到喜爱",
-                    icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    onClick = {
-                        if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
-                        else FavPlayListLibrary.addMusic(music)
-                    }
-                )
-            )
-
-            val artistMenuItemLabel = "歌手 · ${music.artistsName ?: defaultArtistsName}"
-            if (showArtistMenuItem && hasMultipleArtists && navController != null) {
+        val menuItems = remember(
+            music,
+            isFav,
+            downloadRecord,
+            targetPlaylist,
+            showArtistMenuItem,
+            showAlbumMenuItem,
+            artists,
+            hasMultipleArtists,
+            navController
+        ) {
+            buildList {
                 add(
                     FloatingMenuItem(
-                        label = artistMenuItemLabel,
-                        icon = Icons.Filled.Person,
-                        dividerBefore = true,
-                        subItems = artists.map { artist ->
-                            FloatingMenuItem(
-                                label = artist,
-                                icon = Icons.Filled.Person,
-                                onClick = {
+                        label = "添加到歌单",
+                        icon = Icons.Filled.Add,
+                        onClick = {
+                            activeDialogPage = SongDialogPage.PlaylistPicker
+                            dialogOpenCount++
+                        }
+                    )
+                )
+                add(
+                    FloatingMenuItem(
+                        label = "下一首播放",
+                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        onClick = {
+                            val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
+                            val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
+                            val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
+                            if (currentIdx < 0) return@FloatingMenuItem
+                            list.add(currentIdx + 1, music)
+                            MediaController.playingMusicList.value = list
+                            MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
+                            Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                )
+                add(
+                    FloatingMenuItem(
+                        label = if (isFav) "从喜爱移除" else "添加到喜爱",
+                        icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        onClick = {
+                            if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
+                            else FavPlayListLibrary.addMusic(music)
+                        }
+                    )
+                )
+                buildSongDownloadMenuItem(
+                    music = music,
+                    record = downloadRecord,
+                    context = context
+                )?.let { add(it) }
+
+                val artistMenuItemLabel = "歌手 · ${music.artistsName ?: defaultArtistsName}"
+                if (showArtistMenuItem && hasMultipleArtists && navController != null) {
+                    add(
+                        FloatingMenuItem(
+                            label = artistMenuItemLabel,
+                            icon = Icons.Filled.Person,
+                            dividerBefore = true,
+                            subItems = artists.map { artist ->
+                                FloatingMenuItem(
+                                    label = artist,
+                                    icon = Icons.Filled.Person,
+                                    onClick = {
+                                        yos.music.player.data.objects.LibraryObject.setTargetArtistName(artist)
+                                        navController.toUI(UI.ArtistInfo)
+                                    }
+                                )
+                            }
+                        )
+                    )
+                } else if (showArtistMenuItem && navController != null) {
+                    add(
+                        FloatingMenuItem(
+                            label = artistMenuItemLabel,
+                            icon = Icons.Filled.Person,
+                            dividerBefore = true,
+                            onClick = {
+                                artists.firstOrNull()?.let { artist ->
                                     yos.music.player.data.objects.LibraryObject.setTargetArtistName(artist)
                                     navController.toUI(UI.ArtistInfo)
                                 }
-                            )
-                        }
+                            }
+                        )
                     )
-                )
-            } else if (showArtistMenuItem && navController != null) {
+                }
+
+                if (showAlbumMenuItem && music.album != null && navController != null) {
+                    add(
+                        FloatingMenuItem(
+                            label = "专辑 · ${music.album}",
+                            icon = Icons.Filled.Album,
+                            dividerBefore = !(showArtistMenuItem && navController != null),
+                            onClick = {
+                                music.album?.let { album ->
+                                    yos.music.player.data.objects.LibraryObject.setTargetAlbumName(album)
+                                    navController.toUI(UI.AlbumInfo)
+                                }
+                            }
+                        )
+                    )
+                }
+
                 add(
                     FloatingMenuItem(
-                        label = artistMenuItemLabel,
-                        icon = Icons.Filled.Person,
+                        label = "详细信息",
+                        icon = Icons.Outlined.Info,
                         dividerBefore = true,
                         onClick = {
-                            artists.firstOrNull()?.let { artist ->
-                                yos.music.player.data.objects.LibraryObject.setTargetArtistName(artist)
-                                navController.toUI(UI.ArtistInfo)
-                            }
+                            activeDialogPage = SongDialogPage.Detail
+                            dialogOpenCount++
                         }
                     )
                 )
-            }
-
-            if (showAlbumMenuItem && music.album != null && navController != null) {
                 add(
                     FloatingMenuItem(
-                        label = "专辑 · ${music.album}",
-                        icon = Icons.Filled.Album,
-                        dividerBefore = !(showArtistMenuItem && navController != null),
-                        onClick = {
-                            music.album?.let { album ->
-                                yos.music.player.data.objects.LibraryObject.setTargetAlbumName(album)
-                                navController.toUI(UI.AlbumInfo)
+                        label = "编辑信息",
+                        icon = Icons.Outlined.Edit,
+                        onClick = { SongMetadataEditorHost.open(music, navController) }
+                    )
+                )
+
+                if (targetPlaylist != null) {
+                    add(
+                        FloatingMenuItem(
+                            label = "从歌单删除",
+                            icon = Icons.Outlined.Delete,
+                            isDestructive = true,
+                            dividerBefore = true,
+                            onClick = {
+                                PlayListLibrary.run { targetPlaylist.removeMusic(music) }
+                                val (title, list) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
+                                yos.music.player.data.objects.LibraryObject.setTargetListWithTitle(
+                                    title, list.filter { it.uri != music.uri },
+                                    yos.music.player.data.objects.LibraryObject.getTargetListKind()
+                                )
+                                Toast.makeText(context, "已从「${targetPlaylist.name}」删除", Toast.LENGTH_SHORT).show()
                             }
-                        }
+                        )
                     )
-                )
+                }
             }
+        }
 
-            add(
-                FloatingMenuItem(
-                    label = "详细信息",
-                    icon = Icons.Outlined.Info,
-                    dividerBefore = true,
-                    onClick = {
-                        activeDialogPage = SongDialogPage.Detail
-                        dialogOpenCount++
-                    }
-                )
-            )
-            add(
-                FloatingMenuItem(
-                    label = "编辑信息",
-                    icon = Icons.Outlined.Edit,
-                    onClick = { SongMetadataEditorHost.open(music, navController) }
-                )
-            )
-
-            if (targetPlaylist != null) {
-                add(
-                    FloatingMenuItem(
-                        label = "从歌单删除",
-                        icon = Icons.Outlined.Delete,
-                        isDestructive = true,
-                        dividerBefore = true,
-                        onClick = {
-                            PlayListLibrary.run { targetPlaylist.removeMusic(music) }
-                            val (title, list) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
-                            yos.music.player.data.objects.LibraryObject.setTargetListWithTitle(
-                                title, list.filter { it.uri != music.uri },
-                                yos.music.player.data.objects.LibraryObject.getTargetListKind()
-                            )
-                            Toast.makeText(context, "已从「${targetPlaylist.name}」删除", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                )
-            }
+        val headerCoverRequest = remember(context, music.thumb) {
+            val cacheKey = "${music.thumb}_${ImageQuality.LOW.name}"
+            ImageRequest.Builder(context)
+                .data(data = music.thumb)
+                .error(R.drawable.placeholder_music_default_artwork)
+                .placeholder(R.drawable.placeholder_music_default_artwork)
+                .fallback(R.drawable.placeholder_music_default_artwork)
+                .placeholderMemoryCacheKey(cacheKey)
+                .memoryCacheKey(cacheKey)
+                .allowHardware(true)
+                .crossfade(false)
+                .size(128)
+                .precision(Precision.INEXACT)
+                .build()
         }
 
         FloatingPopupMenu(
@@ -269,13 +329,13 @@ fun SongMenuIcon(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ShadowImageWithCache(
-                        dataLambda = { music.thumb },
+                    AsyncImage(
+                        model = headerCoverRequest,
                         contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        cornerRadius = 6.dp,
-                        shadowAlpha = 0f,
-                        imageQuality = ImageQuality.LOW
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(SongMenuHeaderCoverShape)
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
@@ -468,49 +528,62 @@ internal fun songDetailDialogPage(key: Any, music: YosMediaItem): OptionDialogPa
 @Composable
 private fun SongDetailContent(music: YosMediaItem) {
     val filePath = music.uri?.path
+    val rawUriString = music.uri?.toString()
     var info by remember(filePath) { mutableStateOf<yos.music.player.code.AudioMetadataUtils.AudioFileInfo?>(null) }
     var yearFromFile by remember(filePath) { mutableStateOf<Int?>(null) }
     var cachedTags by remember(music.uri) { mutableStateOf<yos.music.player.data.remote.CachedTags?>(null) }
+    var offlineSizeBytes by remember(music.uri) { mutableStateOf<Long?>(null) }
     val playCount = remember(music.uri) {
         yos.music.player.data.libraries.MusicLibrary.getPlayCount(music.uri)
     }
 
-    LaunchedEffect(filePath) {
+    LaunchedEffect(filePath, rawUriString) {
         if (filePath != null) {
-            val (remoteCached, fileInfo, year) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val (remoteCached, fileInfo, year, downloadedBytes) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 if (music.serverId != null) {
-                    val cached = yos.music.player.data.remote.RemoteTagDatabase.get(music.uri?.toString() ?: "")
-                    // 远程歌曲：从 YosMediaItem 字段构建 AudioFileInfo，不读本地文件
+                    val uriStr = rawUriString ?: ""
+                    val cached = yos.music.player.data.remote.RemoteTagDatabase.get(uriStr)
+                    val dlFile = OfflineDownloadManager.getDownloadedFile(uriStr)
+                    val dlRecord = if (dlFile != null) OfflineDownloadManager.getRecord(uriStr) else null
+                    val localInfo = dlFile?.let {
+                        runCatching { yos.music.player.code.AudioMetadataUtils.getAudioFileInfo(it.absolutePath) }.getOrNull()
+                    }
+                    // 远程歌曲：优先读缓存/离线文件信息，不访问网络
                     val format = music.mimeType?.substringAfterLast("/")?.uppercase()
-                        ?: music.uri?.path?.substringAfterLast(".")?.uppercase() ?: ""
-                    val sourceLabel = yos.music.player.data.remote.RemoteUri.parseServerId(music.uri?.toString() ?: "")
+                        ?: music.uri?.path?.substringAfterLast(".")?.uppercase()
+                        ?: localInfo?.format
+                        ?: ""
+                    val sourceLabel = yos.music.player.data.remote.RemoteUri.parseServerId(uriStr)
                         ?.let { sid -> yos.music.player.data.remote.RemoteServerManager.getServer(sid) }
                         ?.let { cfg -> if (cfg.type == yos.music.player.data.remote.ServerType.SMB) "SMB" else "WebDAV" }
                         ?: "远程"
-                    Triple(cached, yos.music.player.code.AudioMetadataUtils.AudioFileInfo(
+                    val resolvedInfo = yos.music.player.code.AudioMetadataUtils.AudioFileInfo(
                         bitrate = yos.music.player.code.AudioMetadataUtils.reliableBitrateKbps(
-                            cached?.bitrate ?: music.bitrate,
-                            cached?.fileSize ?: music.fileSize,
-                            cached?.duration ?: music.duration
+                            cached?.bitrate ?: dlRecord?.bitrate ?: localInfo?.bitrate ?: music.bitrate,
+                            dlFile?.length() ?: cached?.fileSize ?: music.fileSize,
+                            cached?.duration ?: dlRecord?.duration ?: music.duration
                         ),
-                        sampleRate = cached?.sampleRate ?: music.sampleRate,
-                        channels = cached?.channels ?: music.channels,
-                        bitsPerSample = null,
-                        fileSize = 0L,
+                        sampleRate = cached?.sampleRate ?: dlRecord?.sampleRate ?: localInfo?.sampleRate ?: music.sampleRate,
+                        channels = cached?.channels ?: dlRecord?.channels ?: localInfo?.channels ?: music.channels,
+                        bitsPerSample = localInfo?.bitsPerSample,
+                        fileSize = dlFile?.length() ?: 0L,
                         format = format,
                         source = sourceLabel
-                    ), cached?.year ?: music.releaseYear ?: music.recordingYear)
+                    )
+                    DetailTuple(cached, resolvedInfo, cached?.year ?: dlRecord?.releaseYear ?: music.releaseYear ?: music.recordingYear, dlFile?.length())
                 } else {
-                    Triple(
+                    DetailTuple(
                         null,
                         yos.music.player.code.AudioMetadataUtils.getAudioFileInfo(filePath),
-                        yos.music.player.code.AudioMetadataUtils.getYear(filePath)
+                        yos.music.player.code.AudioMetadataUtils.getYear(filePath),
+                        null
                     )
                 }
             }
             cachedTags = remoteCached
             info = fileInfo
             yearFromFile = year
+            offlineSizeBytes = downloadedBytes
         }
     }
 
@@ -536,9 +609,19 @@ private fun SongDetailContent(music: YosMediaItem) {
                     if (fileInfo.channels != null && fileInfo.channels > 0) DetailRow("声道", "${fileInfo.channels}")
                     DetailRow("文件格式", fileInfo.format)
                     DetailRow("文件来源", fileInfo.source)
+                    offlineSizeBytes?.let { size ->
+                        DetailRow("离线状态", "已下载 (${yos.music.player.ui.pages.settings.formatStorageSize(size)})")
+                    }
                 }
     }
 }
+
+private data class DetailTuple(
+    val cached: yos.music.player.data.remote.CachedTags?,
+    val info: yos.music.player.code.AudioMetadataUtils.AudioFileInfo,
+    val year: Int?,
+    val offlineSizeBytes: Long?
+)
 
 @Composable
 private fun DetailRow(label: String, value: String) {

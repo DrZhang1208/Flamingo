@@ -24,10 +24,13 @@ interface UI {
         const val LocalArtists = "LocalArtists"
         const val LocalAlbums = "LocalAlbums"
         const val ListenStats = "ListenStats"
+        const val PlayCountStats = "PlayCountStats"
 
         const val AlbumInfo = "AlbumInfo"
         const val ArtistInfo = "ArtistInfo"
         const val EditMetadata = "EditMetadata"
+        const val Downloads = "Downloads"
+        const val DownloadQueue = "DownloadQueue"
     }
 
     @Stable

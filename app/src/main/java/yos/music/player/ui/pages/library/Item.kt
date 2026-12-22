@@ -20,7 +20,12 @@ import androidx.compose.ui.unit.sp
 import yos.music.player.R
 
 @Composable
-fun SmallLabelItem(icon: Painter, label: String, onClick: () -> Unit) =
+fun SmallLabelItem(
+    icon: Painter,
+    label: String,
+    trailingText: String? = null,
+    onClick: () -> Unit
+) =
     Row(
         Modifier
             .fillMaxWidth()
@@ -36,6 +41,14 @@ fun SmallLabelItem(icon: Painter, label: String, onClick: () -> Unit) =
             tint = MaterialTheme.colorScheme.primary
         )
         Text(text = label, fontSize = 20.sp, modifier = Modifier.fillMaxWidth().weight(1f))
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                modifier = Modifier.padding(end = 8.dp)
+            )
+        }
         Icon(
             painter = painterResource(id = R.drawable.ic_action_next), contentDescription = null,
             modifier = Modifier

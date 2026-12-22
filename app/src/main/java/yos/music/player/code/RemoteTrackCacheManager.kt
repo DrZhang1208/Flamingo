@@ -29,6 +29,7 @@ import yos.music.player.code.datasource.PLAYBACK_CACHE_WINDOW_BYTES
 import yos.music.player.code.datasource.WebDavDataSource
 import yos.music.player.code.datasource.shouldRouteToPlaybackCache
 import yos.music.player.code.utils.player.CacheCompletionUtils
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteUri
 import java.io.File
@@ -226,6 +227,7 @@ internal class RemoteTrackCacheManager(
     }
 
     fun startFullTrackCacheNow(uriString: String) {
+        if (OfflineDownloadManager.isDownloaded(uriString)) return
         cacheRemainingTrack(uriString)
     }
 
@@ -263,6 +265,7 @@ internal class RemoteTrackCacheManager(
 
     fun scheduleFullTrackCacheResume(uriString: String, delayMs: Long = 2000L) {
         if (RemoteUri.parseServerId(uriString) == null) return
+        if (OfflineDownloadManager.isDownloaded(uriString)) return
         val len = RemoteTrackCacheStore.cachedContentLength(uriString)
         if (len > 0L && RemoteTrackCacheStore.cachedTotalBytes(uriString) >= len) return
         if (fullTrackCacheJob?.isActive == true || fullTrackCacheResumeJob?.isActive == true) return
@@ -293,6 +296,7 @@ internal class RemoteTrackCacheManager(
 
     fun prefetchAudioHead(uriString: String) {
         if (uriString == musicPlaying.value?.uri?.toString()) return
+        if (OfflineDownloadManager.isDownloaded(uriString)) return
         val cache = playbackCache ?: return
         val upstream = cacheWarmUpstreamFactory ?: return
         audioPrefetchJob?.cancel()
@@ -328,6 +332,7 @@ internal class RemoteTrackCacheManager(
 
     fun cacheRemainingTrack(uriString: String) {
         val serverId = RemoteUri.parseServerId(uriString) ?: return
+        if (OfflineDownloadManager.isDownloaded(uriString)) return
         if (WebDavDataSource.isRangeUnsupported(serverId)) return
         val cache = playbackCache ?: return
         val upstream = cacheWarmUpstreamFactory ?: return

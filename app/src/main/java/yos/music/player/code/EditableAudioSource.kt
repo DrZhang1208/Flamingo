@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import yos.music.player.code.utils.player.CacheCompletionUtils
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.RemoteUri
@@ -144,6 +145,16 @@ class RemoteAudioSource(
         val editDir = File(cacheDir, "tag_edit").apply { mkdirs() }
         // 保留真实扩展名，确保 TagLib 按容器类型准确解析/写回
         val tempFile = File(editDir, "edit_${displayUri.hashCode()}_${System.currentTimeMillis()}.$ext")
+
+        // 最快路径：若该远程歌曲已离线下载，直接复制本地离线文件，零网络开销
+        val localDownload = OfflineDownloadManager.getDownloadedFile(displayUri)
+        if (localDownload != null) {
+            val len = localDownload.length()
+            onProgress(0L, len)
+            localDownload.copyTo(tempFile, overwrite = true)
+            onProgress(len, len)
+            return PreparedAudioFile(file = tempFile, isTempCopy = true)
+        }
 
         // 快路径：若播放缓存刚好已 100% 完整，直接从本地缓存物化，免重复走网络
         val contentLength = YosPlaybackService.cachedContentLength(displayUri)

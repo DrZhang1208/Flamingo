@@ -75,6 +75,13 @@ object RemoteTagExtractor {
         return result.copy(sidecarLyrics = sidecar, translationLyrics = translation)
     }
 
+    /** 探测同目录同名远程歌词与翻译文件，供离线下载保存副本 */
+    suspend fun fetchRemoteSidecarLyrics(serverId: String, remotePath: String): Pair<String?, String?> {
+        val sidecar = runCatching { readRemoteTextFile(serverId, remotePath, SIDECAR_EXTENSIONS) }.getOrNull()
+        val translation = runCatching { readRemoteTextFile(serverId, remotePath, TRANSLATION_SUFFIXES) }.getOrNull()
+        return sidecar to translation
+    }
+
     /** 按后缀候选依次探测同目录同名远程文本文件，返回第一个非空解码结果 */
     private suspend fun readRemoteTextFile(serverId: String, remotePath: String, suffixes: List<String>): String? {
         val base = remotePath.substringBeforeLast('.', remotePath)

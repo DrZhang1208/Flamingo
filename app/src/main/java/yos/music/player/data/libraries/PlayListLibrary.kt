@@ -91,8 +91,14 @@ object FavPlayListLibrary {
     )
         private set
 
+    @Volatile
+    private var favUrisListRef: List<YosMediaItem>? = null
+
+    @Volatile
+    private var favUrisCache: Set<Uri?> = emptySet()
+
     fun addMusic(music: YosMediaItem) {
-        if (!favPlayList.any { it.uri == music.uri }) {
+        if (!isFavorite(music)) {
             favPlayList += music
         }
     }
@@ -101,5 +107,18 @@ object FavPlayListLibrary {
         favPlayList = favPlayList.filterNot { it.uri == music.uri }
     }
 
-    fun isFavorite(music: YosMediaItem): Boolean = favPlayList.any { it.uri == music.uri }
+    fun isFavorite(music: YosMediaItem): Boolean {
+        val current = favPlayList
+        var uris = favUrisCache
+        if (favUrisListRef !== current) {
+            uris = HashSet<Uri?>(current.size * 2).apply {
+                for (item in current) {
+                    add(item.uri)
+                }
+            }
+            favUrisCache = uris
+            favUrisListRef = current
+        }
+        return music.uri in uris
+    }
 }

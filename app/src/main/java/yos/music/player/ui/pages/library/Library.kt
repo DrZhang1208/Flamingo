@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
@@ -50,7 +51,9 @@ import androidx.navigation.NavController
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.outlined.PersonCropCircle
 import yos.music.player.R
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary.songs
+import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.albums.AlbumInfo
@@ -72,13 +75,14 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 
 /** 横屏右栏导航栈的层级：分类列表在栈底，详情页压栈、右栏内切换 */
 /** 横屏从整页路由进入分栏时的初始分栏（用于路由→分栏形态映射） */
-enum class LibrarySectionPane { Playlists, Artists, Albums, Songs }
+enum class LibrarySectionPane { Playlists, Artists, Albums, Songs, Downloads }
 
 private sealed interface LibraryPane {
     data object Playlists : LibraryPane
     data object Artists : LibraryPane
     data object Albums : LibraryPane
     data object Songs : LibraryPane
+    data object Downloads : LibraryPane
     data class PlaylistSongs(val title: String) : LibraryPane
     data class Artist(val name: String) : LibraryPane
     data class Album(val name: String) : LibraryPane
@@ -155,6 +159,23 @@ private fun LibraryPortrait(navController: NavController) =
                     }
 
                     LibraryDivider()
+
+                    YosWrapper {
+                        val downloadsTitle = stringResource(id = R.string.page_library_downloads)
+                        val downloadSummary by OfflineDownloadManager.summary.collectAsState()
+                        val badgeText = if (downloadSummary.activeCount > 0) {
+                            "${downloadSummary.activeCount} 首下载中"
+                        } else null
+                        SmallLabelItem(
+                            icon = painterResource(id = R.drawable.ic_library_link_icon_downloads),
+                            label = downloadsTitle,
+                            trailingText = badgeText
+                        ) {
+                            navController.toUI(UI.Downloads)
+                        }
+                    }
+
+                    LibraryDivider()
                 }
             }
         }
@@ -170,10 +191,13 @@ private fun LibraryLandscape(
     initialDetail: String? = null
 ) {
     val songsTitle = stringResource(id = R.string.page_library_songs)
+    val downloadsTitle = stringResource(id = R.string.page_library_downloads)
     val stack = remember {
         // 数据源在事件期/初始化期设置，避免组合期副作用
-        if (initialPane == LibrarySectionPane.Songs) {
-            LibraryObject.setTargetListWithTitle(songsTitle, songs, yos.music.player.data.objects.LibraryListKind.SONGS)
+        when (initialPane) {
+            LibrarySectionPane.Songs ->
+                LibraryObject.setTargetListWithTitle(songsTitle, songs, LibraryListKind.SONGS)
+            else -> Unit
         }
         mutableStateListOf(
             when (initialPane) {
@@ -181,13 +205,14 @@ private fun LibraryLandscape(
                 LibrarySectionPane.Artists -> LibraryPane.Artists
                 LibrarySectionPane.Albums -> LibraryPane.Albums
                 LibrarySectionPane.Songs -> LibraryPane.Songs
+                LibrarySectionPane.Downloads -> LibraryPane.Downloads
             }
         ).also { st ->
             when (initialPane) {
                 LibrarySectionPane.Artists -> initialDetail?.let { st.add(LibraryPane.Artist(it)) }
                 LibrarySectionPane.Albums -> initialDetail?.let { st.add(LibraryPane.Album(it)) }
                 LibrarySectionPane.Playlists -> initialDetail?.let { st.add(LibraryPane.PlaylistSongs(it)) }
-                LibrarySectionPane.Songs -> {}
+                LibrarySectionPane.Songs, LibrarySectionPane.Downloads -> {}
             }
         }
     }
@@ -200,8 +225,10 @@ private fun LibraryLandscape(
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
     val select: (LibraryPane) -> Unit = { pane ->
-        if (pane is LibraryPane.Songs) {
-            LibraryObject.setTargetListWithTitle(songsTitle, songs, yos.music.player.data.objects.LibraryListKind.SONGS)
+        when (pane) {
+            is LibraryPane.Songs ->
+                LibraryObject.setTargetListWithTitle(songsTitle, songs, LibraryListKind.SONGS)
+            else -> Unit
         }
         panePushing = true
         stack.clear()
@@ -264,6 +291,19 @@ private fun LibraryLandscape(
                                 label = stringResource(id = R.string.page_library_songs),
                                 selected = stack.last().matches(LibraryPane.Songs)
                             ) { select(LibraryPane.Songs) }
+
+                            MenuRowDivider()
+
+                            val downloadSummary by OfflineDownloadManager.summary.collectAsState()
+                            val badgeText = if (downloadSummary.activeCount > 0) {
+                                "${downloadSummary.activeCount} 首下载中"
+                            } else null
+                            LibraryMenuRow(
+                                icon = painterResource(id = R.drawable.ic_library_link_icon_downloads),
+                                label = downloadsTitle,
+                                selected = stack.last().matches(LibraryPane.Downloads),
+                                trailingText = badgeText
+                            ) { select(LibraryPane.Downloads) }
                         }
                     }
                 }
@@ -311,6 +351,7 @@ private fun LibraryLandscape(
                         }
                     )
                     LibraryPane.Songs -> NormalMusic(navController)
+                    LibraryPane.Downloads -> DownloadsPage(navController)
                     is LibraryPane.PlaylistSongs -> NormalMusic(navController, onBack = popWithDirection)
                     is LibraryPane.Artist -> ArtistInfo(
                         navController,
@@ -353,6 +394,7 @@ private fun LibraryPane.matches(section: LibraryPane): Boolean = when (section) 
     LibraryPane.Artists -> this is LibraryPane.Artists || this is LibraryPane.Artist
     LibraryPane.Albums -> this is LibraryPane.Albums || this is LibraryPane.Album
     LibraryPane.Songs -> this is LibraryPane.Songs
+    LibraryPane.Downloads -> this is LibraryPane.Downloads
     else -> false
 }
 
@@ -362,6 +404,7 @@ private fun LibraryMenuRow(
     icon: Painter,
     label: String,
     selected: Boolean,
+    trailingText: String? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -394,6 +437,14 @@ private fun LibraryMenuRow(
                 .fillMaxWidth()
                 .weight(1f)
         )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                modifier = Modifier.padding(end = 8.dp)
+            )
+        }
         Icon(
             painter = painterResource(id = R.drawable.ic_action_next),
             contentDescription = null,

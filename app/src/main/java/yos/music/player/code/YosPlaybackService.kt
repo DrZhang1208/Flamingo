@@ -59,6 +59,7 @@ import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.code.utils.player.FadeExo
 import yos.music.player.code.utils.player.playbackIsWaiting
 import yos.music.player.code.utils.player.resolveUiPlayingState
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
@@ -194,13 +195,41 @@ class YosPlaybackService : MediaSessionService() {
             ?: queue.firstOrNull().takeIf { mediaControl?.repeatMode == REPEAT_MODE_ALL }
             ?: return
         val key = next.uri?.toString() ?: return
-        val thumb = next.thumb ?: return
+        val thumb = OfflineDownloadManager.getLocalCoverUri(key) ?: next.thumb ?: return
         val width = nowPlayingArtworkWidth(this)
         Coil.imageLoader(this).enqueue(nowPlayingArtworkRequest(this, thumb, width))
         preloadNowPlayingBackground(this, key, thumb)
+        val localDownload = OfflineDownloadManager.getDownloadedFile(key)
         if (next.serverId == null) {
             next.uri?.path?.let { path ->
                 localLyricsLoader.prefetchNext(key, path, next.duration)
+            }
+        } else if (localDownload != null) {
+            val dlRecord = OfflineDownloadManager.getRecord(key)
+            val cached = RemoteTagDatabase.get(key)
+            serviceScope.launch(Dispatchers.IO) {
+                val sidecar = dlRecord?.localSidecarLyricPath
+                    ?.let { File(it) }
+                    ?.takeIf { it.isFile && it.length() > 0L }
+                    ?.let { runCatching { yos.music.player.code.utils.lrc.LyricsTextDecoder.decode(it.readBytes()) }.getOrNull() }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: cached?.sidecarLyrics
+                val translation = dlRecord?.localTranslationLyricPath
+                    ?.let { File(it) }
+                    ?.takeIf { it.isFile && it.length() > 0L }
+                    ?.let { runCatching { yos.music.player.code.utils.lrc.LyricsTextDecoder.decode(it.readBytes()) }.getOrNull() }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: cached?.translationLyrics
+                val embedded = runCatching {
+                    AudioMetadataUtils.extractEmbeddedLyrics(localDownload.absolutePath)
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: cached?.lyrics
+                val candidate = chooseLyricCandidate(embedded, sidecar)
+                if (candidate != null) {
+                    LyricsController.cacheRawLyrics(
+                        key, candidate.first, candidate.second, next.duration,
+                        translationText = translation
+                    )
+                }
             }
         } else {
             val cached = RemoteTagDatabase.get(key)
@@ -388,7 +417,8 @@ class YosPlaybackService : MediaSessionService() {
     private inner class PlaybackForwardingPlayer(private val player: ExoPlayer) : ForwardingPlayer(player) {
         override fun prepare() {
             val uri = player.currentMediaItem?.localConfiguration?.uri
-            val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+            val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb") &&
+                !OfflineDownloadManager.isDownloaded(uri.toString())
             if (isRemote && player.playerError != null) {
                 networkRecovery.cancelNetworkPlaybackRetry()
                 serviceScope.launch {
@@ -406,7 +436,8 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun play() {
             val uri = player.currentMediaItem?.localConfiguration?.uri
-            val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+            val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb") &&
+                !OfflineDownloadManager.isDownloaded(uri.toString())
             if (isRemote && player.playerError != null) {
                 prepare()
                 player.playWhenReady = true

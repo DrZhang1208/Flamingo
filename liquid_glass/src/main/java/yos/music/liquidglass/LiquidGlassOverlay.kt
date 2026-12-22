@@ -70,7 +70,9 @@ class LiquidGlassOverlayHostState {
     internal fun upsert(id: Any, content: @Composable BoxScope.() -> Unit) {
         val existing = entries.firstOrNull { it.id == id }
         if (existing != null) {
-            existing.content = content
+            if (existing.content !== content) {
+                existing.content = content
+            }
         } else {
             entries.add(LiquidGlassOverlayEntry(id, content))
         }
@@ -119,7 +121,6 @@ fun LiquidGlassOverlayPortal(
         host.upsert(key, content)
     }
     DisposableEffect(host, key) {
-        host.upsert(key, content)
         onDispose {
             host.remove(key)
         }
@@ -540,6 +541,7 @@ fun LiquidGlassFloatingCard(
     fixedCaptureBoundsInRoot: Rect? = null,
     holdBoundsInRoot: Rect? = null,
     liveBoundsInRootProvider: (() -> Rect)? = null,
+    glassCaptureActive: Boolean = true,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -595,6 +597,7 @@ fun LiquidGlassFloatingCard(
                             shape = shape,
                             rim = rim,
                             shadows = shadows,
+                            enabledOverride = if (glassCaptureActive) null else false,
                             repositionKey = when {
                                 internalElasticEnabled -> Pair(repositionKey, pressScale)
                                 else -> repositionKey

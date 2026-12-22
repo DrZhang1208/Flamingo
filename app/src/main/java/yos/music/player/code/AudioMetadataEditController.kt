@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.code.utils.lrc.LyricSource
 import yos.music.player.code.utils.lrc.LyricsController
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.YosMediaItem
@@ -136,6 +137,9 @@ object AudioMetadataEditController {
             )
 
             if (session.isRemote) {
+                if (OfflineDownloadManager.isDownloaded(session.uri)) {
+                    OfflineDownloadManager.syncEditedTrack(session.uri, workingFile, fields, coverAction)
+                }
                 applyRemoteResult(session.music, session.uri, fields, coverAction)
                 session.markHandedOffToUpload()
                 handedOff = true

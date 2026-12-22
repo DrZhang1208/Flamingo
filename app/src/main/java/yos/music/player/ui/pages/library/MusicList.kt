@@ -4,13 +4,16 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -26,6 +29,7 @@ import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.songMenuTrigger
@@ -33,10 +37,22 @@ import yos.music.player.ui.theme.withNight
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MusicList(music: YosMediaItem, navController: NavController? = null, showRemoveFromPlaylist: Boolean = false, itemClick: () -> Unit) {
+fun MusicList(
+    music: YosMediaItem,
+    navController: NavController? = null,
+    showRemoveFromPlaylist: Boolean = false,
+    isDownloaded: Boolean = false,
+    itemClick: () -> Unit
+) {
     val isPlaying = MediaController.musicPlaying.value?.uri == music.uri
     val highlightColor = MaterialTheme.colorScheme.primary
     val normalColor = Color.Black withNight Color.White
+    val subtitleText = remember(music.artistsName, music.album) {
+        buildString {
+            append(music.artistsName ?: defaultArtistsName)
+            music.album?.let { append(" · $it") }
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -64,22 +80,25 @@ fun MusicList(music: YosMediaItem, navController: NavController? = null, showRem
                 fontSize = 16.sp, lineHeight = 16.sp,
                 color = if (isPlaying) highlightColor else normalColor
             )
-            Text(
-                text = buildString {
-                    append(music.artistsName ?: defaultArtistsName)
-                    music.album?.let { append(" · $it") }
-                },
-                modifier = Modifier
-                    .alpha(0.5f)
-                    .then(
-                        if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
-                        else Modifier
-                    ),
-                maxLines = 1,
-                overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                fontSize = 13.sp, lineHeight = 13.sp,
-                color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isDownloaded) {
+                    OfflineDownloadedBadge()
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = subtitleText,
+                    modifier = Modifier
+                        .alpha(0.5f)
+                        .then(
+                            if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                            else Modifier
+                        ),
+                    maxLines = 1,
+                    overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
+                    fontSize = 13.sp, lineHeight = 13.sp,
+                    color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor
+                )
+            }
         }
         SongMenuIcon(music, navController, showRemoveFromPlaylist = showRemoveFromPlaylist)
     }

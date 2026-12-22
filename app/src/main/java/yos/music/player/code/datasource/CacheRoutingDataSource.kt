@@ -8,7 +8,25 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.remote.RemoteUri
+import java.io.File
+
+internal enum class PlaybackDataSourceRoute {
+    LOCAL_DOWNLOAD,
+    PLAYBACK_CACHE,
+    DIRECT
+}
+
+internal fun resolvePlaybackDataSourceRoute(
+    rawUri: String,
+    scheme: String?,
+    hasLocalDownload: Boolean
+): PlaybackDataSourceRoute = when {
+    hasLocalDownload -> PlaybackDataSourceRoute.LOCAL_DOWNLOAD
+    shouldRouteToPlaybackCache(rawUri, scheme) -> PlaybackDataSourceRoute.PLAYBACK_CACHE
+    else -> PlaybackDataSourceRoute.DIRECT
+}
 
 /**
  * Routes remote (WebDAV/SMB/http) requests through the playback cache while local
@@ -38,12 +56,14 @@ internal const val PLAYBACK_CACHE_WINDOW_BYTES = 2L * 1024 * 1024
 internal class CacheRoutingDataSourceFactory(
     private val directFactory: DataSource.Factory,
     private val cachedFactory: DataSource.Factory,
-    private val cache: Cache? = null
+    private val cache: Cache? = null,
+    private val downloadedFileResolver: (String?) -> File? = { OfflineDownloadManager.getDownloadedFile(it) }
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource = CacheRoutingDataSource(
         directFactory.createDataSource(),
         cachedFactory.createDataSource(),
-        cache
+        cache,
+        downloadedFileResolver
     )
 }
 
@@ -59,7 +79,8 @@ internal class CacheRoutingDataSourceFactory(
 private class CacheRoutingDataSource(
     private val direct: DataSource,
     private val cached: DataSource,
-    private val cache: Cache?
+    private val cache: Cache?,
+    private val downloadedFileResolver: (String?) -> File?
 ) : DataSource {
     private var active: DataSource? = null
     private var windowed = false
@@ -78,11 +99,22 @@ private class CacheRoutingDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
         val rawUri = uri.toString()
-        val routeToCache = shouldRouteToPlaybackCache(rawUri, uri.scheme)
-        if (!routeToCache) {
-            windowed = false
-            active = direct
-            return direct.open(dataSpec)
+        val localDownload = downloadedFileResolver(rawUri)
+        when (resolvePlaybackDataSourceRoute(rawUri, uri.scheme, localDownload != null)) {
+            PlaybackDataSourceRoute.LOCAL_DOWNLOAD -> {
+                windowed = false
+                active = direct
+                val localSpec = dataSpec.buildUpon()
+                    .setUri(Uri.fromFile(localDownload!!))
+                    .build()
+                return direct.open(localSpec)
+            }
+            PlaybackDataSourceRoute.DIRECT -> {
+                windowed = false
+                active = direct
+                return direct.open(dataSpec)
+            }
+            PlaybackDataSourceRoute.PLAYBACK_CACHE -> Unit
         }
 
         val serverId = RemoteUri.parseServerId(rawUri)

@@ -414,6 +414,7 @@ fun LiquidGlassDock(
     modifier: Modifier = Modifier,
     dockHeight: Dp = 62.dp,
     barPadding: Dp = 4.dp,
+    cornerRadius: Dp = Dp.Unspecified,
     surfaceContainer: Color = Color(0xFF18181A),
     activeColor: Color = if (isDark) Color(0xFFE64366) else Color(0xFFF54047),
     itemContent: @Composable BoxScope.(index: Int, selected: Boolean) -> Unit
@@ -428,7 +429,17 @@ fun LiquidGlassDock(
     val currentSelected by rememberUpdatedState(safeSelected)
     val currentOnSelect by rememberUpdatedState(onSelect)
 
-    val pillShape = remember { RoundedCornerShape(50) }
+    val isPill = cornerRadius == Dp.Unspecified
+    val outerCornerDp = if (isPill) Dp.Unspecified else cornerRadius.coerceAtMost(dockHeight * 0.5f)
+    val innerCornerDp = if (isPill) Dp.Unspecified else (outerCornerDp - barPadding).coerceAtLeast(0.dp)
+    val baseInnerHeightDp = (dockHeight - barPadding * 2f).coerceAtLeast(0.dp)
+    val dockShape = remember(outerCornerDp) {
+        if (outerCornerDp == Dp.Unspecified) {
+            SmoothPillShape
+        } else {
+            SmoothRoundedCornerShape(cornerRadius = outerCornerDp)
+        }
+    }
     val dockStyle = remember(isDark, surfaceContainer) {
         LiquidGlassStyle.pill(isDark, surfaceContainer)
     }
@@ -576,7 +587,7 @@ fun LiquidGlassDock(
                     translationX = stretchPx
                     transformOrigin = TransformOrigin.Center
                 }
-                .liquidGlassOutsideShadows(shape = pillShape, shadows = dockShadows)
+                .liquidGlassOutsideShadows(shape = dockShape, shadows = dockShadows)
         ) {
             val barWidthPx = with(density) { maxWidth.toPx() }
             val barHeightPx = with(density) { maxHeight.toPx() }
@@ -584,6 +595,7 @@ fun LiquidGlassDock(
             val lensGrowthPx = with(density) { DOCK_LENS_GROWTH_DP.toPx() }
             val innerSpanPx = (barWidthPx - padPx * 2f).coerceAtLeast(1f)
             val innerHeightPx = (barHeightPx - padPx * 2f).coerceAtLeast(1f)
+            val baseInnerRadiusPx = if (innerCornerDp == Dp.Unspecified) -1f else with(density) { innerCornerDp.toPx() }
             val layout = remember(innerSpanPx, itemCount, padPx) {
                 DockEvenLayout(innerSpanPx, itemCount, padPx)
             }
@@ -650,7 +662,10 @@ fun LiquidGlassDock(
                         baseLensStyle = baseLensStyle,
                         restingPlatter = restingPlatter,
                         fallbackColor = fallbackColor,
-                        isDark = isDark
+                        isDark = isDark,
+                        dockCornerRadius = outerCornerDp,
+                        lensCornerRadius = innerCornerDp,
+                        baseInnerHeight = baseInnerHeightDp
                     )
             )
 
@@ -681,6 +696,8 @@ fun LiquidGlassDock(
                                     part = if (lensed) DockLensPart.OUTSIDE else DockLensPart.BOTH,
                                     cellStartPx = cellStartPx,
                                     barPaddingPx = padPx,
+                                    baseInnerHeightPx = innerHeightPx,
+                                    baseInnerRadiusPx = baseInnerRadiusPx,
                                     lensRectProvider = {
                                         layout.lensRect(
                                             position = controller.lens.value,
@@ -724,7 +741,9 @@ fun LiquidGlassDock(
                                 },
                                 liftSeenProvider = { controller.liftSeenValue() },
                                 baseContentStyle = baseLensContentStyle,
-                                groundColor = contentGroundColor
+                                groundColor = contentGroundColor,
+                                baseInnerHeight = baseInnerHeightDp,
+                                baseLensCornerRadius = innerCornerDp
                             )
                     ) {
                         Row(
@@ -743,6 +762,8 @@ fun LiquidGlassDock(
                                             part = DockLensPart.INSIDE,
                                             cellStartPx = cellStartPx,
                                             barPaddingPx = padPx,
+                                            baseInnerHeightPx = innerHeightPx,
+                                            baseInnerRadiusPx = baseInnerRadiusPx,
                                             lensRectProvider = {
                                                 layout.lensRect(
                                                     position = controller.lens.value,
@@ -1268,6 +1289,8 @@ private fun Modifier.dockItemLensTint(
     part: DockLensPart,
     cellStartPx: Float,
     barPaddingPx: Float,
+    baseInnerHeightPx: Float,
+    baseInnerRadiusPx: Float,
     lensRectProvider: () -> Rect,
     magnifyScaleProvider: () -> Float,
     activeTintColorProvider: () -> Color
@@ -1298,9 +1321,14 @@ private fun Modifier.dockItemLensTint(
         return@drawWithContent
     }
 
-    val radius = min(lensBounds.width, lensBounds.height) * 0.5f
+    val radius = computeDynamicLensCornerRadiusPx(
+        lensWidthPx = lensBounds.width,
+        lensHeightPx = lensBounds.height,
+        baseInnerHeightPx = baseInnerHeightPx,
+        baseInnerRadiusPx = baseInnerRadiusPx
+    )
     val lensPath = Path().apply {
-        addRoundRect(RoundRect(rect = lensBounds, cornerRadius = CornerRadius(radius, radius)))
+        addSuperellipseRoundRect(lensBounds, radius)
     }
 
     if (drawOutside) {

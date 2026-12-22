@@ -1,39 +1,31 @@
 package yos.music.player.ui.pages.library.playlists
 
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import yos.music.player.ui.widgets.basic.YosDialogTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -45,28 +37,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastMapNotNull
@@ -77,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.songs
@@ -89,6 +72,8 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
+import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
+import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.FloatingMenuItem
 import yos.music.player.ui.widgets.basic.FloatingPopupMenu
 import yos.music.player.ui.widgets.basic.PopupTriggerScrollDelayMs
@@ -96,8 +81,16 @@ import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.YosDialogTextField
+import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 
 private val PlayListCoverShape = YosRoundedCornerShape(4.dp)
+private val FavoriteCoverBrush = Brush.linearGradient(
+    colors = listOf(Color(0xFFFF2D55), Color(0xFFFF6482)),
+    start = Offset.Zero,
+    end = Offset.Infinite
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -142,18 +135,20 @@ fun PlayLists(
         )
     }
 
-    Title(title = title,
+    Title(
+        title = title,
         onBack = onBack,
+        rightBarIcon = {
+            TitleBarIcon(
+                icon = Icons.Rounded.Add,
+                onBack = { showCreateDialog = true }
+            )
+        },
         content = {
-            item("AddList") {
-                PlayListItem(playListType = PlayListType.Add, title = context.getString(R.string.page_library_playlists_add_title)) {
-                    showCreateDialog = true
-                }
-                Spacer(Modifier.fillMaxWidth().padding(start = 86.dp).alpha(0.15f).height(0.5.dp).background(Color.Black withNight Color.White))
-            }
-
             item("FavList") {
-                PlayListItem(playListType = PlayListType.Favorite, title = context.getString(R.string.page_library_playlists_fav_title)) {
+                FavoritePlayListItem(
+                    title = context.getString(R.string.page_library_playlists_fav_title)
+                ) {
                     scope.launch(Dispatchers.IO) {
                         val targetList = FavPlayListLibrary.favPlayList
                         val title = context.getString(R.string.page_library_playlists_fav_title)
@@ -165,7 +160,9 @@ fun PlayLists(
                         }
                     }
                 }
-                Spacer(Modifier.fillMaxWidth().padding(start = 86.dp).alpha(0.15f).height(0.5.dp).background(Color.Black withNight Color.White))
+                if (playLists.isNotEmpty()) {
+                    Spacer(Modifier.fillMaxWidth().padding(start = 86.dp).alpha(0.15f).height(0.5.dp).background(Color.Black withNight Color.White))
+                }
             }
 
             itemsIndexed(playLists, key = { _, pl -> pl.listID }) { index, pl ->
@@ -197,9 +194,6 @@ private fun convertToSongList(
     return songDataList.fastMapNotNull { uri -> songsByUri[uri] }
 }
 
-@Stable
-private enum class PlayListType { Add, Favorite }
-
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LazyItemScope.PlayListItem(
@@ -211,7 +205,12 @@ private fun LazyItemScope.PlayListItem(
     var menuAnchor by remember { mutableStateOf(Rect.Zero) }
     val menuController = rememberFloatingPopupMenuController()
     var showRename by remember { mutableStateOf(false) }
+    var showBatchDownloadConfirm by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(playList.name) }
+    val context = LocalContext.current
+    val hasRemoteSongs = remember(playList.songDataList, songsByUri) {
+        playList.songDataList.any { songsByUri[it]?.serverId != null }
+    }
 
     val coverUri = remember(playList.songDataList, songsByUri) {
         playList.songDataList
@@ -223,11 +222,10 @@ private fun LazyItemScope.PlayListItem(
     Row(
         modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).height(80.dp).fillMaxWidth()
             .clickable { itemClick() }
-            .padding(start = 22.dp, end = 10.dp),
+            .padding(start = 22.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val shape = PlayListCoverShape
-        val density = LocalDensity.current
         if (coverUri != null) {
             AsyncImage(model = ImageRequest.Builder(LocalContext.current).data(coverUri).size(128).build(),
                 contentDescription = null, contentScale = ContentScale.Crop,
@@ -267,25 +265,58 @@ private fun LazyItemScope.PlayListItem(
 
         // 歌单浮动液态玻璃菜单
         if (showMenu) {
+            val menuItems = remember(playList, hasRemoteSongs, songsByUri) {
+                buildList {
+                    if (hasRemoteSongs) {
+                        add(
+                            FloatingMenuItem(
+                                label = "下载歌单",
+                                icon = Icons.Rounded.Download,
+                                onClick = {
+                                    val remoteSongs = convertToSongList(playList.songDataList, songsByUri).filter { it.serverId != null }
+                                    val undownloaded = remoteSongs.filter { !OfflineDownloadManager.isDownloaded(it.uri?.toString()) }
+                                    if (undownloaded.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
+                                        showBatchDownloadConfirm = true
+                                    } else {
+                                        triggerBatchDownloadWithFeedback(remoteSongs, context)
+                                    }
+                                }
+                            )
+                        )
+                    }
+                    add(
+                        FloatingMenuItem(
+                            label = "重命名",
+                            icon = Icons.Outlined.Edit,
+                            onClick = {
+                                renameText = playList.name
+                                showRename = true
+                            }
+                        )
+                    )
+                    add(
+                        FloatingMenuItem(
+                            label = "删除",
+                            icon = Icons.Outlined.Delete,
+                            isDestructive = true,
+                            dividerBefore = true,
+                            onClick = { PlayListLibrary.remove(playList) }
+                        )
+                    )
+                }
+            }
+            val headerCoverRequest = remember(context, coverUri) {
+                if (coverUri == null) null
+                else ImageRequest.Builder(context)
+                    .data(coverUri)
+                    .size(128)
+                    .crossfade(false)
+                    .allowHardware(true)
+                    .build()
+            }
             FloatingPopupMenu(
                 anchorBounds = menuAnchor,
-                items = listOf(
-                    FloatingMenuItem(
-                        label = "重命名",
-                        icon = Icons.Outlined.Edit,
-                        onClick = {
-                            renameText = playList.name
-                            showRename = true
-                        }
-                    ),
-                    FloatingMenuItem(
-                        label = "删除",
-                        icon = Icons.Outlined.Delete,
-                        isDestructive = true,
-                        dividerBefore = true,
-                        onClick = { PlayListLibrary.remove(playList) }
-                    )
-                ),
+                items = menuItems,
                 onDismissRequest = { showMenu = false },
                 controller = menuController,
                 header = {
@@ -293,9 +324,9 @@ private fun LazyItemScope.PlayListItem(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (coverUri != null) {
+                        if (headerCoverRequest != null) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current).data(coverUri).size(128).build(),
+                                model = headerCoverRequest,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(34.dp).clip(YosRoundedCornerShape(6.dp))
@@ -318,6 +349,19 @@ private fun LazyItemScope.PlayListItem(
                         )
                     }
                 }
+            )
+        }
+
+        if (showBatchDownloadConfirm) {
+            val undownloaded = remember(playList.songDataList, songsByUri) {
+                convertToSongList(playList.songDataList, songsByUri)
+                    .filter { it.serverId != null && !OfflineDownloadManager.isDownloaded(it.uri?.toString()) }
+            }
+            BatchDownloadConfirmDialog(
+                pendingCount = undownloaded.size,
+                title = "下载歌单「${playList.name}」",
+                onConfirm = { triggerBatchDownloadWithFeedback(undownloaded, context) },
+                onDismiss = { showBatchDownloadConfirm = false }
             )
         }
 
@@ -353,7 +397,8 @@ private fun LazyItemScope.PlayListItem(
 }
 
 @Composable
-private fun LazyItemScope.PlayListItem(playListType: PlayListType, title: String, itemClick: () -> Unit) {
+private fun LazyItemScope.FavoritePlayListItem(title: String, itemClick: () -> Unit) {
+    val borderColor = Color.Black.copy(alpha = 0.06f) withNight Color.White.copy(alpha = 0.12f)
     Row(
         modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).height(80.dp).fillMaxWidth()
             .clickable { itemClick() }.padding(start = 22.dp, end = 22.dp),
@@ -362,11 +407,10 @@ private fun LazyItemScope.PlayListItem(playListType: PlayListType, title: String
         val shape = PlayListCoverShape
         Box(
             modifier = Modifier.size(64.dp).clip(shape)
-                .background(Color(0xFFF0F0F0) withNight Color(0xFF2C2C2E), shape)
+                .background(FavoriteCoverBrush, shape)
                 .drawWithCache {
                     val o = shape.createOutline(size, layoutDirection, this)
-                    val borderColor = Color.Gray.copy(alpha = 0.14f)
-                    val borderStroke = Stroke(width = 1.dp.toPx())
+                    val borderStroke = Stroke(width = 0.5.dp.toPx())
                     onDrawWithContent {
                         drawContent()
                         drawOutline(o, borderColor, style = borderStroke)
@@ -374,20 +418,12 @@ private fun LazyItemScope.PlayListItem(playListType: PlayListType, title: String
                 },
             contentAlignment = Alignment.Center
         ) {
-            when (playListType) {
-                PlayListType.Add -> Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = Color(0xFFFA233B)  // red accent, consistent across themes
-                )
-                PlayListType.Favorite -> Icon(
-                    painter = painterResource(R.drawable.ic_nowplaying_favorite),
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = Color(0xFFFF9500)  // orange/gold for star
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                modifier = Modifier.size(36.dp),
+                tint = Color.White
+            )
         }
         Column(Modifier.padding(start = 16.dp).weight(1f)) {
             Text(title, modifier = Modifier.padding(bottom = 1.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, lineHeight = 16.sp)

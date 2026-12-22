@@ -72,7 +72,10 @@ fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
         if (count > 0) countedAll.add(song to count)
     }
     val totalDurationMs = ListenStatsLibrary.getTotalDuration()
-    if (countedAll.isEmpty() && recentUris.isEmpty() && totalDurationMs <= 0L) return null
+    if (countedAll.isEmpty() && recentUris.isEmpty() && totalDurationMs <= 0L) {
+        PlayCountStatsCache.warm(songs, ListenStatsLibrary.version, playCountSnapshot, emptyMap())
+        return null
+    }
 
     val countedWeek = ArrayList<Pair<YosMediaItem, Int>>(32)
     for ((uri, count) in weekCounts) {
@@ -167,6 +170,7 @@ fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
     }
 
     val durationSnapshot = ListenStatsLibrary.getDurationSnapshot()
+    PlayCountStatsCache.warm(songs, ListenStatsLibrary.version, playCountSnapshot, durationSnapshot)
     val weekUriDurations = ListenStatsLibrary.getUriDurationsInRecentDays(7)
     val allDurationOf: (String) -> Long = { uri -> durationSnapshot[uri] ?: 0L }
     // 周时长按天分桶数据从启用日起积累；未积累的歌曲先回退累计时长，

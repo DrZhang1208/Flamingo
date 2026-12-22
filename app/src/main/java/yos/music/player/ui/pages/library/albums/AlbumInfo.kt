@@ -26,11 +26,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
@@ -78,11 +84,16 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
+import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImage
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosWrapper
+import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 import yos.music.player.ui.widgets.effects.ShadowType
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -122,9 +133,11 @@ fun AlbumInfo(
                 }
             }
         } else {
-            val songs = rawSongs.sortedWith(
-                compareBy<YosMediaItem>({ it.discNumber ?: 1 }, { it.trackNumber ?: 0 }, { it.title })
-            )
+            val songs = remember(rawSongs) {
+                rawSongs.sortedWith(
+                    compareBy<YosMediaItem>({ it.discNumber ?: 1 }, { it.trackNumber ?: 0 }, { it.title })
+                )
+            }
             val discGroups = remember(songs) {
                 songs.groupBy { it.discNumber ?: 1 }.toSortedMap()
             }
@@ -147,8 +160,45 @@ fun AlbumInfo(
             }
 
             val scope = rememberCoroutineScope()
+            val context = LocalContext.current
+            val completedUris by OfflineDownloadManager.completedUris.collectAsState()
+            val showBatchConfirm = remember { mutableStateOf(false) }
+            val hasRemoteSongs = remember(songs) { songs.any { it.serverId != null } }
+            val allRemoteDownloaded = remember(songs, completedUris) {
+                hasRemoteSongs && songs.all { it.serverId == null || it.uri?.toString() in completedUris }
+            }
 
-            Title(title = albumName.value, onBack = onBack, showLargeTitle = false) {
+            if (showBatchConfirm.value) {
+                val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
+                BatchDownloadConfirmDialog(
+                    pendingCount = pendingBatch.size,
+                    title = "下载整张专辑",
+                    onConfirm = { triggerBatchDownloadWithFeedback(pendingBatch, context) },
+                    onDismiss = { showBatchConfirm.value = false }
+                )
+            }
+
+            Title(
+                title = albumName.value,
+                onBack = onBack,
+                showLargeTitle = false,
+                rightBarIcon = if (hasRemoteSongs) {
+                    {
+                        TitleBarIcon(
+                            icon = if (allRemoteDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            onBack = {
+                                val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
+                                if (pendingBatch.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
+                                    showBatchConfirm.value = true
+                                } else {
+                                    val target = if (pendingBatch.isNotEmpty()) pendingBatch else songs.filter { it.serverId != null }
+                                    triggerBatchDownloadWithFeedback(target, context)
+                                }
+                            }
+                        )
+                    }
+                } else null
+            ) {
                 item("AlbumInfo") {
                     Column(
                         Modifier
@@ -265,7 +315,8 @@ fun AlbumInfo(
                         key(music) {
                             AlbumSongsItem(
                                 music = music,
-                                mainArtists = mainArtists.value
+                                mainArtists = mainArtists.value,
+                                isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                             ) {
                                 scope.launch(Dispatchers.IO) {
                                     MediaController.prepare(
@@ -399,6 +450,7 @@ private fun AlbumSongsItem(
     modifier: Modifier = Modifier,
     music: YosMediaItem,
     mainArtists: List<String>,
+    isDownloaded: Boolean = false,
     onClick: () -> Unit
 ) {
     val isPlaying = MediaController.musicPlaying.value?.uri == music.uri
@@ -444,21 +496,36 @@ private fun AlbumSongsItem(
                         !mainArtists.containsAll(music.artistsList ?: defaultArtists)
                     }
                 }
-                if (needShowArtists.value) {
-                    Text(
-                        text = music.artistsName ?: defaultArtistsName,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .alpha(0.4f)
-                            .then(
-                                if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
-                                else Modifier
-                            ),
-                        lineHeight = 16.sp,
-                        color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor.copy(alpha = 0.7f)
-                    )
+                if (needShowArtists.value || isDownloaded) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isDownloaded) {
+                            OfflineDownloadedBadge()
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        if (needShowArtists.value) {
+                            Text(
+                                text = music.artistsName ?: defaultArtistsName,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .alpha(0.4f)
+                                    .then(
+                                        if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                                        else Modifier
+                                    ),
+                                lineHeight = 16.sp,
+                                color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor.copy(alpha = 0.7f)
+                            )
+                        } else {
+                            Text(
+                                text = "已下载",
+                                fontSize = 11.sp,
+                                color = Color(0xFF10B981).copy(alpha = 0.85f),
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
                 }
             }
         }

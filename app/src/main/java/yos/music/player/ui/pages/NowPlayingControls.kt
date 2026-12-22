@@ -46,6 +46,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,6 +87,7 @@ import yos.music.player.code.VolumeChangeReceiver
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.code.utils.player.FadeExo.fadePause
 import yos.music.player.code.utils.player.FadeExo.fadePlay
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.SettingsLibrary
@@ -243,6 +246,7 @@ internal fun ActionButtonsRow(
         // 浮动菜单弹出
         val music = musicPlayingLambda()
         if (music != null && showMoreMenu.value) {
+            val downloadRecords by OfflineDownloadManager.records.collectAsState()
             val isFav = FavPlayListLibrary.isFavorite(music)
             val sleepLabel = if (yos.music.player.code.SleepTimerManager.isActive.value) {
                 if (yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value &&
@@ -255,66 +259,83 @@ internal fun ActionButtonsRow(
             } else {
                 "定时关闭"
             }
-            val menuItems = listOf(
-                FloatingMenuItem(
-                    label = "添加到歌单",
-                    icon = Icons.Filled.Add,
-                    onClick = {
-                        activeDialogPage.value = NowPlayingMenuPage.PlaylistPicker
-                        dialogOpenCount.intValue++
-                    }
-                ),
-                FloatingMenuItem(
-                    label = "下一首播放",
-                    icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                    onClick = {
-                        val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
-                        val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
-                        val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
-                        if (currentIdx >= 0) {
-                            list.add(currentIdx + 1, music)
-                            MediaController.playingMusicList.value = list
-                            MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
-                            Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+            val menuItems = buildList {
+                add(
+                    FloatingMenuItem(
+                        label = "添加到歌单",
+                        icon = Icons.Filled.Add,
+                        onClick = {
+                            activeDialogPage.value = NowPlayingMenuPage.PlaylistPicker
+                            dialogOpenCount.intValue++
                         }
-                    }
-                ),
-                FloatingMenuItem(
-                    label = if (isFav) "从喜爱移除" else "添加到喜爱",
-                    icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    onClick = {
-                        if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
-                        else FavPlayListLibrary.addMusic(music)
-                    }
-                ),
-                FloatingMenuItem(
-                    label = sleepLabel,
-                    icon = if (yos.music.player.code.SleepTimerManager.isActive.value) Icons.Filled.Timer else Icons.Outlined.Timer,
-                    isSelected = yos.music.player.code.SleepTimerManager.isActive.value,
-                    dividerBefore = true,
-                    onClick = {
-                        activeDialogPage.value = NowPlayingMenuPage.SleepTimer
-                        dialogOpenCount.intValue++
-                    }
-                ),
-                FloatingMenuItem(
-                    label = "歌曲信息",
-                    icon = Icons.Outlined.Info,
-                    dividerBefore = true,
-                    onClick = {
-                        activeDialogPage.value = NowPlayingMenuPage.Detail
-                        dialogOpenCount.intValue++
-                    }
-                ),
-                FloatingMenuItem(
-                    label = "编辑信息",
-                    icon = Icons.Outlined.Edit,
-                    onClick = {
-                        closeSheet()
-                        yos.music.player.ui.widgets.basic.SongMetadataEditorHost.open(music, navController)
-                    }
+                    )
                 )
-            )
+                add(
+                    FloatingMenuItem(
+                        label = "下一首播放",
+                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        onClick = {
+                            val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
+                            val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
+                            val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
+                            if (currentIdx >= 0) {
+                                list.add(currentIdx + 1, music)
+                                MediaController.playingMusicList.value = list
+                                MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
+                                Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                )
+                add(
+                    FloatingMenuItem(
+                        label = if (isFav) "从喜爱移除" else "添加到喜爱",
+                        icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        onClick = {
+                            if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
+                            else FavPlayListLibrary.addMusic(music)
+                        }
+                    )
+                )
+                yos.music.player.ui.widgets.basic.buildSongDownloadMenuItem(
+                    music = music,
+                    record = downloadRecords[music.uri?.toString()],
+                    context = context
+                )?.let { add(it) }
+                add(
+                    FloatingMenuItem(
+                        label = sleepLabel,
+                        icon = if (yos.music.player.code.SleepTimerManager.isActive.value) Icons.Filled.Timer else Icons.Outlined.Timer,
+                        isSelected = yos.music.player.code.SleepTimerManager.isActive.value,
+                        dividerBefore = true,
+                        onClick = {
+                            activeDialogPage.value = NowPlayingMenuPage.SleepTimer
+                            dialogOpenCount.intValue++
+                        }
+                    )
+                )
+                add(
+                    FloatingMenuItem(
+                        label = "歌曲信息",
+                        icon = Icons.Outlined.Info,
+                        dividerBefore = true,
+                        onClick = {
+                            activeDialogPage.value = NowPlayingMenuPage.Detail
+                            dialogOpenCount.intValue++
+                        }
+                    )
+                )
+                add(
+                    FloatingMenuItem(
+                        label = "编辑信息",
+                        icon = Icons.Outlined.Edit,
+                        onClick = {
+                            closeSheet()
+                            yos.music.player.ui.widgets.basic.SongMetadataEditorHost.open(music, navController)
+                        }
+                    )
+                )
+            }
 
             FloatingPopupMenu(
                 anchorBounds = menuAnchor.value,

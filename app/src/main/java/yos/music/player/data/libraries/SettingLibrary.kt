@@ -574,6 +574,30 @@ object SettingsLibrary {
         initialValue = 512
     )
 
+    @Stable
+    var DownloadWifiOnly by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_download_wifi_only",
+        initialValue = false,
+        async = false
+    )
+
+    @Stable
+    var DownloadsSongSort by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "downloads_song_sort",
+        initialValue = SongSortEnum.ORIGINAL_ORDER.ordinal,
+        async = false
+    )
+
+    @Stable
+    var DownloadsSongDescending by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "downloads_song_descending",
+        initialValue = false,
+        async = false
+    )
+
     /**
      * 排除一分钟以内的歌曲
      */

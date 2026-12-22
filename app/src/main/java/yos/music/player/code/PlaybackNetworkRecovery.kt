@@ -24,6 +24,7 @@ import yos.music.player.code.utils.player.PlaybackStallAction
 import yos.music.player.code.utils.player.PlaybackStallWatchdog
 import yos.music.player.code.utils.player.networkPlaybackRetryDelayMs
 import yos.music.player.code.utils.player.retryableNetworkPlaybackFailure
+import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.RemoteServerManager
 
@@ -109,6 +110,12 @@ internal class PlaybackNetworkRecovery(
         }
     }
 
+    private fun isNetworkBackedRemote(uri: android.net.Uri?): Boolean {
+        val scheme = uri?.scheme ?: return false
+        if (scheme !in setOf("http", "https", "webdav", "smb")) return false
+        return !OfflineDownloadManager.isDownloaded(uri.toString())
+    }
+
     fun registerNetworkMonitor() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return
@@ -122,7 +129,7 @@ internal class PlaybackNetworkRecovery(
                 serviceScope.launch {
                     val player = playerProvider() ?: return@launch
                     val uri = player.currentMediaItem?.localConfiguration?.uri
-                    val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+                    val isRemote = isNetworkBackedRemote(uri)
                     val hadError = player.playerError != null || networkRetryUri != null
                     if (!networkLost && !hadError) return@launch
                     networkLost = false
@@ -169,7 +176,8 @@ internal class PlaybackNetworkRecovery(
 
     fun handlePlayerError(player: ExoPlayer, error: PlaybackException) {
         val uri = player.currentMediaItem?.localConfiguration?.uri
-        if (uri != null && player.playWhenReady && !FadeExo.isPausePending &&
+        val isLocalDownload = OfflineDownloadManager.isDownloaded(uri?.toString())
+        if (!isLocalDownload && uri != null && player.playWhenReady && !FadeExo.isPausePending &&
             retryableNetworkPlaybackFailure(error.errorCode, uri.scheme, error.cause)
         ) {
             onPauseCacheForError()

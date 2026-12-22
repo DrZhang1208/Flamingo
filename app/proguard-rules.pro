@@ -69,5 +69,8 @@
 # Remote server data classes
 -keep class yos.music.player.data.remote.** { *; }
 
+# Offline download records & models (Gson + MMKV)
+-keep class yos.music.player.data.download.** { *; }
+
 # SuperLyric uses these exact class/method names as an Xposed hook ABI.
 -keep class com.hchen.superlyricapi.** { *; }

@@ -102,6 +102,8 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         yos.music.player.data.remote.RemoteServerManager.init(this)
         // 远程标签数据库（延迟初始化，避免二次启动崩溃）
         yos.music.player.data.remote.RemoteTagDatabase.init(this)
+        // 离线下载管理器（独立于 cacheDir，持久化于 filesDir/downloads）
+        yos.music.player.data.download.OfflineDownloadManager.init(this)
 
         val gson =
             GsonBuilder()

@@ -181,14 +181,14 @@ class MainActivity : ComponentActivity() {
                     val playerOpenSpec = spring<Float>(
                         stiffness = 320f,
                         dampingRatio = 1f,
-                        visibilityThreshold = 0.0002f
+                        visibilityThreshold = 0.0008f
                     )
                     // Gesture settling must respond equally in both directions;
                     // click and drag both preserve velocity and interruption.
                     val playerDragSpec = spring<Float>(
                         stiffness = 300f,
                         dampingRatio = 1f,
-                        visibilityThreshold = 0.0002f
+                        visibilityThreshold = 0.0008f
                     )
                     val route = rememberSaveable(key = "MainActivity_route") {
                         mutableStateOf(UI.HomePage)
@@ -214,9 +214,9 @@ class MainActivity : ComponentActivity() {
 
                     val showNowPlaying = remember("MainActivity_showNowPlaying") {
                         derivedStateOf {
-                            // 阈值取高位：收起动画接近完成（menuAlpha>0.9）才退出展开态，
-                            // 避免系统栏图标明暗在收起早期翻转、触发系统侧重绘底栏造成闪烁
-                            sheetState.menuAlpha < 0.9f
+                            // 阈值取中位（p > 0.5）：避免展开初段（p = 0.10）翻转系统栏明暗、
+                            // FLAG_KEEP_SCREEN_ON 与挂载 BackHandler 触发 WindowManager IPC 卡顿
+                            sheetState.menuAlpha < 0.5f
                         }
                     }
 
