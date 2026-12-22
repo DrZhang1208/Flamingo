@@ -160,6 +160,7 @@ internal class PlayerSheetState(
     val parentHeight: MutableIntState,
     val screenCorner: Int
 ) {
+    val miniInteractionSource = MutableInteractionSource()
     val progress: Float
         get() = sheetProgress.value.coerceIn(0f, 1f)
     val menuAlpha: Float
@@ -511,6 +512,9 @@ internal fun MiniPlayerOverlay(
                             )
                     ) {
 
+                    // 播放页只关心是否完全展开，避免订阅每帧变化的弹簧进度。
+                    val showMenu by remember(sheetState) { derivedStateOf { sheetState.showMenu } }
+
                     // NowPlaying：保持常驻布局以提供封面共享过渡锚点与歌词预热，
                     // 收起态下严格保持 alpha = 0f，随展开与玻璃底板平滑交叉淡入淡出
                     YosWrapper {
@@ -538,7 +542,7 @@ internal fun MiniPlayerOverlay(
                                     isPlaying.value = it
                                 },
                                 nowPageLambda = { nowPageNowPlaying.value },
-                                showMiniPlayer = { sheetState.showMenu },
+                                showMiniPlayer = { showMenu },
                                 closeSheet = { scope.launch { sheetProgress.animateTo(0f, animationSpec = navSpec) } }
                             ) {
                                 nowPageNowPlaying.value = it
@@ -548,7 +552,6 @@ internal fun MiniPlayerOverlay(
 
                     // 迷你播放状态
                     YosWrapper {
-                        val showMenu by remember(sheetState) { derivedStateOf { sheetState.showMenu } }
                         if (showMenu) {
                             YosWrapper {
                                 Box(
@@ -590,7 +593,7 @@ internal fun MiniPlayerOverlay(
                                             )
                                             .height(miniPlayerHeight)
                                             .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
+                                                interactionSource = sheetState.miniInteractionSource,
                                                 indication = null,
                                                 onClick = {
                                                     scope.launch {

@@ -15,11 +15,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -38,6 +44,73 @@ import org.junit.Test
 class LiquidGlassShaderTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun movingShadowLeavesTheGrowingInteriorClearAndFadesInPlace() {
+        val bottom = mutableFloatStateOf(0.5f)
+        val alpha = mutableFloatStateOf(1f)
+        compose.setContent {
+            Box(
+                Modifier.size(160.dp).testTag("sheet").background(Color.White)
+                    .morphingOutsideShadows(
+                        shadows = listOf(LiquidGlassShadow(Color.Black, 10.dp)),
+                        rectProvider = { size ->
+                            Rect(size.width * 0.2f, size.height * 0.2f, size.width * 0.8f, size.height * bottom.floatValue)
+                        },
+                        cornerRadiusPxProvider = { 12.dp.toPx() },
+                        alphaProvider = { alpha.floatValue }
+                    )
+            )
+        }
+        fun brightnessAt(yFraction: Float): Float {
+            val pixels = compose.onNodeWithTag("sheet").captureToImage().toPixelMap()
+            return pixels[pixels.width / 2, (pixels.height * yFraction).toInt()].red
+        }
+        assertEquals(1f, brightnessAt(0.4f), 0.02f)
+        assertTrue(brightnessAt(0.52f) < 0.9f)
+        compose.runOnIdle { bottom.floatValue = 0.75f }
+        assertEquals(1f, brightnessAt(0.52f), 0.02f)
+        val outside = brightnessAt(0.77f)
+        assertTrue(outside < 0.9f)
+        compose.runOnIdle { alpha.floatValue = 0.5f }
+        assertEquals((outside + 1f) / 2f, brightnessAt(0.77f), 0.05f)
+    }
+
+    @Test
+    fun expandingGlassSamplesTheSameBackdropPosition() {
+        val origin = mutableStateOf(Offset.Zero)
+        val left = mutableFloatStateOf(0.3f)
+        compose.setContent {
+            val backdrop = rememberLiquidGlassBackdropState()
+            Box(Modifier.size(200.dp, 120.dp).testTag("sheet")
+                .onGloballyPositioned { origin.value = it.positionInRoot() }) {
+                Row(Modifier.fillMaxSize().liquidGlassSource(backdrop)) {
+                    Box(Modifier.weight(1f).fillMaxHeight().background(Color.Red))
+                    Box(Modifier.weight(1f).fillMaxHeight().background(Color.Blue))
+                }
+                // Hide the source so only a correctly aligned glass sample can show the split.
+                Box(Modifier.fillMaxSize().background(Color.White).morphingLiquidGlass(
+                    backdrop = backdrop,
+                    style = LiquidGlassStyle(tint = Color.Transparent, blur = 0f, refraction = 0f),
+                    fallbackColor = Color.White,
+                    rectProvider = { size -> Rect(size.width * left.floatValue, 0f, size.width, size.height) },
+                    cornerRadiusPxProvider = { 12.dp.toPx() },
+                    placementProvider = { size ->
+                        MorphGlassPlacement(origin.value.x + size.width * left.floatValue, origin.value.y, 1f, 1f)
+                    },
+                    glassAlphaProvider = { 0.6f }
+                ))
+            }
+        }
+        for (edge in listOf(0.3f, 0.1f)) {
+            compose.runOnIdle { left.floatValue = edge }
+            val pixels = compose.onNodeWithTag("sheet").captureToImage().toPixelMap()
+            val red = pixels[pixels.width * 2 / 5, pixels.height / 2]
+            val blue = pixels[pixels.width * 3 / 5, pixels.height / 2]
+            assertTrue(red.red > red.blue + 0.2f)
+            assertTrue(blue.blue > blue.red + 0.2f)
+        }
+    }
 
     @Test
     fun coreAndGooShadersCompileAndBindAllUniforms() {

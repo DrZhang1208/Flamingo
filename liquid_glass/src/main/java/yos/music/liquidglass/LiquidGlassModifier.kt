@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.Outline
@@ -1439,6 +1440,95 @@ internal fun computeMipPyramidSpec(
     )
 }
 
+/** Each active shadow owns its layer and blur, even while its outline changes every frame. */
+private class ShadowBlurSlot(val layer: GraphicsLayer) {
+    var sigma = -1f
+    var divisor = 1
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun DrawScope.recordOutsideShadows(
+    ctx: GraphicsContext,
+    target: GraphicsLayer,
+    slots: MutableList<ShadowBlurSlot>,
+    shadows: List<LiquidGlassShadow>,
+    shapePath: Path,
+    extent: IntSize,
+    shiftX: Float,
+    shiftY: Float,
+    clipSingleShadow: Boolean = false
+) {
+    // Record all children before their parent. Keep the immutable native effect attached
+    // when only position, size, colour or the superellipse path changed.
+    var nextSlot = 0
+    for (shadow in shadows) {
+        if (shadow.color.alpha <= 0.001f) continue
+        val blurPx = shadow.blurRadius.toPx()
+        if (blurPx <= 0.5f) continue
+        val slot = slots.getOrNull(nextSlot++) ?: ShadowBlurSlot(ctx.createGraphicsLayer()).also {
+            it.layer.clip = false
+            slots.add(it)
+        }
+        val div = computeBlurDownscaleDivisor(blurPx)
+        slot.divisor = div
+        val invDiv = 1f / div
+        val w = ((extent.width + div - 1) / div).coerceAtLeast(1)
+        val h = ((extent.height + div - 1) / div).coerceAtLeast(1)
+        val x = shiftX + shadow.offset.x.toPx()
+        val y = shiftY + shadow.offset.y.toPx()
+        recordLayerSafely(slot.layer, IntSize(w, h)) {
+            drawIntoCanvas { canvas ->
+                canvas.save()
+                canvas.scale(invDiv, invDiv)
+                canvas.translate(x, y)
+                drawPath(path = shapePath, color = shadow.color)
+                canvas.restore()
+            }
+        }
+        val sigma = (blurPx * invDiv).coerceAtLeast(0.5f)
+        if (slot.sigma != sigma) {
+            slot.layer.renderEffect = RenderEffect.createBlurEffect(
+                sigma, sigma, Shader.TileMode.DECAL
+            ).asComposeRenderEffect()
+            slot.sigma = sigma
+        }
+    }
+    // A single moving shadow can clip the blurred child directly. DstOut would require
+    // another full-resolution offscreen buffer, resized throughout the sheet animation.
+    val directClip = clipSingleShadow && shadows.size == 1 && nextSlot == 1
+    target.compositingStrategy = if (directClip) CompositingStrategy.ModulateAlpha else CompositingStrategy.Offscreen
+    recordLayerSafely(target, extent) {
+        var index = 0
+        for (shadow in shadows) {
+            if (shadow.color.alpha <= 0.001f) continue
+            if (shadow.blurRadius.toPx() > 0.5f) {
+                val slot = slots[index++]
+                val scale = slot.divisor.toFloat()
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    if (directClip) {
+                        canvas.translate(shiftX, shiftY)
+                        canvas.clipPath(shapePath, ClipOp.Difference)
+                        canvas.translate(-shiftX, -shiftY)
+                    }
+                    canvas.scale(scale, scale)
+                    drawLayer(slot.layer)
+                    canvas.restore()
+                }
+            } else {
+                translate(left = shiftX + shadow.offset.x.toPx(), top = shiftY + shadow.offset.y.toPx()) {
+                    drawPath(path = shapePath, color = shadow.color)
+                }
+            }
+        }
+        if (!directClip) {
+            translate(left = shiftX, top = shiftY) {
+                drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
+            }
+        }
+    }
+}
+
 /**
  * GPU-cached offscreen outside shadow layer: renders the blurred drop shadow ONCE
  * into a [GraphicsLayer] keyed by shape, size, shadow spec, and density (invariant
@@ -1449,7 +1539,7 @@ internal fun computeMipPyramidSpec(
 internal class OutsideShadowCache {
     private var cachedKey: Any? = null
     private var shadowLayer: GraphicsLayer? = null
-    private val blurLayers = ArrayList<GraphicsLayer>(2)
+    private val blurLayers = ArrayList<ShadowBlurSlot>(2)
     private var cachedReach: Float = 0f
 
     fun DrawScope.draw(
@@ -1486,68 +1576,8 @@ internal class OutsideShadowCache {
         target.clip = false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            var blurSlotIdx = 0
-            val prepared = ArrayList<Triple<LiquidGlassShadow, GraphicsLayer?, Int>>(shadows.size)
-            for (shadow in shadows) {
-                if (shadow.color.alpha <= 0.001f) continue
-                val blurPx = shadow.blurRadius.toPx()
-                if (blurPx > 0.5f) {
-                    val div = computeBlurDownscaleDivisor(blurPx)
-                    val bw = ((totalW + div - 1) / div).coerceAtLeast(1)
-                    val bh = ((totalH + div - 1) / div).coerceAtLeast(1)
-                    val bLayer = if (blurSlotIdx < blurLayers.size) {
-                        blurLayers[blurSlotIdx]
-                    } else {
-                        ctx.createGraphicsLayer().also { blurLayers.add(it) }
-                    }
-                    blurSlotIdx++
-                    bLayer.clip = false
-                    bLayer.renderEffect = null
-                    val ox = shadow.offset.x.toPx()
-                    val oy = shadow.offset.y.toPx()
-                    val invDiv = 1f / div.toFloat()
-                    recordLayerSafely(bLayer, IntSize(bw, bh)) {
-                        drawIntoCanvas { canvas ->
-                            canvas.save()
-                            canvas.scale(invDiv, invDiv)
-                            canvas.translate(reachInt + ox, reachInt + oy)
-                            drawPath(path = shapePath, color = shadow.color)
-                            canvas.restore()
-                        }
-                    }
-                    val sigma = (blurPx * invDiv).coerceAtLeast(0.5f)
-                    bLayer.renderEffect = RenderEffect.createBlurEffect(
-                        sigma,
-                        sigma,
-                        Shader.TileMode.DECAL
-                    ).asComposeRenderEffect()
-                    prepared.add(Triple(shadow, bLayer, div))
-                } else {
-                    prepared.add(Triple(shadow, null, 1))
-                }
-            }
-            recordLayerSafely(target, IntSize(totalW, totalH)) {
-                for ((shadow, bLayer, div) in prepared) {
-                    if (bLayer != null) {
-                        val scale = div.toFloat()
-                        drawIntoCanvas { canvas ->
-                            canvas.save()
-                            canvas.scale(scale, scale)
-                            drawLayer(bLayer)
-                            canvas.restore()
-                        }
-                    } else {
-                        val ox = shadow.offset.x.toPx()
-                        val oy = shadow.offset.y.toPx()
-                        translate(left = reachInt + ox, top = reachInt + oy) {
-                            drawPath(path = shapePath, color = shadow.color)
-                        }
-                    }
-                }
-                translate(left = reachInt.toFloat(), top = reachInt.toFloat()) {
-                    drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
-                }
-            }
+            recordOutsideShadows(ctx, target, blurLayers, shadows, shapePath,
+                IntSize(totalW, totalH), reachInt.toFloat(), reachInt.toFloat())
         } else {
             val androidPath = shapePath.asAndroidPath()
             recordLayerSafely(target, IntSize(totalW, totalH)) {
@@ -1590,8 +1620,8 @@ internal class OutsideShadowCache {
         cachedReach = 0f
         if (ctx != null) {
             if (target != null) ctx.releaseGraphicsLayer(target)
-            for (bLayer in blurLayers) {
-                ctx.releaseGraphicsLayer(bLayer)
+            for (slot in blurLayers) {
+                ctx.releaseGraphicsLayer(slot.layer)
             }
         }
         blurLayers.clear()
@@ -4376,9 +4406,8 @@ private class MorphingLiquidGlassNode(
 
 /**
  * Draw-phase GPU-blurred outside shadow tracker for morphing `RSuperellipse` sheets.
- * Reuses a 64px-quantized offscreen buffer and downscaled `RenderEffect.createBlurEffect`
- * with `BlendMode.DstOut` interior cutout so shadows track the live expanding/collapsing
- * contour seamlessly without darkening translucent glass or running CPU `BlurMaskFilter`.
+ * Clip the downscaled blur to the outside of the moving path for a single shadow.
+ * Multiple shadows use a shared offscreen buffer with an interior DstOut cutout.
  */
 fun Modifier.morphingOutsideShadows(
     shadows: List<LiquidGlassShadow>,
@@ -4420,7 +4449,7 @@ private class MorphingOutsideShadowsNode(
     CompositionLocalConsumerModifierNode {
 
     private var shadowLayer: GraphicsLayer? = null
-    private val blurLayers = mutableListOf<GraphicsLayer>()
+    private val blurLayers = ArrayList<ShadowBlurSlot>(2)
     private var attachedGraphicsContext: GraphicsContext? = null
 
     private var cachedPathRect: Rect = Rect.Zero
@@ -4451,8 +4480,8 @@ private class MorphingOutsideShadowsNode(
         cachedShadows = null
         if (ctx != null) {
             if (target != null) ctx.releaseGraphicsLayer(target)
-            for (b in blurLayers) {
-                ctx.releaseGraphicsLayer(b)
+            for (slot in blurLayers) {
+                ctx.releaseGraphicsLayer(slot.layer)
             }
         }
         blurLayers.clear()
@@ -4531,73 +4560,15 @@ private class MorphingOutsideShadowsNode(
         val quantW = quantizeLayerExtent(ceil(rect.width).toInt() + reachInt * 2, 64)
         val quantH = quantizeLayerExtent(ceil(rect.height).toInt() + reachInt * 2, 64)
         val target = existing ?: ctx.createGraphicsLayer().also { shadowLayer = it }
-        target.compositingStrategy = CompositingStrategy.Offscreen
         target.clip = false
         val shiftX = reachInt - rect.left
         val shiftY = reachInt - rect.top
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            var blurSlotIdx = 0
-            val prepared = ArrayList<Triple<LiquidGlassShadow, GraphicsLayer?, Int>>(shadows.size)
-            for (shadow in shadows) {
-                if (shadow.color.alpha <= 0.001f) continue
-                val blurPx = shadow.blurRadius.toPx()
-                if (blurPx > 0.5f) {
-                    val div = computeBlurDownscaleDivisor(blurPx)
-                    val bw = ((quantW + div - 1) / div).coerceAtLeast(1)
-                    val bh = ((quantH + div - 1) / div).coerceAtLeast(1)
-                    val bLayer = if (blurSlotIdx < blurLayers.size) {
-                        blurLayers[blurSlotIdx]
-                    } else {
-                        ctx.createGraphicsLayer().also { blurLayers.add(it) }
-                    }
-                    blurSlotIdx++
-                    bLayer.clip = false
-                    bLayer.renderEffect = null
-                    val ox = shadow.offset.x.toPx()
-                    val oy = shadow.offset.y.toPx()
-                    val invDiv = 1f / div.toFloat()
-                    recordLayerSafely(bLayer, IntSize(bw, bh)) {
-                        drawIntoCanvas { canvas ->
-                            canvas.save()
-                            canvas.scale(invDiv, invDiv)
-                            canvas.translate(shiftX + ox, shiftY + oy)
-                            drawPath(path = shapePath, color = shadow.color)
-                            canvas.restore()
-                        }
-                    }
-                    val sigma = (blurPx * invDiv).coerceAtLeast(0.5f)
-                    bLayer.renderEffect = RenderEffect.createBlurEffect(
-                        sigma,
-                        sigma,
-                        Shader.TileMode.DECAL
-                    ).asComposeRenderEffect()
-                    prepared.add(Triple(shadow, bLayer, div))
-                } else {
-                    prepared.add(Triple(shadow, null, 1))
-                }
-            }
-            recordLayerSafely(target, IntSize(quantW, quantH)) {
-                for ((shadow, bLayer, div) in prepared) {
-                    if (bLayer != null) {
-                        val scale = div.toFloat()
-                        drawIntoCanvas { canvas ->
-                            canvas.save()
-                            canvas.scale(scale, scale)
-                            drawLayer(bLayer)
-                            canvas.restore()
-                        }
-                    } else {
-                        translate(left = shiftX + shadow.offset.x.toPx(), top = shiftY + shadow.offset.y.toPx()) {
-                            drawPath(path = shapePath, color = shadow.color)
-                        }
-                    }
-                }
-                translate(left = shiftX, top = shiftY) {
-                    drawPath(path = shapePath, color = Color.Black, blendMode = BlendMode.DstOut)
-                }
-            }
+            recordOutsideShadows(ctx, target, blurLayers, shadows, shapePath,
+                IntSize(quantW, quantH), shiftX, shiftY, clipSingleShadow = true)
         } else {
+            target.compositingStrategy = CompositingStrategy.Offscreen
             val androidPath = shapePath.asAndroidPath()
             recordLayerSafely(target, IntSize(quantW, quantH)) {
                 drawIntoCanvas { canvas ->

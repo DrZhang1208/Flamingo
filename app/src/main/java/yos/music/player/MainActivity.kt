@@ -30,15 +30,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -287,16 +286,9 @@ class MainActivity : ComponentActivity() {
                         val mainCardShape = remember(screenCorner) {
                             YosRoundedCornerShape(screenCorner.dp)
                         }
-                        // 圆角裁剪走绘制相（Modifier.clip 的 canvas clipPath）：
-                        // clipToOutline（graphicsLayer 的 shape+clip）在“缩放 + 离屏合成
-                        // 同一节点”时部分设备会丢失轮廓裁剪，表现为展开动画中主界面
-                        // 卡片无圆角。canvas 裁剪在所有版本走同一路径。
-                        // cornered 仅在 progress 越过 0 时翻转（每次开/关各一次），
-                        // 不会逐帧重组。
-                        val mainCardCornered by remember("MainActivity_mainCardCornered") {
-                            derivedStateOf {
-                                sheetState.thisShowCorner && !sheetState.RTCorner
-                            }
+                        val miniPressed = sheetState.miniInteractionSource.collectIsPressedAsState()
+                        val mainCardCornered = remember(sheetState) {
+                            derivedStateOf { sheetState.thisShowCorner && !sheetState.RTCorner }
                         }
                         Surface(
                             modifier = Modifier
@@ -315,7 +307,10 @@ class MainActivity : ComponentActivity() {
                                     // 传统 haze 在收起结束帧切回时底栏模糊会闪一帧；液态玻璃模式
                                     // 静止时使用 Auto 避免每帧拷贝整屏离屏纹理。
                                     val useLegacyHaze = glassMode == yos.music.liquidglass.LiquidGlassRenderMode.LEGACY_BLUR
-                                    compositingStrategy = if (useLegacyHaze || sheetState.progress > 0f) {
+                                    // 手指按下时准备主界面纹理，松手后第一帧只需缩放。
+                                    // 短按可能没有独立的按下帧，交给弹簧启动帧接续。
+                                    val preparing = miniPressed.value || sheetProgress.isRunning
+                                    compositingStrategy = if (useLegacyHaze || preparing || sheetState.progress > 0f) {
                                         CompositingStrategy.Offscreen
                                     } else {
                                         CompositingStrategy.Auto
@@ -325,10 +320,12 @@ class MainActivity : ComponentActivity() {
                                         alpha = 0f
                                     }
                                 }
-                                .then(
-                                    if (mainCardCornered) Modifier.clip(mainCardShape)
-                                    else Modifier
-                                ),
+                                // 圆角和缩放保持分层，避免部分设备合层后丢失裁剪。
+                                // 保持图层常驻，展开时只更新裁剪属性，无需重组导航容器。
+                                .graphicsLayer {
+                                    shape = mainCardShape
+                                    clip = mainCardCornered.value
+                                },
                             color = MaterialTheme.colorScheme.background,
                             contentColor = MaterialTheme.colorScheme.onBackground
                         ) {
