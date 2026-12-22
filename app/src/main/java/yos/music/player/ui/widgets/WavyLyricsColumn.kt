@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -20,7 +19,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
@@ -29,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -128,6 +125,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
     }
 
     fun updateItemCount(count: Int) {
+        if (itemCount == count) return
         itemCount = count.coerceAtLeast(0)
         rowHeights.keys.filter { it >= itemCount }.forEach(rowHeights::remove)
         if (waveAnchorIndex >= itemCount && waveAnchorIndex >= 0) {
@@ -333,6 +331,9 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
     // only scrollOffsetPx allows an unfinished follow/seek to drag the rendered
     // first row below the viewport even though the logical list is at its start.
     fun boundedDisplacement(displacementPx: Float): Float {
+        // When a manual scroll reaches an edge, a spring left over from playback
+        // must not pull the boundary row back off its anchor on the rebound.
+        if (isPreviewing && (scrollOffsetPx <= minOffset() || scrollOffsetPx >= maxOffset())) return 0f
         // A seek can remove the opening countdown while its scroll is still in
         // flight. Retain exactly that removed slot's space until the wave settles;
         // otherwise the new first-row bound clips all of the intended animation.
@@ -422,7 +423,6 @@ internal fun WavyLyricsColumn(
     rowSpringParams: (Int) -> WavySpringParams,
     content: @Composable (Int) -> Unit
 ) {
-    SideEffect { state.updateItemCount(itemCount) }
     val motion = remember(state) { NativeLyricScrollMotion() }
     LaunchedEffect(motion, state.waveGeneration, renderActive, animationsEnabled) {
         if (!renderActive || !animationsEnabled) {
@@ -464,9 +464,10 @@ internal fun WavyLyricsColumn(
     // 先行），滚动中暂停；落定或跳转后重新锚定，优先补齐当前所在区域。
     // 进程级段落仓让重开后的爬坡全部命中借用，行合成近乎零成本。
     val fullCoverage = itemCount <= FULL_RENDER_ROW_LIMIT
-    val documentToken = itemKeys.firstOrNull() to itemKeys.lastOrNull()
-    val coverage = remember(documentToken) { WavyLyricCoverage(itemCount) }
-    LaunchedEffect(state, itemCount, renderActive, fullCoverage) {
+    val coverage = remember(state, itemCount, itemKeys.firstOrNull(), itemKeys.lastOrNull()) {
+        WavyLyricCoverage(itemCount)
+    }
+    LaunchedEffect(state, coverage, renderActive, fullCoverage) {
         if (!renderActive || !fullCoverage) return@LaunchedEffect
         val runRamp: suspend () -> Unit = {
             coverage.reanchor(
@@ -484,42 +485,24 @@ internal fun WavyLyricsColumn(
         launch { snapshotFlow { state.waveAnchorIndex }.drop(1).collectLatest { if (!state.isUserScrolling) runRamp() } }
     }
 
-    // Fractional motion invalidates drawing each frame, but should only
-    // invalidate measurement when virtualization actually needs different rows.
-    val fullRenderList = remember(itemCount) { (0 until itemCount).toList() }
-    val animationsEnabledState = rememberUpdatedState(animationsEnabled)
-    val requestedIndexes = remember(state, motion, itemCount, coverage) {
+    val fullRenderList = remember(itemCount) {
+        if (fullCoverage) (0 until itemCount).toList() else emptyList()
+    }
+    // A spring can carry a second set of rows into view. Fractional progress
+    // alone must not trigger measurement when those indices stay the same.
+    val movingWindows = remember(state, motion) {
         derivedStateOf(structuralEqualityPolicy()) {
-            // 手势收尾对账：估高→实测的收敛迭代在极端落位下可能停在旧窗口，
-            // finishUserScroll 递增该代数强制重估一次，保证视口行全部合成。
-            state.layoutReconcileGeneration
-            coverage.revision
-            val composed = coverage.snapshot()
-            // 覆盖完成后集合恒定：短路返回，滚动/弹簧帧不再重建全量集合
-            if (itemCount <= FULL_RENDER_ROW_LIMIT && composed.size >= itemCount) {
-                return@derivedStateOf fullRenderList
-            }
-            buildSet {
-                val (leadTop, leadBottom) = state.compositionLeadPx()
-                addAll(state.visibleIndexes(OVERSCAN_PX, leadTopPx = leadTop, leadBottomPx = leadBottom))
-                if (animationsEnabledState.value) motion.visibleDisplacements(state.waveCumulativeTravelPx, state.waveResetGeneration).forEach { displacement ->
-                    addAll(state.visibleIndexes(OVERSCAN_PX,
-                        state.scrollOffsetPx - state.boundedDisplacement(displacement)))
+            motion.visibleDisplacements(state.waveCumulativeTravelPx, state.waveResetGeneration)
+                .map { displacement ->
+                    state.visibleIndexes(OVERSCAN_PX,
+                        state.scrollOffsetPx - state.boundedDisplacement(displacement))
                 }
-                if (state.waveAnchorIndex in 0 until itemCount) {
-                    val start = (state.waveAnchorIndex - ACTIVE_ROW_RADIUS).coerceAtLeast(0)
-                    val end = (state.waveAnchorIndex + ACTIVE_ROW_RADIUS).coerceAtMost(itemCount - 1)
-                    addAll(start..end)
-                }
-                addAll(composed)
-            }.filter { it in 0 until itemCount }.sorted()
         }
     }
 
     SubcomposeLayout(
         modifier = modifier
             .clipToBounds()
-            .onSizeChanged { state.updateViewport(it.height) }
             .scrollable(
                 state = scrollState,
                 orientation = Orientation.Vertical,
@@ -527,7 +510,34 @@ internal fun WavyLyricsColumn(
                 flingBehavior = LyricFlingBehavior
             ),
     ) { constraints ->
-        val requested = requestedIndexes.value
+        // Resolve the first window using this pass's dimensions, even on a
+        // fresh page or immediately after a change of document.
+        Snapshot.withoutReadObservation {
+            state.updateItemCount(itemCount)
+            if (state.viewportHeightPx != constraints.maxHeight) state.updateViewport(constraints.maxHeight)
+        }
+        // A completed document stays the same throughout scrolling. Observe each
+        // published batch directly, independently of the moving viewport.
+        val prepared = coverage.composed
+        val requested = if (prepared.size == itemCount) {
+            fullRenderList
+        } else {
+            // Read the viewport directly in measure. Placement also observes the
+            // offset, but cannot add rows missing from the previous measure pass.
+            state.layoutReconcileGeneration
+            val (leadTop, leadBottom) = state.compositionLeadPx()
+            val visible = state.visibleIndexes(OVERSCAN_PX, leadTopPx = leadTop, leadBottomPx = leadBottom)
+            val anchor = state.waveAnchorIndex
+            buildSet {
+                addAll(prepared)
+                addAll(visible)
+                if (animationsEnabled) movingWindows.value.forEach { addAll(it) }
+                if (anchor in 0 until itemCount) {
+                    addAll((anchor - ACTIVE_ROW_RADIUS).coerceAtLeast(0)..
+                        (anchor + ACTIVE_ROW_RADIUS).coerceAtMost(itemCount - 1))
+                }
+            }.filter { it in 0 until itemCount }.sorted()
+        }
         val loose = constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity)
         val placeables = requested.associateWith { index ->
             subcompose(itemKeys[index]) {
@@ -630,27 +640,23 @@ private const val FULL_RENDER_STEP_ROWS = 10
 
 /** 渐进全覆盖的记账：已合成行集合与按锚点距离排序的待合成队列。 */
 private class WavyLyricCoverage(private val count: Int) {
-    private val composed = HashSet<Int>()
-    private var pending: List<Int> = emptyList()
-    var revision by mutableIntStateOf(0)
+    var composed by mutableStateOf(emptySet<Int>())
         private set
+    private var pending: List<Int> = emptyList()
 
     fun reanchor(center: Int) {
         if (composed.size >= count) return
         val anchor = center.coerceIn(0, (count - 1).coerceAtLeast(0))
         pending = nativeLyricWarmupOrder(anchor, count, count).filter { it !in composed }
-        revision++
     }
 
     fun step(rows: Int) {
         if (pending.isEmpty()) return
-        composed.addAll(pending.take(rows))
+        composed = composed + pending.take(rows)
         pending = pending.drop(rows)
-        revision++
     }
 
     fun hasPending(): Boolean = pending.isNotEmpty()
-    fun snapshot(): Set<Int> = composed
 }
 
 internal data class SpringSample(val position: Float, val velocity: Float)

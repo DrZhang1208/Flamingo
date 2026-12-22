@@ -59,8 +59,10 @@ class WavyLyricScrollBoundsTest {
         assertEquals(-150f, state.boundedDisplacement(-150f), 0.001f)
         state.offsetRowBy(100_000f)
         assertEquals(0f, state.boundedDisplacement(-5000f), 0.001f)
+        assertEquals(0f, state.boundedDisplacement(75f), 0.001f)
         state.offsetRowBy(-100_000f)
         assertEquals(0f, state.boundedDisplacement(5000f), 0.001f)
+        assertEquals(0f, state.boundedDisplacement(-75f), 0.001f)
     }
 
     @Test fun longParagraphCanStillBeReadThroughItsLastVisualLine() {

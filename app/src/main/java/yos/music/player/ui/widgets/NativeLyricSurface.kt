@@ -129,7 +129,11 @@ internal class NativeLyricSurface(private val layout: TextLayoutResult,
     internal fun prepare(glyphs: List<NativeLyricGlyph>, emphasis: Boolean) {
         if (!rasterizable) return
         fill.prepareToDraw()
-        if (emphasis) glyphs.asSequence().filter { !it.whitespace && !it.rtl }.take(48).forEach { glyph ->
+        // Split spaces inherit the adjacent note's ink and timing. Prepare the
+        // same fragments that drawNativeLyricParagraph can draw independently.
+        if (emphasis) glyphs.asSequence().filter {
+            !it.rtl && (it.independentInk || it.emphatic)
+        }.take(48).forEach { glyph ->
             fragment(glyph)?.let { part ->
                 part.fill.prepareToDraw()
                 part.glow.prepareToDraw()

@@ -8,6 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
@@ -20,6 +21,43 @@ import org.junit.Test
 
 class WavyLyricScrollBoundsTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun laterRowsRemainVisibleAfterPrecomposingAndScrollingInBothDirections() {
+        verifyRowVisibility(count = 96)
+    }
+
+    @Test fun virtualizedLyricsAlsoReachTheLastRowAndReturnToTheBeginning() {
+        verifyRowVisibility(count = 360)
+    }
+
+    private fun verifyRowVisibility(count: Int) {
+        val state = WavyLyricsColumnState()
+        compose.setContent {
+            WavyLyricsColumn(count, state, Modifier.size(320.dp, 480.dp),
+                rowSpringParams = { WavySpringParams(0.9f, 24f, 170f) }) { index ->
+                val height = if (index % 3 == 0) 132.dp else 76.dp
+                Box(Modifier.fillMaxWidth().height(height).testTag("row$index")) {
+                    Text("Lyric $index")
+                }
+            }
+        }
+        // Let the real Android host complete layout. Advancing a paused Compose
+        // clock alone does not guarantee that the window has presented the rows.
+        compose.waitForIdle()
+        val last = count - 1
+        for (index in listOf(0, 12, 43, last - 1, last, 57, 6, 0)) {
+            compose.runOnIdle { state.jumpTo(index, animateRows = false) }
+            compose.waitForIdle()
+            compose.onNodeWithTag("row$index").assertIsDisplayed()
+            if (index < last) compose.onNodeWithTag("row${index + 1}").assertIsDisplayed()
+        }
+        compose.runOnIdle { state.offsetRowBy(1_000_000f) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("row$last").assertIsDisplayed()
+        compose.runOnIdle { state.offsetRowBy(-1_000_000f) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("row0").assertIsDisplayed()
+    }
 
     @Test fun progressPreviewMovesAllRowsTogetherInsteadOfReplacingTheAnchoredLine() {
         val state = WavyLyricsColumnState()

@@ -152,8 +152,8 @@ class NativeLyricRendererTest {
         assertTrue(paragraph.layout.lineCount > 1)
         assertEquals(0f, paragraph.quietBeforeMs)
         assertEquals(5000f, paragraph.quietAfterMs)
-        // Long-note emphasis outlives the note itself; its tail keeps its own window.
-        assertTrue(paragraph.emphasisQuietAfterMs > paragraph.quietAfterMs)
+        // The last staggered glyph finishes inside the ordinary 1s settling window.
+        assertEquals(5000f, paragraph.emphasisQuietAfterMs, 0.001f)
         for (time in listOf(-1f, paragraph.emphasisQuietAfterMs + 1f)) {
             val actual = render(paragraph, time, ttmlEffects = true)
             val expected = render(paragraph, time, reference = true)
@@ -180,8 +180,15 @@ class NativeLyricRendererTest {
                 peak - it.emphasisDelayMs, terminal = true) }
             assertEquals(1f, strengths[index], 0.00001f)
             assertTrue(strengths.filterIndexed { other, _ -> other != index }.all { it < 1f })
-            assertTrue("Neighbouring glyphs must still overlap while handing over",
-                strengths.filterIndexed { other, _ -> kotlin.math.abs(other - index) == 1 }.all { it > 0.25f })
+        }
+        for ((previous, next) in letters.zipWithNext()) {
+            // Check the handoff between the two peaks. The previous glyph has
+            // already faded substantially by the time the next reaches its crest.
+            val handoff = 1000f + duration * 0.5f + (previous.emphasisDelayMs + next.emphasisDelayMs) * 0.5f
+            val falling = nativeTtmlGlowStrength(1000f, 3000f, handoff - previous.emphasisDelayMs, terminal = true)
+            val rising = nativeTtmlGlowStrength(1000f, 3000f, handoff - next.emphasisDelayMs, terminal = true)
+            assertTrue("Previous glyph must still be visible", falling > 0.25f && falling < 1f)
+            assertTrue("Next glyph must be rising", rising > 0.5f && rising < 1f)
         }
     }
 
@@ -301,17 +308,18 @@ class NativeLyricRendererTest {
         plain.recycle(); effect.recycle()
     }
 
-    @Test fun finalHeldGlyphSustainsItsEmphasisThroughItsLongNote() {
+    @Test fun finalHeldGlyphEmphasizesThenSettlesBeforeTheNoteEnds() {
         val paragraph = nativeLyricParagraph(measurer.measure("啊", TextStyle(fontSize = 38.sp)),
             listOf(YosLyricToken(1000f, 9000f, "啊")))
         val duration = nativeTtmlEmphasisDurationMs(8000f, terminal = true)
-        for (time in listOf(1000f + duration * 0.1f, 1000f + duration * 0.5f, 1000f + duration * 0.9f)) {
+        for (time in listOf(1000f + duration * 0.1f, 1000f + duration * 0.5f, 1000f + duration * 0.6f)) {
             val plain = render(paragraph, time)
             val effect = render(paragraph, time, ttmlEffects = true)
             assertFalse("The held glyph must keep its emphasis while sung at $time", plain.sameAs(effect))
             plain.recycle(); effect.recycle()
         }
-        val settled = paragraph.emphasisQuietAfterMs + 1f
+        val settled = 1000f + duration * 0.7f + 1f
+        assertTrue(settled < 9000f)
         val plain = render(paragraph, settled)
         val effect = render(paragraph, settled, ttmlEffects = true)
         assertTrue("Emphasis must return to ordinary drawing once its envelope ends", plain.sameAs(effect))
