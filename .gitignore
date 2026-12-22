@@ -3,6 +3,10 @@
 .idea/
 *.swp
 *.swo
+*.bak
+*.tmp
+*.orig
+*.rej
 *~
 
 # Gradle
@@ -21,6 +25,7 @@ build.sh
 .cxx
 *.apk
 *.aab
+*.apks
 *.jks
 *.keystore
 *.pem
@@ -30,6 +35,23 @@ google-services.json
 
 # Kotlin
 .kotlin/
+
+# Local unit and device tests
+**/src/test/
+**/src/androidTest/
+
+# Local tooling and caches
+/.claude/settings.local.json
+/.codegraph
+/.dbg/
+/.learnings/
+/.mimocode-project-id
+/.omo/
+/.reasonix/
+/.settings/
+/.zcode/
+__pycache__/
+*.pyc
 
 # Secrets & local config
 .env
@@ -46,3 +68,6 @@ Thumbs.db
 *.log
 *.hprof
 *.prof
+*.trace
+*.perfetto-trace
+/debug-*.md
