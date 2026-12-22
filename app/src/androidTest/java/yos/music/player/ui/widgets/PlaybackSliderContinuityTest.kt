@@ -71,8 +71,10 @@ class PlaybackSliderContinuityTest {
                 saver = PlayerProgressState.Saver) { PlayerProgressState(10000f, 100000) }
             Box(Modifier.width(300.dp).background(Color.Black)) {
                 if (visible.value) PlaybackSeekTrack(track.value, { progress.positionMs },
-                    { progress.durationMs }, { progress.livePositionMs }, progress.dragging,
-                    { false }, {}, { _, _ -> }, {}, Modifier.testTag("progress"))
+                    { progress.durationMs }, { progress.livePositionMs },
+                    dragging = progress.dragging, cancelAreaContains = { false },
+                    onStart = {}, onPreview = { _, _ -> }, onFinish = {},
+                    modifier = Modifier.testTag("progress"))
             }
         }
         compose.runOnIdle {

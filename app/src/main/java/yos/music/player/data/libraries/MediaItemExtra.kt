@@ -95,22 +95,22 @@ val MediaItem.bitrate: Int
     get() = this.mediaMetadata.extras?.getInt("Bitrate")?:0
 */
 
+private const val ARTIST_DELIMITERS = "、/&;；,"
+
 fun String.toMultipleArtists(): List<String> {
-    val delimiters = listOf("、", "/", "&", ";", "；", ",")
-    var mostFrequentDelimiter: String? = null
-    var maxCount = 0
-
-    for (delimiter in delimiters) {
-        val count = this.split(delimiter).size - 1
-        if (count > maxCount) {
-            maxCount = count
-            mostFrequentDelimiter = delimiter
-        }
+    // Most rows have one artist. Only allocate counts when we find a separator.
+    var counts: IntArray? = null
+    for (ch in this) {
+        val index = ARTIST_DELIMITERS.indexOf(ch)
+        if (index < 0) continue
+        if (counts == null) counts = IntArray(ARTIST_DELIMITERS.length)
+        counts[index]++
     }
-
-    return mostFrequentDelimiter?.let { delimiter ->
-        this.split(delimiter).map { it.trim() }
-    } ?: listOf(this.trim())
+    if (counts == null) return listOf(trim())
+    // Keep the original priority on ties.
+    var best = 0
+    for (index in 1 until counts.size) if (counts[index] > counts[best]) best = index
+    return split(ARTIST_DELIMITERS[best]).map { it.trim() }
 }
 
 fun List<String>.toArtistsString(): String {

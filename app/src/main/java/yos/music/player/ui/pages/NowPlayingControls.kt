@@ -77,13 +77,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.PlaybackAudioOutput
 import yos.music.player.code.VolumeChangeReceiver
+import yos.music.player.code.YosPlaybackService
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.code.utils.player.FadeExo.fadePause
 import yos.music.player.code.utils.player.FadeExo.fadePlay
@@ -97,6 +102,7 @@ import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.MediaViewModelObject
+import yos.music.player.data.remote.RemoteUri
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.NowPlayingPage.Lyric
 import yos.music.player.ui.pages.NowPlayingPage.PlayingList
@@ -616,9 +622,25 @@ internal fun PlayerControl(
                         if (!renderActive) return@LaunchedEffect
                         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                             progress.restartFrames()
+                            // Cache locks can be held by a download or eviction. Never wait
+                            // for them in a frame callback. This child belongs to this track
+                            // and is cancelled when the controls or the activity go away.
+                            var bufferedFraction: Double? = null
+                            if (trackKey != null && RemoteUri.parseServerId(trackKey) != null) {
+                                launch {
+                                    while (isActive) {
+                                        bufferedFraction = withContext(Dispatchers.IO) {
+                                            val length = YosPlaybackService.cachedContentLength(trackKey)
+                                            if (length <= 0L) null else
+                                                YosPlaybackService.cachedDisplayBytes(trackKey, length).toDouble() / length
+                                        }
+                                        delay(80L)
+                                    }
+                                }
+                            }
                             var nextSampleAt = 0L
-                                var sampledPlaying = false
-                                var sampledSpeed = 1f
+                            var sampledPlaying = false
+                            var sampledSpeed = 1f
                             var nextControlsAt = 0L
                             var lastSeconds = -1L
                             var lastDuration = -1L
@@ -627,7 +649,7 @@ internal fun PlayerControl(
                                 var report: Float? = null
                                 if (frame >= nextSampleAt) {
                                     nextSampleAt = frame + 80L
-                                    val sample = MediaController.playbackProgress()
+                                    val sample = MediaController.playbackProgress(bufferedFraction)
                                     progress.durationMs = sample.durationMs
                                     progress.updateBufferedTarget(sample.bufferedPositionMs.toFloat())
                                     report = sample.positionMs.toFloat()

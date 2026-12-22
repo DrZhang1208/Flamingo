@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Download
@@ -27,7 +29,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,6 +48,7 @@ import androidx.navigation.NavController
 import com.github.promeg.pinyinhelper.Pinyin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
@@ -68,6 +71,7 @@ import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
 import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
+import yos.music.player.ui.widgets.basic.prefetchSongThumbnail
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.SearchTextField
@@ -174,7 +178,6 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                 }
             }
         } else {
-            val useSearch = remember { derivedStateOf { searchText.value.isNotEmpty() } }
             val trigger = LibraryObject.refreshTrigger.value
             val (sortValue, sortDescending) = sortPrefOf(listKind)
             // 优先命中进程级排序缓存：返回歌曲页首帧直接渲染有序列表，避免过渡中段重排卡顿
@@ -188,28 +191,29 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
             // 排序偏好按 listKind 各自独立读取，不同入口互不影响
             LaunchedEffect(trigger, currentList, searchText.value, sortValue, sortDescending) {
                 val currentMusicList = currentList
-                if (!useSearch.value) {
+                val query = searchText.value
+                if (query.isEmpty()) {
                     val cached = LibraryIndexCache.peekSortedSongs(currentMusicList, sortValue, sortDescending)
                     if (cached != null) {
                         list.value = cached
                         return@LaunchedEffect
                     }
                 }
-                withContext(Dispatchers.IO) {
-                    val filteredList = if (useSearch.value) {
+                val sorted = withContext(Dispatchers.Default) {
+                    val filteredList = if (query.isNotEmpty()) {
                         currentMusicList.asSequence().filter { song ->
-                            (song.title ?: defaultTitle).contains(searchText.value, ignoreCase = true) ||
-                            (song.artistsList ?: defaultArtists).any { it.contains(searchText.value, ignoreCase = true) }
+                            (song.title ?: defaultTitle).contains(query, ignoreCase = true) ||
+                            (song.artistsList ?: defaultArtists).any { it.contains(query, ignoreCase = true) }
                         }.toList()
                     } else {
                         currentMusicList
                     }
-                    val sorted = filteredList.sortX(sortValue, sortDescending)
-                    if (!useSearch.value) {
-                        LibraryIndexCache.putSortedSongs(currentMusicList, sortValue, sortDescending, sorted)
-                    }
-                    list.value = sorted
+                    filteredList.sortX(sortValue, sortDescending)
                 }
+                if (query.isEmpty()) {
+                    LibraryIndexCache.putSortedSongs(currentMusicList, sortValue, sortDescending, sorted)
+                }
+                list.value = sorted
             }
 
             val scope = rememberCoroutineScope()
@@ -263,7 +267,11 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                     )
                 }
 
+                val listState = rememberLazyListState()
+                val displayedSongs = list.value
+                PrefetchSongCovers(listState, displayedSongs)
                 Title(
+                    state = listState,
                     title = pageTitle, onBack = onBack,
                     rightBarIcon = {
                         if (listKind == LibraryListKind.DOWNLOADS) {
@@ -368,7 +376,8 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                     }
 
                         itemsIndexed(
-                            list.value,
+                            displayedSongs,
+                            contentType = { _, _ -> "song" },
                             key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "music"}" }
                         ) { index, music ->
                             MusicList(
@@ -385,18 +394,14 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                                 }
                             }
 
-                            key(index) {
-                                val needDivider = index < list.value.size - 1
-                                if (needDivider) {
-                                    Spacer(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 88.dp)
-                                            .alpha(0.15f)
-                                            .height(0.5.dp)
-                                            .background(Color.Black withNight Color.White)
-                                    )
-                                }
+                            if (index < displayedSongs.lastIndex) {
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 88.dp)
+                                        .height(0.5.dp)
+                                        .background((Color.Black withNight Color.White).copy(alpha = 0.15f))
+                                )
                             }
                         }
 
@@ -409,14 +414,44 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
     }
 }
 
+/** Keep one sequential, cancellable prefetch just ahead of the visible song rows. */
+@Composable
+private fun PrefetchSongCovers(state: LazyListState, songs: List<YosMediaItem>) {
+    val context = LocalContext.current
+    LaunchedEffect(state, songs, context) {
+        var previousFirst = -1
+        snapshotFlow {
+            val layout = state.layoutInfo
+            // Title adds one trailing navbar item. The number of heading rows varies by orientation.
+            val start = layout.totalItemsCount - songs.size - 1
+            val visible = layout.visibleItemsInfo
+            if (start < 0 || visible.isEmpty()) null else
+                (visible.first().index - start)..(visible.last().index - start)
+        }.collectLatest { visible ->
+            if (visible == null) return@collectLatest
+            val backward = previousFirst >= 0 && visible.first < previousFirst
+            previousFirst = visible.first
+            for (distance in 1..6) {
+                val index = if (backward) visible.first - distance else visible.last + distance
+                val thumb = songs.getOrNull(index)?.thumb ?: continue
+                prefetchSongThumbnail(context, thumb)
+            }
+        }
+    }
+}
+
 private fun List<YosMediaItem>.sortX(sortValue: Int, descending: Boolean): List<YosMediaItem> {
     // 「保持原始顺序」：不参与字段排序，仅按需整体反转（如「最近播放」默认已是时间倒序，
     // 反转即改为正序），用于没有可比较字段、顺序本身就是意义所在的列表
     if (sortValue == SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal) {
         return if (descending) this.reversed() else this
     }
-    return this.sortedBy { song ->
-        when (sortValue) {
+    // Compute each key once. Comparisons must not split artist strings, run
+    // pinyin conversion or acquire the play-count lock repeatedly.
+    val counts = if (sortValue == SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal)
+        MusicLibrary.getPlayCountSnapshot() else emptyMap()
+    val keyed = map { song ->
+        val key = when (sortValue) {
             SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal -> Pinyin.toPinyin(
                 (song.title ?: defaultTitle).firstOrNull() ?: ' '
             )
@@ -429,14 +464,10 @@ private fun List<YosMediaItem>.sortX(sortValue: Int, descending: Boolean): List<
             SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal -> song.modifiedDate ?: 0
             SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal -> song.addDate ?: 0
             SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> Pinyin.toPinyin((song.album?.firstOrNull()) ?: ' ')
-            SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal -> MusicLibrary.getPlayCount(song.uri)
+            SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal -> counts[song.uri?.toString()] ?: 0
             else -> Pinyin.toPinyin((song.title ?: defaultTitle).firstOrNull() ?: ' ')
         }.toString()
-    }.let {
-        if (descending) {
-            it.reversed()
-        } else {
-            it
-        }
-    }
+        key to song
+    }.sortedBy { it.first }
+    return (if (descending) keyed.asReversed() else keyed).map { it.second }
 }

@@ -168,21 +168,19 @@ object MediaController {
         return p.isPlaying && YosPlaybackService.instance?.isPlaybackStalled != true
     }
 
-    internal fun playbackProgress(): PlaybackProgressSnapshot {
+    internal fun playbackProgress(bufferedFraction: Double? = null): PlaybackProgressSnapshot {
         val live = livePlayer()?.takeIf { it.currentMediaItem != null }
         val song = musicPlaying.value
         val restored = restoredPlayStatus.value?.takeIf { it.music?.uri == song?.uri }
-        val uriStr = song?.uri?.toString()
         val duration = live?.duration?.takeIf { it > 0L } ?: song?.duration ?: 0L
-        val bufferedMs = uriStr?.takeIf { RemoteUri.parseServerId(it) != null }?.let { key ->
-            val contentLength = YosPlaybackService.cachedContentLength(key)
-            if (contentLength > 0L && duration > 0L) {
-                val cachedBytes = YosPlaybackService.cachedDisplayBytes(key, contentLength)
-                ((cachedBytes.toDouble() / contentLength.toDouble()) * duration).toLong()
-            } else live?.bufferedPosition
+        val remote = RemoteUri.isRemoteScheme(song?.uri?.scheme)
+        val bufferedMs = when {
+            !remote -> null
+            bufferedFraction != null && duration > 0L -> (bufferedFraction * duration).toLong()
+            else -> live?.bufferedPosition
         }
         return playbackProgressSnapshot(
-            live?.currentPosition, live?.duration, restored?.position ?: 0L, song?.duration ?: 0L,
+            live?.currentPosition, duration, restored?.position ?: 0L, song?.duration ?: 0L,
             playerBufferedPositionMs = bufferedMs
         )
     }

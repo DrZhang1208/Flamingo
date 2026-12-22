@@ -379,27 +379,22 @@ fun HomeNav(
                 val mode = activeTransitionMode
                 if (outgoingPlaceable != null && dir != 0) {
                     if (mode == TabTransitionMode.FADE) {
-                        val (outAlpha, inAlpha) = MainTabIndex.computeFadeAlphas(slideProgress.value)
+                        // Keep placement stable. Only the incoming layer changes during a fade.
                         outgoingPlaceable.placeWithLayer(0, 0) {
                             translationX = 0f
-                            alpha = outAlpha
-                        }
-                        incomingPlaceable?.placeWithLayer(0, 0) {
-                            translationX = 0f
-                            alpha = inAlpha
-                        }
-                    } else {
-                        val (outX, inX) = MainTabIndex.computeLockedOffsets(
-                            widthPx = width,
-                            direction = dir,
-                            progress = slideProgress.value
-                        )
-                        outgoingPlaceable.placeWithLayer(0, 0) {
-                            translationX = outX
                             alpha = 1f
                         }
                         incomingPlaceable?.placeWithLayer(0, 0) {
-                            translationX = inX
+                            translationX = 0f
+                            alpha = slideProgress.value.coerceIn(0f, 1f)
+                        }
+                    } else {
+                        outgoingPlaceable.placeWithLayer(0, 0) {
+                            translationX = -dir * slideProgress.value.coerceIn(0f, 1f) * width
+                            alpha = 1f
+                        }
+                        incomingPlaceable?.placeWithLayer(0, 0) {
+                            translationX = dir * (1f - slideProgress.value.coerceIn(0f, 1f)) * width
                             alpha = 1f
                         }
                     }

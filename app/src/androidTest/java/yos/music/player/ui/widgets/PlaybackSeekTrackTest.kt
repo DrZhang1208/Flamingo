@@ -31,8 +31,8 @@ class PlaybackSeekTrackTest {
     private fun showTrack() {
         compose.setContent {
             Box(Modifier.fillMaxWidth().height(380.dp).testTag("surface")) {
-                PlaybackSeekTrack("track", { position.floatValue }, { 180_000L }, { live.floatValue }, dragging.value,
-                    { it.y >= cancelTop.floatValue },
+                PlaybackSeekTrack("track", { position.floatValue }, { 180_000L }, { live.floatValue },
+                    dragging = dragging.value, cancelAreaContains = { it.y >= cancelTop.floatValue },
                     onStart = { dragging.value = true },
                     onPreview = { preview, cancel ->
                         cancelled.value = cancel

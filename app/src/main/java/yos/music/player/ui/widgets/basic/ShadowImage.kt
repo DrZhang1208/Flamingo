@@ -16,6 +16,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import yos.music.player.R
@@ -101,6 +104,27 @@ fun ShadowImage(
     )
 }
 
+private fun artworkCacheKey(data: Any?, quality: ImageQuality) = "${data}_${quality.name}"
+
+/** Reuse the exact LOW thumbnail key without starting any remote requests. */
+internal suspend fun prefetchSongThumbnail(context: android.content.Context, uri: android.net.Uri) {
+    if (uri.scheme != "content" && uri.scheme != "file") return
+    val loader = context.imageLoader
+    val key = artworkCacheKey(uri, ImageQuality.LOW)
+    if (loader.memoryCache?.get(MemoryCache.Key(key)) != null) return
+    loader.execute(
+        ImageRequest.Builder(context)
+            .data(uri)
+            .memoryCacheKey(key)
+            .size(getSizeFromQuality(ImageQuality.LOW))
+            .precision(Precision.INEXACT)
+            .scale(coil.size.Scale.FILL)
+            .allowHardware(true)
+            .networkCachePolicy(CachePolicy.DISABLED)
+            .build()
+    )
+}
+
 @Composable
 fun ShadowImageWithCache(
     dataLambda: () -> Any?,
@@ -116,7 +140,7 @@ fun ShadowImageWithCache(
     val shape = remember(cornerRadius) { YosRoundedCornerShape(cornerRadius) }
     val url = dataLambda()
     val request = remember(context, url, imageQuality) {
-        val cacheKey = "${url}_${imageQuality.name}"
+        val cacheKey = artworkCacheKey(url, imageQuality)
         ImageRequest.Builder(context)
             .data(data = url)
             .error(R.drawable.placeholder_music_default_artwork)

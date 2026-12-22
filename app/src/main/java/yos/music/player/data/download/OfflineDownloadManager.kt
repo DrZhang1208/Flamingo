@@ -85,7 +85,7 @@ object OfflineDownloadManager {
             engine = newEngine
             scope.launch {
                 runCatching { repo.reconcileOnStartup() }
-                refreshOfflineSnapshots()
+                // StateFlow emits the current completed set on collection, including at startup.
                 registerNetworkMonitor(appCtx, newEngine)
                 repo.completedUris.collect {
                     refreshOfflineSnapshots()

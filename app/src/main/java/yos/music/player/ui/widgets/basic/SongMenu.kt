@@ -107,8 +107,6 @@ fun SongMenuIcon(
     val menuController = rememberFloatingPopupMenuController()
     // 跨页保留：新建歌单的输入内容在页间切换时不丢（工厂需要 MutableState 引用）
     val newPlaylistName = remember { mutableStateOf("") }
-    val artists = remember(music) { music.artistsList ?: emptyList() }
-    val hasMultipleArtists = artists.size > 1
 
     val context = LocalContext.current
     // 横屏挖孔让位：列表行（含横向滚动条目）全宽，仅菜单按钮缩进，
@@ -131,6 +129,8 @@ fun SongMenuIcon(
     )
 
     if (showMenu) {
+        val artists = remember(music.artists) { music.artistsList ?: emptyList() }
+        val hasMultipleArtists = artists.size > 1
         val songUriKey = music.uri?.toString()
         val downloadRecordFlow = remember(music.serverId, songUriKey) {
             if (music.serverId == null || songUriKey == null) {

@@ -17,7 +17,7 @@ class PlaybackProgressTrackTest {
             for (progress in listOf(0f, 0.0001f, 0.004f, 0.008f, 0.02f, 0.1f, 1f)) {
                 val bitmap = Bitmap.createBitmap(300, height, Bitmap.Config.ARGB_8888)
                 CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap.asImageBitmap()),
-                    Size(300f, height.toFloat())) { drawPlaybackProgress(progress) }
+                    Size(300f, height.toFloat())) { drawPlaybackProgress(progress, barHeightPx = height.toFloat()) }
                 var left = 300; var right = -1; var top = height; var bottom = -1
                 for (y in 0 until height) for (x in 0 until 300) {
                     if (android.graphics.Color.alpha(bitmap.getPixel(x,y)) > 200) {

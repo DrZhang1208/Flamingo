@@ -13,10 +13,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,10 +45,12 @@ fun MusicList(
     isDownloaded: Boolean = false,
     itemClick: () -> Unit
 ) {
-    val isPlaying = MediaController.musicPlaying.value?.uri == music.uri
+    val isPlaying by remember(music.uri) {
+        derivedStateOf { MediaController.musicPlaying.value?.uri == music.uri }
+    }
     val highlightColor = MaterialTheme.colorScheme.primary
     val normalColor = Color.Black withNight Color.White
-    val subtitleText = remember(music.artistsName, music.album) {
+    val subtitleText = remember(music.artists, music.album) {
         buildString {
             append(music.artistsName ?: defaultArtistsName)
             music.album?.let { append(" · $it") }
@@ -88,7 +91,6 @@ fun MusicList(
                 Text(
                     text = subtitleText,
                     modifier = Modifier
-                        .alpha(0.5f)
                         .then(
                             if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
                             else Modifier
@@ -96,7 +98,8 @@ fun MusicList(
                     maxLines = 1,
                     overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
                     fontSize = 13.sp, lineHeight = 13.sp,
-                    color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor
+                    color = if (isPlaying) highlightColor.copy(alpha = 0.35f)
+                        else normalColor.copy(alpha = normalColor.alpha * 0.5f)
                 )
             }
         }

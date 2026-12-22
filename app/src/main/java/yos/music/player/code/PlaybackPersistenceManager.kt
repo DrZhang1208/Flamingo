@@ -20,6 +20,7 @@ import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toYosMediaItem
 import yos.music.player.data.libraries.PlayListV1
 import yos.music.player.data.libraries.PlayStatus
+import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.toUriStrings
 
 /**
@@ -32,8 +33,12 @@ internal class PlaybackPersistenceManager(
 ) {
     private data class PlaybackPersistenceSnapshot(
         val status: PlayStatus,
-        val playList: PlayListV1
-    )
+        val playing: List<YosMediaItem>,
+        val source: List<YosMediaItem>?
+    ) {
+        // Only full saves need a library scan. Build its URI list on the IO dispatcher.
+        fun playList() = PlayListV1(MediaController.mainMusicList.toUriStrings(), playing, source)
+    }
 
     private var saveJob: Job? = null
     private var pendingSaveIncludesPlaylist: Boolean = false
@@ -57,11 +62,10 @@ internal class PlaybackPersistenceManager(
         )
         val shuffle = shuffleEnabled.value
         val repeat = runCatching { player.repeatMode }.getOrDefault(Player.REPEAT_MODE_ALL)
-        val mainListUris = MediaController.mainMusicList.toUriStrings()
-        val srcList = sourceMusicList
         return PlaybackPersistenceSnapshot(
             status = PlayStatus(music, pos, shuffle, repeat),
-            playList = PlayListV1(mainListUris, playlist ?: listOf(music), srcList)
+            playing = playlist ?: listOf(music),
+            source = sourceMusicList
         )
     }
 
@@ -91,7 +95,7 @@ internal class PlaybackPersistenceManager(
                 ) {
                     MusicLibrary.updatePlayStatus(snapshot.status)
                     if (saveList) {
-                        MusicLibrary.updatePlayList(snapshot.playList)
+                        MusicLibrary.updatePlayList(snapshot.playList())
                     }
                 }
             }
@@ -107,7 +111,7 @@ internal class PlaybackPersistenceManager(
                 onFailure = { Log.e("Flamingo", "播放状态保存失败", it) }
             ) {
                 MusicLibrary.updatePlayStatus(snapshot.status)
-                MusicLibrary.updatePlayList(snapshot.playList)
+                MusicLibrary.updatePlayList(snapshot.playList())
             }
         }
     }
