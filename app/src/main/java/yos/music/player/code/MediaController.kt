@@ -66,9 +66,6 @@ object MediaController {
     /** 全局 UI 刷新计数器——扫描器/播放回调更新标签/歌词/封面后自增 */
     @Volatile var uiRefreshTrigger = 0
 
-    /** 当前正在追踪播放次数的歌曲 URI（切歌时重置，过半后计数并清空） */
-    internal var countingUri: String? = null
-
     /** 应用层随机播放标志。ExoPlayer 始终工作在顺序模式。 */
     @Stable
     var shuffleEnabled = mutableStateOf(false)
@@ -117,13 +114,13 @@ object MediaController {
                 playingMusicList.value = listOf(first)
                 mediaControl?.shuffleModeEnabled = false
                 mediaControl?.repeatMode = REPEAT_MODE_OFF
+                YosPlaybackService.instance?.beginPlayCount(first.uri)
                 mediaControl?.setMediaItems(listOf(item), 0, 0L)
                 mediaControl?.prepare()
                 mediaControl?.fadePlay()
                 musicPlaying.value = first
                 mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
             }
-            countingUri = first.uri?.toString()
             syncState()
         }
     }
@@ -147,13 +144,13 @@ object MediaController {
                 val next = pickNextWanderTrack(musicPlaying.value?.uri?.toString()) ?: return@withLock
                 next.uri?.toString()?.let { wanderPlayedUris.add(it) }
                 val mc = mediaControl ?: return@withLock
+                YosPlaybackService.instance?.beginPlayCount(next.uri)
                 mc.addMediaItem(next.toMediaItem())
                 if (mc.mediaItemCount > 1) mc.removeMediaItem(0)
                 mc.prepare()
                 mc.fadePlay()
                 playingMusicList.value = listOf(next)
                 sourceMusicList = listOf(next)
-                countingUri = next.uri?.toString()
                 musicPlaying.value = next
                 syncState()
             }
@@ -192,14 +189,15 @@ object MediaController {
         shuffleModeEnabled: Boolean = false,
         repeatMode: Int = REPEAT_MODE_ALL,
         play: Boolean = true,
-        sourceList: List<YosMediaItem>? = null
+        sourceList: List<YosMediaItem>? = null,
+        restoredPlayCounted: Boolean? = null
     ) {
         prepareMutex.withLock {
             if (!play && withContext(Dispatchers.Main) { (mediaControl?.mediaItemCount ?: 0) > 0 }) return@withLock
             wanderMode.value = false
             shuffleEnabled.value = shuffleModeEnabled
 
-            if (thisMusicList != playingMusicList.value) {
+            if (!play || thisMusicList != playingMusicList.value) {
                 val playbackList: List<YosMediaItem>
                 val actualSourceList: List<YosMediaItem>
 
@@ -228,6 +226,9 @@ object MediaController {
                 withContext(Dispatchers.Main) {
                     playingMusicList.value = playbackList
                     mediaControl?.shuffleModeEnabled = false
+                    YosPlaybackService.instance?.beginPlayCount(
+                        music.uri, position, if (play) false else restoredPlayCounted
+                    )
                     mediaControl?.setMediaItems(itemList, startIndex, position)
                     mediaControl?.prepare()
                 }
@@ -260,6 +261,8 @@ object MediaController {
                 val index = thisMusicList.indexOfFirst { it.uri == music.uri }
                 withContext(Dispatchers.Main) {
                     val mc = mediaControl
+                    // Selecting the current item again may only emit a seek.
+                    if (mc != null) YosPlaybackService.instance?.beginPlayCount(music.uri)
                     if (mc != null && index in 0 until mc.mediaItemCount) {
                         mc.seekToDefaultPosition(index)
                         mc.fadePlay()

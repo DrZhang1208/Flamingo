@@ -25,7 +25,9 @@ data class PlayStatus(
     val music: YosMediaItem?,
     val position: Long,
     val shuffleModeEnabled: Boolean,
-    val repeatMode: Int
+    val repeatMode: Int,
+    // null for sessions saved before the per-play counter was persisted.
+    val playCounted: Boolean? = null
 ) : Parcelable
 
 @Parcelize

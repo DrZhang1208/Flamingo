@@ -90,6 +90,7 @@ class YosPlaybackService : MediaSessionService() {
 
     private lateinit var cacheManager: RemoteTrackCacheManager
     private lateinit var persistenceManager: PlaybackPersistenceManager
+    private val playCounts = PlaybackCountTracker()
     private lateinit var networkRecovery: PlaybackNetworkRecovery
     private lateinit var metadataSync: RemoteTrackMetadataSync
 
@@ -117,6 +118,24 @@ class YosPlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     fun updateAudioFocusHandling(enabled: Boolean) {
         focusPlayer?.let { it.setAudioAttributes(it.audioAttributes, enabled) }
+    }
+
+    internal fun beginPlayCount(uri: Uri?, positionMs: Long = 0L, counted: Boolean? = false) {
+        if (uri != null) playCounts.restore(uri.toString(), positionMs, counted)
+    }
+
+    private fun countPlayIfDue(player: Player, uri: Uri): Boolean {
+        val due = playCounts.takePlay(
+            track = uri.toString(),
+            positionMs = player.currentPosition,
+            durationMs = player.duration,
+            playing = player.isPlaying && !FadeExo.isPausePending
+        )
+        if (due && SettingsLibrary.ListenHistory) {
+            MusicLibrary.incrementPlayCount(uri)
+            ListenStatsLibrary.onValidPlay(uri.toString())
+        }
+        return due
     }
 
     fun saveDataNow() {
@@ -261,7 +280,8 @@ class YosPlaybackService : MediaSessionService() {
         )
         persistenceManager = PlaybackPersistenceManager(
             serviceScope = serviceScope,
-            playerProvider = { mediaSession?.player ?: mediaControl }
+            playerProvider = { mediaSession?.player ?: mediaControl },
+            playCounts = playCounts
         )
         networkRecovery = PlaybackNetworkRecovery(
             context = this,
@@ -331,12 +351,13 @@ class YosPlaybackService : MediaSessionService() {
             var persistTicks = 0
             while (isActive) {
                 delay(1000)
-                val uri = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: continue
+                val uri = player.currentMediaItem?.localConfiguration?.uri ?: continue
                 if (!player.isPlaying || FadeExo.isPausePending) continue
                 if (SettingsLibrary.ListenHistory) {
-                    ListenStatsLibrary.addListenDuration(uri, 1000L)
+                    ListenStatsLibrary.addListenDuration(uri.toString(), 1000L)
                 }
-                if (++persistTicks >= 5) {
+                // Crossing halfway during uninterrupted playback emits no Media3 event.
+                if (countPlayIfDue(player, uri) || ++persistTicks >= 5) {
                     persistTicks = 0
                     persistenceManager.saveStatusOnlyAsync(delayMs = 0)
                 }
@@ -581,20 +602,6 @@ class YosPlaybackService : MediaSessionService() {
                 }
             }
 
-            val counting = MediaController.countingUri
-            if (counting != null) {
-                val duration = player.duration
-                val position = player.currentPosition
-                if (duration > 0 && position >= duration / 2) {
-                    val uri = player.currentMediaItem?.localConfiguration?.uri
-                    if (uri != null && SettingsLibrary.ListenHistory) {
-                        MusicLibrary.incrementPlayCount(uri)
-                        ListenStatsLibrary.onValidPlay(uri.toString())
-                    }
-                    MediaController.countingUri = null
-                }
-            }
-
             if (events.containsAny(
                     Player.EVENT_PLAY_WHEN_READY_CHANGED,
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
@@ -607,12 +614,21 @@ class YosPlaybackService : MediaSessionService() {
             } else if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
                 persistenceManager.saveStatusOnlyAsync(delayMs = 300)
             }
+            val uri = player.currentMediaItem?.localConfiguration?.uri
+            if (uri != null && countPlayIfDue(player, uri)) {
+                // Flush the count marker now, retaining any pending queue save.
+                persistenceManager.saveStatusOnlyAsync()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             cacheManager.onTrackChanged()
             networkRecovery.onTrackChanged()
             val newUri = mediaItem?.localConfiguration?.uri?.toString()
+            playCounts.onTransition(
+                newUri,
+                playlistChanged = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+            )
             RemoteRetryManager.onTrackChanged(newUri)
             SleepTimerManager.onTrackChanged(newUri, reason)
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {

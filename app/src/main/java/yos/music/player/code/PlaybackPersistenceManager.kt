@@ -29,7 +29,8 @@ import yos.music.player.data.libraries.toUriStrings
  */
 internal class PlaybackPersistenceManager(
     private val serviceScope: CoroutineScope,
-    private val playerProvider: () -> Player?
+    private val playerProvider: () -> Player?,
+    private val playCounts: PlaybackCountTracker
 ) {
     private data class PlaybackPersistenceSnapshot(
         val status: PlayStatus,
@@ -55,15 +56,22 @@ internal class PlaybackPersistenceManager(
             fallbackItem = currentItem.toYosMediaItem()
         ) ?: return null
         val duration = player.duration.takeIf { it > 0L } ?: music.duration
+        val rawPosition = player.currentPosition
         val pos = sanitizePersistedPositionMs(
-            positionMs = player.currentPosition,
+            positionMs = rawPosition,
             durationMs = duration,
             playbackState = player.playbackState
         )
+        // A completed track is restored at the beginning as a new playback.
+        val playCounted = if (pos == 0L && (rawPosition > 0L || player.playbackState == Player.STATE_ENDED)) {
+            false
+        } else {
+            playCounts.countedFor(playerUri, duration)
+        }
         val shuffle = shuffleEnabled.value
         val repeat = runCatching { player.repeatMode }.getOrDefault(Player.REPEAT_MODE_ALL)
         return PlaybackPersistenceSnapshot(
-            status = PlayStatus(music, pos, shuffle, repeat),
+            status = PlayStatus(music, pos, shuffle, repeat, playCounted),
             playing = playlist ?: listOf(music),
             source = sourceMusicList
         )

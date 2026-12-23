@@ -307,7 +307,6 @@ internal class RemoteTrackMetadataSync(
     fun handleTrackTransition(mediaItem: MediaItem) {
         tagExtractJob?.cancel()
         val yosItem = mediaItem.toYosMediaItem()
-        MediaController.countingUri = yosItem.uri?.toString()
         if (yosItem.serverId != null) {
             val rawUri = yosItem.uri?.toString() ?: ""
             val localFile = OfflineDownloadManager.getDownloadedFile(rawUri)

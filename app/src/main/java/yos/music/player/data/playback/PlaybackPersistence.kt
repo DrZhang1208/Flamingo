@@ -84,6 +84,7 @@ class RoomPlaybackPersistence(context: Context) : PlaybackPersistence {
                     positionMs = status.position.coerceAtLeast(0L),
                     shuffleEnabled = status.shuffleModeEnabled,
                     repeatMode = status.repeatMode,
+                    playCounted = status.playCounted,
                     updatedAt = System.currentTimeMillis()
                 )
             )
@@ -98,7 +99,7 @@ class RoomPlaybackPersistence(context: Context) : PlaybackPersistence {
         val music = state.currentStorageKey
             ?.let { dao.getSongs(listOf(it)).firstOrNull() }
             ?.let(::decodeSong)
-        return PlayStatus(music, state.positionMs, state.shuffleEnabled, state.repeatMode)
+        return PlayStatus(music, state.positionMs, state.shuffleEnabled, state.repeatMode, state.playCounted)
     }
 
     private suspend fun migrateLegacyPlayListIfNeeded() = migrationMutex.withLock {

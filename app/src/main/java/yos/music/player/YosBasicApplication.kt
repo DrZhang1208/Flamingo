@@ -212,7 +212,9 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                             yos.music.player.code.MediaController.prepare(
                                 savedMusic, queue, safePosition,
                                 playStatusData.shuffleModeEnabled, playStatusData.repeatMode,
-                                false, playListData.sourceMusicList
+                                play = false,
+                                sourceList = playListData.sourceMusicList,
+                                restoredPlayCounted = playStatusData.playCounted
                             )
                             // 漫游中断重启的恢复：漫游时持久化的播放/来源列表都只剩当前一首，
                             // 而主列表仍是完整资料库——据此还原漫游模式，播完继续随机接续

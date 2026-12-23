@@ -36,7 +36,8 @@ data class PlaybackStateEntity(
     val positionMs: Long,
     val shuffleEnabled: Boolean,
     val repeatMode: Int,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val playCounted: Boolean? = null
 ) {
     companion object {
         const val SINGLETON_ID = 1
