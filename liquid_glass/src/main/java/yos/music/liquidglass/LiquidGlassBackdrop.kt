@@ -1,6 +1,7 @@
 package yos.music.liquidglass
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toIntSize
@@ -33,7 +35,8 @@ import androidx.compose.ui.unit.toIntSize
  */
 @Stable
 class LiquidGlassBackdropState internal constructor(
-    internal val graphicsLayer: GraphicsLayer
+    internal val graphicsLayer: GraphicsLayer,
+    internal val sharedFrost: SharedBackdropFrost? = null
 ) {
     internal var sourceCoordinates: LayoutCoordinates? = null
     internal var sourcePositionInRoot: Offset = Offset.Zero
@@ -97,13 +100,20 @@ class LiquidGlassBackdropState internal constructor(
 
 @Composable
 fun rememberLiquidGlassBackdropState(
-    compositingStrategy: CompositingStrategy = CompositingStrategy.Auto
+    compositingStrategy: CompositingStrategy = CompositingStrategy.Auto,
+    sharedStyle: LiquidGlassStyle? = null
 ): LiquidGlassBackdropState {
     val graphicsLayer = rememberGraphicsLayer()
     if (graphicsLayer.compositingStrategy != compositingStrategy) {
         graphicsLayer.compositingStrategy = compositingStrategy
     }
-    return remember(graphicsLayer) { LiquidGlassBackdropState(graphicsLayer) }
+    val frost = if (sharedStyle != null) {
+        val context = LocalGraphicsContext.current
+        val cache = remember(sharedStyle, context) { SharedBackdropFrost(sharedStyle, context) }
+        DisposableEffect(cache) { onDispose(cache::release) }
+        cache
+    } else null
+    return remember(graphicsLayer, frost) { LiquidGlassBackdropState(graphicsLayer, frost) }
 }
 
 /**

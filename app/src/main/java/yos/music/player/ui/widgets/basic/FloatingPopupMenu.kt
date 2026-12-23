@@ -24,13 +24,13 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -117,6 +118,7 @@ import yos.music.liquidglass.computeFloatingMenuPlacement
 import yos.music.liquidglass.computePopupMotionFrame
 import yos.music.liquidglass.computeTransformedCardBoundsInRoot
 import yos.music.player.code.utils.others.Vibrator
+import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import kotlin.math.abs
@@ -512,9 +514,6 @@ private class PopupElasticController {
     val pullX = RetargetableSpring(0f, restThreshold = 0.1f)
     val pullY = RetargetableSpring(0f, restThreshold = 0.1f)
 
-    var isActive by mutableStateOf(false)
-        private set
-
     private var pointerDown = false
     private var releasingLift = false
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
@@ -527,22 +526,7 @@ private class PopupElasticController {
     }
 
     private fun wake() {
-        syncActiveFlag()
         wakeChannel.trySend(Unit)
-    }
-
-    private fun syncActiveFlag() {
-        val activeNow = pointerDown ||
-            releasingLift ||
-            lift.isActive ||
-            pullX.isActive ||
-            pullY.isActive ||
-            abs(lift.value) > 1e-3f ||
-            abs(pullX.value) > 0.1f ||
-            abs(pullY.value) > 0.1f
-        if (isActive != activeNow) {
-            isActive = activeNow
-        }
     }
 
     fun onPress() {
@@ -585,7 +569,6 @@ private class PopupElasticController {
             releasingLift = false
             lift.springTo(0f, ElasticPressReleaseSpring)
         }
-        syncActiveFlag()
     }
 }
 
@@ -663,6 +646,7 @@ private fun FloatingPopupMenuOverlayContent(
     val progress = remember { Animatable(0f) }
     var dismissing by remember { mutableStateOf(false) }
     val currentDismissing by rememberUpdatedState(dismissing)
+    TrackTransition { dismissing || progress.isRunning || progress.value != 1f }
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
     var hasMeasured by remember { mutableStateOf(false) }
     var containerOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -937,7 +921,7 @@ private fun FloatingPopupMenuOverlayContent(
         val glassLegibilityTint = if (isDark) Color(0x4218181C) else Color(0x52FFFFFF)
         val foregroundColor = if (isDark) Color.White else Color(0xFF141416)
 
-        val targetCaptureBounds = remember(hasMeasured, containerOrigin, placement.offset, menuSize) {
+        val restBounds = remember(hasMeasured, containerOrigin, placement.offset, menuSize) {
             if (!hasMeasured || menuSize.width <= 0 || menuSize.height <= 0) {
                 null
             } else {
@@ -947,11 +931,12 @@ private fun FloatingPopupMenuOverlayContent(
             }
         }
         val bloomOvershootMarginPx = with(density) { 16.dp.toPx() }
-        val holdCaptureBounds = remember(targetCaptureBounds, elasticMaxGrowthPx, bloomOvershootMarginPx) {
-            targetCaptureBounds?.let { computeElasticHoldBoundsInRoot(it, elasticMaxGrowthPx, bloomOvershootMarginPx) }
+        // Cache the blur in screen space. Only sample the part under this frame's transformed card.
+        val holdCaptureBounds = remember(restBounds, elasticMaxGrowthPx, bloomOvershootMarginPx) {
+            restBounds?.let { computeElasticHoldBoundsInRoot(it, elasticMaxGrowthPx, bloomOvershootMarginPx) }
         }
-        val liveCardBoundsProvider = remember(targetCaptureBounds, placement.transformOrigin, elasticMaxGrowthPx) {
-            val rest = targetCaptureBounds ?: return@remember null
+        val liveCardBoundsProvider = remember(restBounds, placement.transformOrigin, elasticMaxGrowthPx) {
+            val rest = restBounds ?: return@remember null
             val bloomOrigin = placement.transformOrigin
             {
                 val (bloomScale, _) = computePopupMotionFrame(progress.value, currentDismissing)
@@ -974,7 +959,8 @@ private fun FloatingPopupMenuOverlayContent(
 
         Box(
             modifier = Modifier
-                .offset {
+                .align(AbsoluteAlignment.TopLeft)
+                .absoluteOffset {
                     if (hasMeasured) placement.offset else IntOffset(-10000, -10000)
                 }
                 .onSizeChanged {
@@ -1102,7 +1088,6 @@ private fun FloatingPopupMenuOverlayContent(
                     onClick = {}
                 )
         ) {
-            val isElasticActive = elastic.isActive
             LiquidGlassFloatingCard(
                 backdrop = backdrop,
                 glassCaptureActive = hasMeasured,
@@ -1114,11 +1099,9 @@ private fun FloatingPopupMenuOverlayContent(
                 fallbackColor = fallbackSurface,
                 glassOverlayTint = glassLegibilityTint,
                 elasticPressScale = 1f,
-                repositionKey = targetCaptureBounds,
-                freezeTransformCapture = !isElasticActive,
-                fixedCaptureBoundsInRoot = if (isElasticActive) null else targetCaptureBounds,
+                repositionKey = restBounds,
                 holdBoundsInRoot = holdCaptureBounds,
-                liveBoundsInRootProvider = if (isElasticActive) liveCardBoundsProvider else null,
+                liveBoundsInRootProvider = liveCardBoundsProvider,
                 modifier = Modifier
                     .widthIn(min = minCardWidth, max = maxCardWidth)
                     .heightIn(max = maxCardHeight)

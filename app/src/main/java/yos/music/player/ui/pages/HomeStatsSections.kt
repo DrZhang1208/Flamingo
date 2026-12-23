@@ -24,10 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -72,6 +70,7 @@ import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.UI
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isLandscape
@@ -403,8 +402,7 @@ fun HomeRecentSongsSection(navController: NavController, stats: ListenStatsUiDat
         // 避免滑到不足 3 行的尾列时 LazyRow 高度塌陷导致下方区块跳动。
         val maxRows = songs.size.coerceAtMost(3)
         val gridHeight = rowHeight * maxRows + rowSpacing * (maxRows - 1)
-        val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 3) }
-        val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
+        val listState = rememberTransitionListState(nestedCount = 3)
         val startPadding = rememberAdaptive(20)
         BoxWithConstraints(
             Modifier

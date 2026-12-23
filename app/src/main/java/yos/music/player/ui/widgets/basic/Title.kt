@@ -41,8 +41,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.rememberLazyListState
+import yos.music.player.ui.rememberTransitionGridState
+import yos.music.player.ui.rememberTransitionListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -110,7 +110,7 @@ fun Title(
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     bottomPadding: Dp = 134.dp,
     showLargeTitle: Boolean = true,
-    state: LazyListState = rememberLazyListState(),
+    state: LazyListState = rememberTransitionListState(),
     content: LazyListScope.() -> Unit
 ) =
     BaseTitle(
@@ -136,7 +136,7 @@ fun TitleWithLazyVerticalGrid(
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     columns: () -> Int = { 2 },
-    state: LazyGridState = rememberLazyGridState(),
+    state: LazyGridState = rememberTransitionGridState(),
     content: LazyGridScope.() -> Unit
 ) =
     BaseTitle(
@@ -178,7 +178,7 @@ private fun BaseTitle(
             rightIcon = rightIcon,
             onRightIcon = onRightIcon,
             rightBarIcon = rightBarIcon,
-            state = gridState ?: rememberLazyGridState(),
+            state = gridState ?: rememberTransitionGridState(),
             columns = columns,
             showLargeTitle = effectiveShowLargeTitle,
             content = content as LazyGridScope.() -> Unit
@@ -191,7 +191,7 @@ private fun BaseTitle(
             rightIcon = rightIcon,
             onRightIcon = onRightIcon,
             rightBarIcon = rightBarIcon,
-            state = listState ?: rememberLazyListState(),
+            state = listState ?: rememberTransitionListState(),
             bottomPadding = bottomPadding,
             showLargeTitle = effectiveShowLargeTitle,
             content = content as LazyListScope.() -> Unit

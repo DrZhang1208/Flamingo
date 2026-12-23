@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +37,7 @@ import yos.music.player.data.libraries.AlbumSort
 import yos.music.player.data.libraries.albumLibraryEntries
 import yos.music.player.data.libraries.sortAlbums
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.ui.rememberTransitionGridState
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.objects.LibraryObject
@@ -81,7 +81,7 @@ fun LocalAlbums(
                 }
             }
         }
-        val listState = rememberLazyGridState()
+        val listState = rememberTransitionGridState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
         val sortAnchor = remember { mutableStateOf(Rect.Zero) }

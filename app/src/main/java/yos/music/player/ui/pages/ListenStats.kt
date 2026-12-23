@@ -28,10 +28,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -90,6 +88,7 @@ import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.UI
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isLandscape
@@ -648,8 +647,7 @@ private fun TopSongRow(entry: TopSongEntry, rank: Int, queue: List<YosMediaItem>
 private fun TopArtistRow(navController: NavController, artists: List<TopArtistEntry>) {
     val itemWidth = rememberAdaptive(82)
     val avatarDiameter = rememberAdaptive(76)
-    val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
-    val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
+    val listState = rememberTransitionListState(nestedCount = 4)
     LazyRow(
         state = listState,
         contentPadding = PaddingValues(horizontal = 20.dp),
@@ -754,8 +752,7 @@ internal fun TopAlbumRow(
     topPadding: Dp = 0.dp
 ) {
     val cardWidth = rememberAdaptive(140)
-    val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
-    val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
+    val listState = rememberTransitionListState(nestedCount = 4)
     LazyRow(
         state = listState,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding),

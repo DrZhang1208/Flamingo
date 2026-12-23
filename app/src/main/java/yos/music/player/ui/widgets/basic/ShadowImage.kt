@@ -1,5 +1,7 @@
 package yos.music.player.ui.widgets.basic
 
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -8,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -139,56 +142,75 @@ fun ShadowImageWithCache(
     val context = LocalContext.current
     val shape = remember(cornerRadius) { YosRoundedCornerShape(cornerRadius) }
     val url = dataLambda()
-    val request = remember(context, url, imageQuality) {
-        val cacheKey = artworkCacheKey(url, imageQuality)
-        ImageRequest.Builder(context)
-            .data(data = url)
-            .error(R.drawable.placeholder_music_default_artwork)
-            .placeholder(R.drawable.placeholder_music_default_artwork)
-            .fallback(R.drawable.placeholder_music_default_artwork)
-            .placeholderMemoryCacheKey(cacheKey)
-            .memoryCacheKey(cacheKey)
-            .allowHardware(true)
-            .crossfade(true)
-            .apply {
-                if (imageQuality != ImageQuality.RAW) {
-                    val size = getSizeFromQuality(imageQuality)
-                    this.size(size)
-                    if (imageQuality == ImageQuality.LOW) {
-                        this.precision(Precision.INEXACT)
-                    }
-                } else {
-                    this.precision(Precision.EXACT)
-                    this.size(coil.size.Size.ORIGINAL)
-                }
-            }
-            .build()
+    val cacheKey = remember(url, imageQuality) { artworkCacheKey(url, imageQuality) }
+    // Local thumbnails are prefetched with this exact size and key. A warm row
+    // can paint the bitmap immediately, without a new request or crossfade.
+    val thumbnail = remember(context, url, imageQuality) {
+        if (imageQuality == ImageQuality.LOW && url is Uri &&
+            (url.scheme == "file" || url.scheme == "content")
+        ) {
+            context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap
+                ?.takeUnless { it.isRecycled }?.asImageBitmap()
+        } else null
     }
-    AsyncImage(
-        model = request,
-        contentDescription = contentDescription.toString(),
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .dropShadow(shape, shadowAlpha, shadowType, shadowOverlay)
-            .graphicsLayer {
-                clip = true
-                this.shape = shape
+    val coverModifier = modifier
+        .fillMaxWidth()
+        .aspectRatio(1f)
+        .dropShadow(shape, shadowAlpha, shadowType, shadowOverlay)
+        .graphicsLayer {
+            clip = true
+            this.shape = shape
+        }
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val borderColor = Color.Gray.copy(alpha = 0.14f)
+            val borderStroke = Stroke(width = 1.dp.toPx())
+            onDrawWithContent {
+                drawContent()
+                drawOutline(
+                    outline = outline,
+                    color = borderColor,
+                    style = borderStroke
+                )
             }
-            .drawWithCache {
-                val outline = shape.createOutline(size, layoutDirection, this)
-                val borderColor = Color.Gray.copy(alpha = 0.14f)
-                val borderStroke = Stroke(width = 1.dp.toPx())
-                onDrawWithContent {
-                    drawContent()
-                    drawOutline(
-                        outline = outline,
-                        color = borderColor,
-                        style = borderStroke
-                    )
+        }
+    if (thumbnail != null) {
+        Image(
+            bitmap = thumbnail,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = coverModifier
+        )
+    } else {
+        val request = remember(context, url, imageQuality) {
+            ImageRequest.Builder(context)
+                .data(data = url)
+                .error(R.drawable.placeholder_music_default_artwork)
+                .placeholder(R.drawable.placeholder_music_default_artwork)
+                .fallback(R.drawable.placeholder_music_default_artwork)
+                .placeholderMemoryCacheKey(cacheKey)
+                .memoryCacheKey(cacheKey)
+                .allowHardware(true)
+                .crossfade(true)
+                .apply {
+                    if (imageQuality != ImageQuality.RAW) {
+                        val size = getSizeFromQuality(imageQuality)
+                        this.size(size)
+                        if (imageQuality == ImageQuality.LOW) {
+                            this.precision(Precision.INEXACT)
+                        }
+                    } else {
+                        this.precision(Precision.EXACT)
+                        this.size(coil.size.Size.ORIGINAL)
+                    }
                 }
-            }
-
-    )
+                .build()
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = coverModifier
+        )
+    }
 }

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -42,7 +44,8 @@ import yos.music.player.code.utils.lrc.YosLyricToken
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.NowPlayingLyricState
 import kotlin.coroutines.resume
-import kotlin.math.roundToInt
+import yos.music.player.ui.LocalTransitionWork
+import yos.music.player.ui.TransitionWork
 
 internal data class NativeLyricLayoutKey(
     val tokens: List<YosLyricToken>,
@@ -137,7 +140,8 @@ internal class NativeLyricWarmupHandle internal constructor(
     private val density: Density,
     private val direction: LayoutDirection,
     private val widthPx: Int,
-    private val wordByWord: Boolean
+    private val wordByWord: Boolean,
+    private val transitions: TransitionWork? = null
 ) {
     private var job: Job? = null
 
@@ -163,7 +167,7 @@ internal class NativeLyricWarmupHandle internal constructor(
     private suspend fun warmRow(row: NativeLyricDocumentRow) {
         for (line in listOf(row.line) + row.line.otherLrcEntries) {
             if (line.isCountdown) continue
-            awaitLyricIdle()
+            awaitLyricIdle(transitions)
             currentCoroutineContext().ensureActive()
             val staticText = row.staticText && line === row.line
             val tokens = if (staticText) nativeStaticDisplayTokens(line)
@@ -201,7 +205,14 @@ internal class NativeLyricWarmupHandle internal constructor(
     }
 }
 
-private suspend fun awaitLyricIdle() = suspendCancellableCoroutine { continuation ->
+private suspend fun awaitLyricIdle(transitions: TransitionWork?) {
+    do {
+        if (transitions?.moving == true) snapshotFlow { transitions.moving }.first { !it }
+        awaitIdleQueue()
+    } while (transitions?.moving == true)
+}
+
+private suspend fun awaitIdleQueue() = suspendCancellableCoroutine { continuation ->
     val queue = Looper.myQueue()
     val handler = MessageQueue.IdleHandler {
         if (continuation.isActive) continuation.resume(Unit)
@@ -220,6 +231,7 @@ internal fun PrepareNativeLyrics(
     allowed: () -> Boolean,
     warmupState: androidx.compose.runtime.MutableState<NativeLyricWarmupHandle?>? = null
 ) {
+    val transitions = LocalTransitionWork.current
     val mayPrepare by remember(allowed) { derivedStateOf(structuralEqualityPolicy()) { allowed() } }
     val owner = LocalLifecycleOwner.current
     val source = rememberUpdatedState(lyricState)
@@ -229,10 +241,10 @@ internal fun PrepareNativeLyrics(
     val fontFamily = rememberLyricFontFamily()
     val style = mainTextStyle(fontFamily)
     val wordByWord = SettingsLibrary.EnableWordByWordLyric
-    LaunchedEffect(cache, entries, widthPx, mayPrepare, style, density, direction, wordByWord, owner, warmupState) {
+    LaunchedEffect(cache, entries, widthPx, mayPrepare, style, density, direction, wordByWord, owner, warmupState, transitions) {
         if (!mayPrepare || entries.isEmpty() || widthPx <= 0) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            awaitLyricIdle()
+            awaitLyricIdle(transitions)
             val document = cache.document ?: withContext(Dispatchers.Default) {
                 PreparedLyricDocument(entries)
             }.let { prepared ->
@@ -244,7 +256,7 @@ internal fun PrepareNativeLyrics(
                 val warmupScope = CoroutineScope(coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job]))
                 val handle = NativeLyricWarmupHandle(
                     warmupScope,
-                    document, cache, measurer, style, density, direction, widthPx, wordByWord
+                    document, cache, measurer, style, density, direction, widthPx, wordByWord, transitions
                 )
                 warmupState?.value = handle
                 try {

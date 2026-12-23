@@ -698,7 +698,7 @@ private class LiquidGlassNode(
         val blurPx = effectiveStyle.blur * density
         val hazePx = effectiveStyle.hazeBlur * density
         val useDualHaze = quality == LiquidGlassQuality.ULTRA && effectiveStyle.haze > 0f && hazePx > 0.5f
-        val blurDiv = if (blurPx > 0.5f) computeBlurDownscaleDivisor(blurPx) else 1
+        val blurDiv = if (holdBoundsInRoot != null) frostDivisor(blurPx) else computeBlurDownscaleDivisor(blurPx)
         val hazeDiv = if (useDualHaze) computeBlurDownscaleDivisor(hazePx) else 1
         val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
         val backdropAlreadyBlurred = useDualHaze || useDownscaledBase
@@ -938,7 +938,7 @@ private class LiquidGlassNode(
         layer.clip = true
         val placement = resolvePanePlacement(size, source, bleedPx)
         val sliceTransform = placement.slice
-        val blurDiv = if (blurPx > 0.5f) computeBlurDownscaleDivisor(blurPx) else 1
+        val blurDiv = if (holdBoundsInRoot != null) frostDivisor(blurPx) else computeBlurDownscaleDivisor(blurPx)
         val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
         if (useDownscaledBase) {
             val graphicsContext = currentValueOf(LocalGraphicsContext)
@@ -2055,6 +2055,13 @@ private class LiquidGlassProgressiveBlurNode(
         }
     }
 
+    // Match the guard pixel and rounding of recordStripPyramid at each level.
+    private fun stripExtent(px: Int, divisor: Int): Int = when (divisor) {
+        4 -> ((px + 2) / 2 + 1) / 2
+        2 -> (px + 2) / 2
+        else -> px
+    }
+
     private fun DrawScope.recordStripPyramid(
         target: GraphicsLayer,
         source: LiquidGlassBackdropState,
@@ -2161,8 +2168,8 @@ private class LiquidGlassProgressiveBlurNode(
 
     /**
      * [LiquidGlassQuality.ULTRA]: True variable-radius progressive content blur
-     * (`sigma(y)` smoothly decaying to 0 along Y) running at exact 0.5x box-filtered
-     * resolution (1/4 pixels, 100% pixel coverage with zero blind-gap shimmer)
+     * (`sigma(y)` smoothly decaying to 0 along Y) running at 1/2 or 1/4 scale
+     * with exact 2x box-filter stages covering all source pixels
      * with compact Nyquist prefilter + separable Gaussian passes.
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -2172,8 +2179,11 @@ private class LiquidGlassProgressiveBlurNode(
     ) {
         val w = ceil(size.width).toInt().coerceAtLeast(1)
         val h = ceil(size.height).toInt().coerceAtLeast(1)
-        val sw = ((w + 2) / 2).coerceAtLeast(1)
-        val sh = ((h + 2) / 2).coerceAtLeast(1)
+        // At high density the four shader passes can use a smaller strip
+        // while retaining at least eight texels at the maximum blur radius.
+        val divisor = if (maxBlurDp * density >= 32f) 4 else 2
+        val sw = stripExtent(w, divisor)
+        val sh = stripExtent(h, divisor)
 
         val layer = ensureStripLayer()
         layer.clip = true
@@ -2201,7 +2211,7 @@ private class LiquidGlassProgressiveBlurNode(
             cachedRenderEffect!!
         } else {
             val qp = quantizedProgress / 24f
-            val maxSigmaPx = (maxBlurDp * density * qp * 0.5f).coerceAtLeast(0f)
+            val maxSigmaPx = (maxBlurDp * density * qp / divisor).coerceAtLeast(0f)
             val effectiveVeilAlpha = if (veilColor != Color.Unspecified) {
                 (veilMaxAlpha * qp).coerceIn(0f, 1f)
             } else {
@@ -2253,7 +2263,7 @@ private class LiquidGlassProgressiveBlurNode(
             lastStripSnappedOffset.y == snappedY &&
             lastStripTransform?.approximatelyEquals(stripTransform) == true
         if (!canReuseStrip) {
-            recordStripPyramid(layer, source, w, h, divisor = 2, transform = stripTransform)
+            recordStripPyramid(layer, source, w, h, divisor, stripTransform)
             layer.renderEffect = effect
             lastRecordedKey = key
             lastSourceDrawVersion = source.sourceDrawVersion
@@ -2266,7 +2276,7 @@ private class LiquidGlassProgressiveBlurNode(
                 if (remX != 0f || remY != 0f) {
                     canvas.translate(remX, remY)
                 }
-                canvas.scale(2f, 2f)
+                canvas.scale(divisor.toFloat(), divisor.toFloat())
                 drawLayer(layer)
                 canvas.restore()
             }
@@ -2285,16 +2295,8 @@ private class LiquidGlassProgressiveBlurNode(
         val w = ceil(size.width).toInt().coerceAtLeast(1)
         val h = ceil(size.height).toInt().coerceAtLeast(1)
         val divisor = computeBlurDownscaleDivisor(maxBlurDp * density, maxDivisor = 4)
-        val sw = when {
-            divisor >= 4 -> ((((w + 2) / 2).coerceAtLeast(1) + 1) / 2).coerceAtLeast(1)
-            divisor >= 2 -> ((w + 2) / 2).coerceAtLeast(1)
-            else -> w
-        }
-        val sh = when {
-            divisor >= 4 -> ((((h + 2) / 2).coerceAtLeast(1) + 1) / 2).coerceAtLeast(1)
-            divisor >= 2 -> ((h + 2) / 2).coerceAtLeast(1)
-            else -> h
-        }
+        val sw = stripExtent(w, divisor)
+        val sh = stripExtent(h, divisor)
 
         val layer = ensureStripLayer()
         layer.clip = true
@@ -3256,7 +3258,8 @@ private class DockGlassRendererNode(
 
         if (!canReuseDockBackdrop) {
             if (backdropAlreadyBlurred) {
-                if (useDownscaledBase) {
+                val shared = source.sharedFrost?.prepare(this, source, effectiveDockStyle, dockTransform)
+                if (useDownscaledBase && shared == null) {
                     val bLayer = dockBaseBlurSlot.recordPyramid(
                         scope = this,
                         ctx = graphicsContext,
@@ -3270,7 +3273,7 @@ private class DockGlassRendererNode(
                     val s = blurPx / dockBaseBlurSlot.lastDivisor.toFloat()
                     dockBaseBlurSlot.applyBlur(bLayer, s, s)
                 }
-                if (useDualHaze) {
+                if (useDualHaze && shared == null) {
                     val hLayer = dockHazeBlurSlot.recordPyramid(
                         scope = this,
                         ctx = graphicsContext,
@@ -3288,12 +3291,14 @@ private class DockGlassRendererNode(
                 recordLayerSafely(dLayer, IntSize(barLayerW, barLayerH)) {
                     if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
                     if (useDownscaledBase) {
-                        dockBaseBlurSlot.drawUpscaledTo(this)
+                        if (shared != null) shared.draw(this, dockTransform)
+                        else dockBaseBlurSlot.drawUpscaledTo(this)
                     } else {
                         drawAlignedAppBackdrop(dockSize, source, restBounds, frame.barSwellX, frame.barSwellY, frame.barTranslateX, barBleedPx, barBleedPx)
                     }
                     if (useDualHaze) {
-                        dockHazeBlurSlot.drawUpscaledTo(this)
+                        if (shared != null) shared.draw(this, dockTransform)
+                        else dockHazeBlurSlot.drawUpscaledTo(this)
                     }
                 }
             } else {
@@ -4252,7 +4257,8 @@ private class MorphingLiquidGlassNode(
 
         if (!canReuseBackdrop) {
             if (backdropAlreadyBlurred) {
-                if (useDownscaledBase) {
+                val shared = source.sharedFrost?.prepare(this, source, effectiveStyle, transform)
+                if (useDownscaledBase && shared == null) {
                     val bLayer = baseBlurSlot.recordPyramid(
                         scope = this,
                         ctx = graphicsContext,
@@ -4266,7 +4272,7 @@ private class MorphingLiquidGlassNode(
                     val s = blurPx / baseBlurSlot.lastDivisor.toFloat()
                     baseBlurSlot.applyBlur(bLayer, s, s)
                 }
-                if (useDualHaze) {
+                if (useDualHaze && shared == null) {
                     val hLayer = hazeBlurSlot.recordPyramid(
                         scope = this,
                         ctx = graphicsContext,
@@ -4284,12 +4290,14 @@ private class MorphingLiquidGlassNode(
                 recordLayerSafely(gLayer, IntSize(quantW, quantH)) {
                     if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
                     if (useDownscaledBase) {
-                        baseBlurSlot.drawUpscaledTo(this)
+                        if (shared != null) shared.draw(this, transform)
+                        else baseBlurSlot.drawUpscaledTo(this)
                     } else {
                         drawAlignedSource(source, transform)
                     }
                     if (useDualHaze) {
-                        hazeBlurSlot.drawUpscaledTo(this)
+                        if (shared != null) shared.draw(this, transform)
+                        else hazeBlurSlot.drawUpscaledTo(this)
                     }
                 }
             } else {

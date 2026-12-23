@@ -27,6 +27,7 @@ import androidx.navigation.NavController
 import yos.music.player.R
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.TabTransitionMode
+import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.Library
 import yos.music.player.ui.pages.library.playlists.PlayLists
@@ -272,6 +273,7 @@ fun HomeNav(
         var incomingPage by remember { mutableIntStateOf(tabState.currentPage) }
         var slideDirection by remember { mutableIntStateOf(0) }
         val slideProgress = remember { Animatable(1f) }
+        TrackTransition { outgoingPage != null || slideProgress.isRunning }
 
         val configuredTransitionMode = SettingsLibrary.tabTransitionMode
         LaunchedEffect(configuredTransitionMode) {

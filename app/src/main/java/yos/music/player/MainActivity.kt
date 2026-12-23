@@ -30,7 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +59,8 @@ import yos.music.liquidglass.LiquidGlassOverlayHost
 import yos.music.liquidglass.LocalLiquidGlassBackdrop
 import yos.music.liquidglass.LocalLiquidGlassConfig
 import yos.music.liquidglass.LocalLiquidGlassOverlayHost
+import yos.music.liquidglass.LiquidGlassStyle
+import yos.music.liquidglass.LiquidGlassQuality
 import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.liquidglass.rememberLiquidGlassOverlayHostState
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +69,9 @@ import kotlinx.coroutines.withContext
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.ui.LocalTransitionWork
+import yos.music.player.ui.TrackTransition
+import yos.music.player.ui.TransitionWork
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.NowPlayingPage.Album
 import yos.music.player.ui.pages.settings.performance.userinterface.ScreenCornerSetDialog
@@ -227,11 +232,18 @@ class MainActivity : ComponentActivity() {
                     // Bake the shared AppNavHost backdrop once per frame into an offscreen texture
                     // so MiniPlayer, BottomDock, and FloatingPopupMenu sample it instead of replaying
                     // the full NavHost display list 4-5x during scrolls and route transitions.
+                    val glassMode = SettingsLibrary.liquidGlassRenderMode
+                    val darkPill = isFlamingoInDarkMode()
+                    val sharedStyle = remember(glassMode, darkPill) {
+                        if (!glassMode.isLiquidGlass || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@remember null
+                        val pill = LiquidGlassStyle.pill(darkPill)
+                        if (glassMode.quality == LiquidGlassQuality.STANDARD) pill.standardTier() else pill
+                    }
                     val glassBackdropState = rememberLiquidGlassBackdropState(
-                        compositingStrategy = LayerCompositingStrategy.Offscreen
+                        compositingStrategy = LayerCompositingStrategy.Offscreen,
+                        sharedStyle = sharedStyle
                     )
                     val overlayHostState = rememberLiquidGlassOverlayHostState()
-                    val glassMode = SettingsLibrary.liquidGlassRenderMode
                     val glassConfig = remember(glassMode) {
                         LiquidGlassConfig(
                             enabled = glassMode.isLiquidGlass,
@@ -276,17 +288,23 @@ class MainActivity : ComponentActivity() {
                     val tabState = rememberMainTabState()
 
                     // 主界面
+                    val transitionWork = remember { TransitionWork() }
+                    val visibleRoutes = navController.visibleEntries.collectAsState()
                     CompositionLocalProvider(
+                        LocalTransitionWork provides transitionWork,
                         LocalLiquidGlassConfig provides glassConfig,
                         LocalLiquidGlassBackdrop provides glassBackdropState,
                         LocalLiquidGlassOverlayHost provides overlayHostState
                     ) {
+                    TrackTransition {
+                        sheetProgress.isRunning || (sheetState.progress > 0f && sheetState.progress < 1f) ||
+                            visibleRoutes.value.size > 1
+                    }
                     YosWrapper {
                         // 形状值在动画期间不变，提到层外避免每帧新建实例触发 outline 重算
                         val mainCardShape = remember(screenCorner) {
                             YosRoundedCornerShape(screenCorner.dp)
                         }
-                        val miniPressed = sheetState.miniInteractionSource.collectIsPressedAsState()
                         val mainCardCornered = remember(sheetState) {
                             derivedStateOf { sheetState.thisShowCorner && !sheetState.RTCorner }
                         }
@@ -307,10 +325,8 @@ class MainActivity : ComponentActivity() {
                                     // 传统 haze 在收起结束帧切回时底栏模糊会闪一帧；液态玻璃模式
                                     // 静止时使用 Auto 避免每帧拷贝整屏离屏纹理。
                                     val useLegacyHaze = glassMode == yos.music.liquidglass.LiquidGlassRenderMode.LEGACY_BLUR
-                                    // 手指按下时准备主界面纹理，松手后第一帧只需缩放。
-                                    // 短按可能没有独立的按下帧，交给弹簧启动帧接续。
-                                    val preparing = miniPressed.value || sheetProgress.isRunning
-                                    compositingStrategy = if (useLegacyHaze || preparing || sheetState.progress > 0f) {
+                                    // 弹簧起始帧准备纹理。按下时不额外合成整屏，取消点击也无需重绘。
+                                    compositingStrategy = if (useLegacyHaze || sheetProgress.isRunning || sheetState.progress > 0f) {
                                         CompositingStrategy.Offscreen
                                     } else {
                                         CompositingStrategy.Auto
@@ -331,6 +347,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             // 主界面本体
                             SharedTransitionLayout {
+                                TrackTransition { isTransitionActive }
                                 // 横屏右缘安全边距下发：右缘内容元素自行消费，
                                 // 横向滚动区块不消费保持全宽
                                 CompositionLocalProvider(

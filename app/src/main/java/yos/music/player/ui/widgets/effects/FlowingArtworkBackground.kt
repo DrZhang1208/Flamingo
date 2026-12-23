@@ -8,11 +8,18 @@ import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.unit.Density
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -202,8 +209,7 @@ internal fun FlowingArtworkBackground(
     showMiniPlayer: () -> Boolean,
     modifier: Modifier = Modifier,
     motionEnabled: Boolean = true,
-    // 保留参数签名兼容既有测试；单 Pass 管线直接原生分辨率单次绘制。
-    @Suppress("UNUSED_PARAMETER") maxRenderDimension: Int = ARTWORK_RENDER_LONG_EDGE,
+    maxRenderDimension: Int = ARTWORK_RENDER_LONG_EDGE,
     // 0 = collapsed, 1 = fully expanded. Keep the same field throughout the transition.
     expansionProgress: (() -> Float)? = null,
     // 后台预处理阶段算好的自适应亮度系数；直接传入 texture 的测试场景自动按采样亮度兜底。
@@ -259,15 +265,42 @@ internal fun FlowingArtworkBackground(
         ShaderBrush(shader)
     }
 
-    // 纯绘制相位更新：每帧仅更新标量 uniform 并单次 drawRect 直出主帧缓冲，零重组、零重排、零离屏 FBO
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val blend = current.progress.value
-        val activeBrightness = prevBrightness + (nextBrightness - prevBrightness) * blend
+    // Only the low-frequency background is frozen during sheet motion. Record it
+    // separately so artwork, controls and lyrics always retain their native resolution.
+    val field = rememberGraphicsLayer()
+    val holdField = transitionMode == ArtworkTransitionMode.HOLD && expansionProgress != null
+    Spacer(modifier.fillMaxSize().drawWithCache {
+        val snapshot = if (holdField && size.maxDimension > maxRenderDimension * 2f) {
+            artworkRenderSize(size.width.roundToInt(), size.height.roundToInt(), maxRenderDimension)
+        } else null
 
-        shader.setFloatUniform("resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-        shader.setFloatUniform("time", phase.floatValue)
-        shader.setFloatUniform("blend", blend)
-        shader.setFloatUniform("brightness", activeBrightness)
-        drawRect(brush)
-    }
+        fun setUniforms(width: Float, height: Float) {
+            val blend = current.progress.value
+            shader.setFloatUniform("resolution", width, height)
+            shader.setFloatUniform("time", phase.floatValue)
+            shader.setFloatUniform("blend", blend)
+            shader.setFloatUniform("brightness", prevBrightness + (nextBrightness - prevBrightness) * blend)
+        }
+
+        if (snapshot == null) {
+            // Read animated state in draw, without invalidating the cache every frame.
+            onDrawBehind {
+                setUniforms(size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+                drawRect(brush)
+            }
+        } else {
+            // Record only when the held image, phase or size changes.
+            setUniforms(snapshot.width.toFloat(), snapshot.height.toFloat())
+            field.compositingStrategy = CompositingStrategy.Offscreen
+            field.record(Density(density, fontScale), layoutDirection, snapshot) { drawRect(brush) }
+            onDrawBehind {
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    canvas.scale(size.width / snapshot.width, size.height / snapshot.height)
+                    drawLayer(field)
+                    canvas.restore()
+                }
+            }
+        }
+    })
 }

@@ -21,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -57,6 +56,7 @@ import yos.music.player.data.libraries.ArtistSort
 import yos.music.player.data.libraries.artistLibraryEntries
 import yos.music.player.data.libraries.sortArtists
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.objects.LibraryObject
@@ -95,7 +95,7 @@ fun LocalArtists(
                 }
             }
         }
-        val listState = rememberLazyListState()
+        val listState = rememberTransitionListState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
         val sortAnchor = remember { mutableStateOf(Rect.Zero) }

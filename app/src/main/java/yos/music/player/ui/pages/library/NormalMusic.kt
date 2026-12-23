@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import yos.music.player.ui.rememberTransitionListState
+import yos.music.player.ui.LocalTransitionWork
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Download
@@ -34,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -267,7 +269,7 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
                     )
                 }
 
-                val listState = rememberLazyListState()
+                val listState = rememberTransitionListState()
                 val displayedSongs = list.value
                 PrefetchSongCovers(listState, displayedSongs)
                 Title(
@@ -418,20 +420,26 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
 @Composable
 private fun PrefetchSongCovers(state: LazyListState, songs: List<YosMediaItem>) {
     val context = LocalContext.current
-    LaunchedEffect(state, songs, context) {
+    val work = LocalTransitionWork.current
+    LaunchedEffect(state, songs, context, work) {
         var previousFirst = -1
+        var backward = false
         snapshotFlow {
+            if (work?.moving == true) return@snapshotFlow null
             val layout = state.layoutInfo
             // Title adds one trailing navbar item. The number of heading rows varies by orientation.
             val start = layout.totalItemsCount - songs.size - 1
             val visible = layout.visibleItemsInfo
             if (start < 0 || visible.isEmpty()) null else
-                (visible.first().index - start)..(visible.last().index - start)
-        }.collectLatest { visible ->
-            if (visible == null) return@collectLatest
-            val backward = previousFirst >= 0 && visible.first < previousFirst
+                ((visible.first().index - start)..(visible.last().index - start)) to state.isScrollInProgress
+        }.collectLatest { window ->
+            val (visible, scrolling) = window ?: return@collectLatest
+            if (previousFirst >= 0 && visible.first != previousFirst) backward = visible.first < previousFirst
             previousFirst = visible.first
-            for (distance in 1..6) {
+            // A new gesture or transition cancels this batch, including in-flight Coil work.
+            if (!scrolling) repeat(2) { withFrameNanos { } }
+            for (distance in 1..(if (scrolling) 3 else 6)) {
+                if (distance == 3) withFrameNanos { }
                 val index = if (backward) visible.first - distance else visible.last + distance
                 val thumb = songs.getOrNull(index)?.thumb ?: continue
                 prefetchSongThumbnail(context, thumb)

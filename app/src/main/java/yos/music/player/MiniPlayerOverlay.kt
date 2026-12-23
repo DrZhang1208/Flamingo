@@ -160,7 +160,6 @@ internal class PlayerSheetState(
     val parentHeight: MutableIntState,
     val screenCorner: Int
 ) {
-    val miniInteractionSource = MutableInteractionSource()
     val progress: Float
         get() = sheetProgress.value.coerceIn(0f, 1f)
     val menuAlpha: Float
@@ -593,7 +592,7 @@ internal fun MiniPlayerOverlay(
                                             )
                                             .height(miniPlayerHeight)
                                             .clickable(
-                                                interactionSource = sheetState.miniInteractionSource,
+                                                interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
                                                 onClick = {
                                                     scope.launch {
