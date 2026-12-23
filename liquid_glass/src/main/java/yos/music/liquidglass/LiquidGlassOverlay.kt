@@ -48,6 +48,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * In-window overlay entry rendered at the root of [LiquidGlassOverlayHost].
@@ -249,10 +250,12 @@ object FlClashMotionSpecs {
         stiffness = 380f
     )
 
+    const val SheetStiffness = 1000f / 3f
+
     /** FlClash `snap_sheet.dart`: UIKit critically damped sheet presentation spring (mass 3, stiffness 1000). */
     val SheetPresentationSpring = spring<Float>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 1000f / 3f,
+        stiffness = SheetStiffness,
         visibilityThreshold = 0.0005f
     )
 
@@ -444,6 +447,15 @@ fun computeSheetCornerRadii(
     return top to bottom
 }
 
+private const val SheetProjectionSeconds = 0.099f
+
+/** Discard throws away from the chosen stop and prevent the spring from crossing it. */
+fun sheetSettleVelocity(distance: Float, velocity: Float): Float {
+    if (distance * velocity <= 0f) return 0f
+    val limit = sqrt(FlClashMotionSpecs.SheetStiffness) * abs(distance)
+    return velocity.coerceIn(-limit, limit)
+}
+
 /**
  * Pure release decision for upward sheet expansion (snaps to expanded `1f` vs floating `0f`)
  * matching FlClash `snap_sheet.dart` (`_dragEnd`): projects the release position along
@@ -457,29 +469,26 @@ fun shouldExpandSheetDrag(
 ): Boolean {
     val clamped = expandProgress.coerceIn(0f, 1f)
     val travel = expandTravelPx.coerceAtLeast(1f)
-    val projected = clamped + (-velocityY * 0.099f) / travel
+    val projected = clamped - velocityY * SheetProjectionSeconds / travel
     return projected >= 0.5f
 }
 
 /**
- * Pure FlClash `snap_sheet.dart` swipe-down dismiss decision with UIKit fast
- * deceleration projection (`projectionTime = 0.099s`).
+ * As in FlClash's snap_sheet.dart, the midpoint between floating and hidden
+ * decides dismissal. Only travel below the floating stop counts here.
+ * When coming from full width, limit momentum to the distance already pulled
+ * below that stop so a short flick cannot skip straight through it.
  */
 fun shouldDismissSheetDrag(
     dragOffsetPx: Float,
     velocityY: Float,
-    sheetHeightPx: Float,
-    minThresholdPx: Float
+    dismissExtentPx: Float,
+    startedExpanded: Boolean
 ): Boolean {
-    if (dragOffsetPx <= 0f && velocityY <= 0f) return false
-    val threshold = if (sheetHeightPx > 0f) {
-        minOf(sheetHeightPx * 0.28f, minThresholdPx).coerceAtLeast(minThresholdPx * 0.55f)
-    } else {
-        minThresholdPx
-    }
-    if (velocityY >= 950f && dragOffsetPx > 12f) return true
-    val projectedOffset = dragOffsetPx + velocityY.coerceAtLeast(0f) * 0.099f
-    return dragOffsetPx >= threshold || projectedOffset >= threshold * 1.15f
+    if (dragOffsetPx <= 0f || dismissExtentPx <= 0f) return false
+    val projection = velocityY * SheetProjectionSeconds
+    val throwPx = if (startedExpanded) min(projection, dragOffsetPx) else projection
+    return dragOffsetPx + throwPx >= dismissExtentPx * 0.5f
 }
 
 /**

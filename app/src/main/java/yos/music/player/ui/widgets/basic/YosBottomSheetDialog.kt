@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -58,10 +59,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +85,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -112,6 +111,7 @@ import yos.music.liquidglass.SheetKeyboardUnfloatDp
 import yos.music.liquidglass.computeSheetCornerRadii
 import yos.music.liquidglass.computeSheetFloatFactor
 import yos.music.liquidglass.computeSheetFloatScale
+import yos.music.liquidglass.sheetSettleVelocity
 import yos.music.liquidglass.shouldDismissSheetDrag
 import yos.music.liquidglass.shouldExpandSheetDrag
 import yos.music.player.code.utils.others.Vibrator
@@ -133,15 +133,16 @@ private val DefaultFlClashDialogCornerRadius = 34.dp
 private const val DefaultFlClashDialogRestingFraction = 0.68f
 private const val DefaultFlClashDialogExpandedFraction = 0.90f
 private val DefaultFlClashShortExpandTravel = 100.dp
-private val MinFlClashExpandTravel = 72.dp
 
 private class SheetDragState {
     var dismissible: Boolean = true
     var dismissing: Boolean = false
     var canLatchExpanded: Boolean = false
-    var sheetHeightPx: Int = 0
+    var dismissExtentPx: Float = 0f
+    var startedExpanded: Boolean = false
     var travelPx: Float = 0f
     var expandTravelPx: Float = 1f
+    var scale: Float = 1f
     var onRequestDismiss: () -> Unit = {}
     var rawDrag: Float = 0f
     var rawExpand: Float = 0f
@@ -189,7 +190,7 @@ private fun FlClashFloatingDialogHost(
     canExpandOverride: Boolean?,
     backdrop: LiquidGlassBackdropState?,
     onRequestDismiss: () -> Unit,
-    content: @Composable ColumnScope.(dragModifier: Modifier, bodyMaxScrollPx: MutableIntState) -> Unit
+    content: @Composable ColumnScope.(dragModifier: Modifier, activeScrollState: MutableState<ScrollState?>) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -214,21 +215,19 @@ private fun FlClashFloatingDialogHost(
         val elasticLimit = with(density) { 36.dp.toPx() }
         val floatInsetPx = with(density) { SheetFloatInsetDp.dp.toPx() }
         val keyboardUnfloatPx = with(density) { SheetKeyboardUnfloatDp.dp.toPx() }
-        val minDismissThresholdPx = with(density) { 104.dp.toPx() }
         val minExpandableThresholdPx = with(density) { 12.dp.toPx() }
         val shortExpandTravelPx = with(density) { DefaultFlClashShortExpandTravel.toPx() }
-        val minExpandTravelPx = with(density) { MinFlClashExpandTravel.toPx() }
         val fallbackTravelPx = with(density) { 420.dp.toPx() }
         val extraTravelPx = with(density) { 36.dp.toPx() }
         val minRestingPx = with(density) { 240.dp.toPx() }
-        var sheetWidthPx by remember { mutableIntStateOf(0) }
+        var naturalSheetHeightPx by remember { mutableIntStateOf(0) }
         var sheetHeightPx by remember { mutableIntStateOf(0) }
-        val bodyMaxScrollPx = remember { mutableIntStateOf(0) }
+        val activeScrollState = remember { mutableStateOf<ScrollState?>(null) }
         val travelPx = if (sheetHeightPx > 0) sheetHeightPx.toFloat() + extraTravelPx else fallbackTravelPx
         val sheetDragSpring = remember {
             spring<Float>(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = 1000f / 3f,
+                stiffness = FlClashMotionSpecs.SheetStiffness,
                 visibilityThreshold = 0.5f
             )
         }
@@ -243,7 +242,6 @@ private fun FlClashFloatingDialogHost(
         val dragState = remember { SheetDragState() }
         dragState.dismissible = dismissible
         dragState.dismissing = dismissing
-        dragState.sheetHeightPx = sheetHeightPx
         dragState.travelPx = travelPx
         dragState.onRequestDismiss = onRequestDismiss
         var isPointerDown by remember { mutableStateOf(false) }
@@ -283,7 +281,8 @@ private fun FlClashFloatingDialogHost(
             return abs(dragOffset.value) > 0.5f || expandOffDetent
         }
 
-        fun finishDrag(velocityY: Float) {
+        fun finishDrag(localVelocityY: Float) {
+            val velocityY = localVelocityY * dragState.scale
             dragState.isDirectDragging = false
             dragState.isNestedDragging = false
             if (dragState.dismissing) return
@@ -291,6 +290,7 @@ private fun FlClashFloatingDialogHost(
             dragState.activeSettleJob = null
             val curDrag = dragOffset.value
             val curExpand = expandProgress.value
+            val returnVelocity = sheetSettleVelocity(-curDrag, velocityY)
             dragState.rawDrag = curDrag
             dragState.rawExpand = curExpand
             dragState.overshootUpPx = 0f
@@ -300,8 +300,8 @@ private fun FlClashFloatingDialogHost(
                 if (dragState.dismissible && shouldDismissSheetDrag(
                         curDrag,
                         velocityY,
-                        dragState.sheetHeightPx.toFloat(),
-                        minDismissThresholdPx
+                        dragState.dismissExtentPx,
+                        dragState.startedExpanded
                     )
                 ) {
                     // Convert current drag into progress so slide-down dismiss continues smoothly from finger.
@@ -315,7 +315,7 @@ private fun FlClashFloatingDialogHost(
                 } else {
                     dragState.activeSettleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         launch(start = CoroutineStart.UNDISPATCHED) {
-                            dragOffset.animateTo(0f, sheetDragSpring, initialVelocity = velocityY)
+                            dragOffset.animateTo(0f, sheetDragSpring, initialVelocity = returnVelocity)
                             dragState.rawDrag = 0f
                         }
                         if (curExpand != 0f) {
@@ -344,7 +344,7 @@ private fun FlClashFloatingDialogHost(
             dragState.activeSettleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 if (abs(curDrag) > 0.5f) {
                     launch(start = CoroutineStart.UNDISPATCHED) {
-                        dragOffset.animateTo(0f, sheetDragSpring, initialVelocity = velocityY)
+                        dragOffset.animateTo(0f, sheetDragSpring, initialVelocity = returnVelocity)
                         dragState.rawDrag = 0f
                     }
                 } else if (curDrag != 0f) {
@@ -356,7 +356,7 @@ private fun FlClashFloatingDialogHost(
                         expandProgress.animateTo(
                             targetValue = targetExpand,
                             animationSpec = FlClashMotionSpecs.SheetPresentationSpring,
-                            initialVelocity = expandVelocity
+                            initialVelocity = sheetSettleVelocity(targetExpand - curExpand, expandVelocity)
                         )
                         dragState.rawExpand = targetExpand
                     }
@@ -392,7 +392,10 @@ private fun FlClashFloatingDialogHost(
             if (fromNestedScroll) {
                 dragState.isNestedDragging = true
             }
-            var remaining = deltaY
+            // Compose reports movement in the scaled card's coordinates. The
+            // detents and dismiss distance are in screen pixels.
+            val scale = dragState.scale
+            var remaining = deltaY * scale
             var curDrag = dragState.rawDrag
             var curExpand = dragState.rawExpand
 
@@ -468,7 +471,7 @@ private fun FlClashFloatingDialogHost(
                     if (curExpand != expandProgress.value) expandProgress.snapTo(curExpand)
                 }
             }
-            return deltaY - remaining
+            return deltaY - remaining / scale
         }
 
         val directDragModifier = Modifier.pointerInput(Unit) {
@@ -612,34 +615,23 @@ private fun FlClashFloatingDialogHost(
             val baseRestingMaxHeightPx = (availableHeightPx * clampedRestingFraction)
                 .coerceAtLeast(minRestingPx)
                 .coerceAtMost(availableHeightPx)
+            // The last measured height may still be expanded on a fast release.
+            // Use the floating stop plus the keyboard, matching the distance to hidden.
+            dragState.dismissExtentPx = minOf(sheetHeightPx.toFloat(), baseRestingMaxHeightPx) + imeBottomPx
             val fullExpandedMaxHeightPx = (availableHeightPx * DefaultFlClashDialogExpandedFraction)
                 .coerceAtLeast(baseRestingMaxHeightPx)
                 .coerceAtMost(availableHeightPx)
 
-            // Guard against ScrollState.maxValue == Int.MAX_VALUE prior to initial measure.
-            val overflowPx = if (scrollContent) {
-                bodyMaxScrollPx.intValue.let { if (it in 1 until Int.MAX_VALUE / 2) it else 0 }
+            val targetExpandedMaxHeightPx = if (scrollContent) {
+                naturalSheetHeightPx.toFloat().coerceIn(baseRestingMaxHeightPx, fullExpandedMaxHeightPx)
             } else {
-                0
+                fullExpandedMaxHeightPx
             }
-            val naturalSheetHeightPx = (sheetHeightPx + overflowPx).toFloat()
-            val canLatchExpanded = when {
-                canExpandOverride != null -> canExpandOverride && (fullExpandedMaxHeightPx - baseRestingMaxHeightPx) > minExpandableThresholdPx
-                scrollContent -> sheetHeightPx > 0 && (naturalSheetHeightPx.coerceAtMost(fullExpandedMaxHeightPx) - baseRestingMaxHeightPx) > minExpandableThresholdPx
-                else -> sheetHeightPx > 0 && sheetHeightPx >= baseRestingMaxHeightPx - 2f && (fullExpandedMaxHeightPx - baseRestingMaxHeightPx) > minExpandableThresholdPx
-            }
-            val targetExpandedMaxHeightPx = when {
-                !canLatchExpanded -> baseRestingMaxHeightPx
-                scrollContent -> naturalSheetHeightPx.coerceIn(baseRestingMaxHeightPx, fullExpandedMaxHeightPx)
-                else -> fullExpandedMaxHeightPx
-            }
-            val activeExpandTravelPx = if (canLatchExpanded) {
-                (targetExpandedMaxHeightPx - baseRestingMaxHeightPx).coerceAtLeast(minExpandTravelPx)
-            } else {
-                shortExpandTravelPx
-            }
+            val expandDistance = targetExpandedMaxHeightPx - baseRestingMaxHeightPx
+            val canLatchExpanded = expandDistance > minExpandableThresholdPx &&
+                (canExpandOverride ?: (scrollContent || sheetHeightPx >= baseRestingMaxHeightPx - 2f))
             dragState.canLatchExpanded = canLatchExpanded
-            dragState.expandTravelPx = activeExpandTravelPx
+            dragState.expandTravelPx = if (canLatchExpanded) expandDistance else shortExpandTravelPx
 
             // If content shrinks (e.g. multi-page dialog switches to a short page) while expanded,
             // smoothly restore the floating inset state instead of stranding an edge-to-edge card.
@@ -662,10 +654,11 @@ private fun FlClashFloatingDialogHost(
                 keyboardUnfloatPx = keyboardUnfloatPx
             )
             val floatScale = computeSheetFloatScale(
-                sheetWidthPx = sheetWidthPx.toFloat(),
+                sheetWidthPx = minOf(constraints.maxWidth.toFloat(), with(density) { 468.dp.toPx() }),
                 floatInsetPx = floatInsetPx,
                 floatFactor = floatFactor
             )
+            dragState.scale = floatScale
             val (topCornerDp, bottomCornerDp) = computeSheetCornerRadii(
                 baseCornerDp = baseRadiusDp,
                 floatFactor = floatFactor,
@@ -684,8 +677,18 @@ private fun FlClashFloatingDialogHost(
                 }
             }
 
-            val expandedHeightPx = baseRestingMaxHeightPx + (targetExpandedMaxHeightPx - baseRestingMaxHeightPx) * effectiveExpand
+            val expandedHeightPx = baseRestingMaxHeightPx + if (canLatchExpanded) expandDistance * effectiveExpand else 0f
             val currentMaxHeightPx = expandedHeightPx + (fullExpandedMaxHeightPx - expandedHeightPx).coerceAtLeast(0f) * imeFactor
+
+            // FlClash _RenderSheetViewport._placement: the top follows the
+            // unscaled height. Compensate for scale at the foot, keeping the
+            // card inset at rest and flush at full width.
+            val footInsetPx = floatInsetPx * floatFactor
+            val contentLimitPx = if (canLatchExpanded) {
+                (currentMaxHeightPx - footInsetPx) / floatScale
+            } else {
+                currentMaxHeightPx
+            }
 
             val borderAlpha = (if (isDark) 0.12f else 0.06f) * (0.35f + 0.65f * floatFactor)
             val borderColor = (if (isDark) Color.White else Color.Black).copy(alpha = borderAlpha)
@@ -695,8 +698,8 @@ private fun FlClashFloatingDialogHost(
                 baseBottomPadding
             } else {
                 val navDp = with(density) { navBottomPx.toDp() }
-                val floatingInsetContribution = SheetFloatInsetDp.dp * floatFactor
-                val requiredClearance = (navDp + 12.dp - floatingInsetContribution)
+                // Reserve navigation clearance once so it cannot move the expanded stop.
+                val requiredClearance = (navDp + 12.dp)
                     .coerceAtLeast(0.dp) * (1f - imeFactor)
                 maxOf(baseBottomPadding, requiredClearance)
             }
@@ -709,7 +712,7 @@ private fun FlClashFloatingDialogHost(
                         scaleX = floatScale
                         scaleY = floatScale
                         transformOrigin = TransformOrigin(0.5f, 1f)
-                        translationY = baseTranslationY + downDragPx - floatInsetPx * floatFactor
+                        translationY = baseTranslationY + downDragPx - footInsetPx
                         // Prevent a 1-frame flash at top before first measure completes.
                         alpha = if (sheetHeightPx > 0 || p > 0.02f) 1f else 0f
                     }
@@ -719,6 +722,10 @@ private fun FlClashFloatingDialogHost(
                                 val event = awaitPointerEvent(PointerEventPass.Final)
                                 val down = event.changes.any { it.pressed }
                                 if (isPointerDown != down) {
+                                    if (down) {
+                                        // Header and nested content share the same gesture origin.
+                                        dragState.startedExpanded = dragState.canLatchExpanded && expandProgress.value > 0f
+                                    }
                                     isPointerDown = down
                                 }
                             }
@@ -741,25 +748,25 @@ private fun FlClashFloatingDialogHost(
                         onClick = {}
                     )
                     .layout { measurable, constraints ->
-                        val contentMaxH = currentMaxHeightPx.roundToInt().coerceIn(0, constraints.maxHeight)
+                        val contentMaxH = contentLimitPx.roundToInt().coerceIn(0, constraints.maxHeight)
                         val placeable = measurable.measure(
                             constraints.copy(
                                 minHeight = constraints.minHeight.coerceAtMost(contentMaxH),
                                 maxHeight = contentMaxH
                             )
                         )
-                        // Match FlClash `_RenderSheetViewport`: upward rubber-band grows the sheet
-                        // height upward from a pinned bottom edge so the rounded foot stays flush
-                        // against the screen bottom (or keyboard top) instead of lifting off.
-                        val stretchPx = (-dragOffset.value).coerceAtLeast(0f).roundToInt()
+                        // verticalScroll updates maxValue inside measure. Read it here,
+                        // alongside this pass's height. A copied previous-frame range
+                        // feeds the drag back into the next detent and makes it oscillate.
+                        val overflow = activeScrollState.value?.maxValue ?: 0
+                        sheetHeightPx = placeable.height
+                        naturalSheetHeightPx = placeable.height + if (overflow == Int.MAX_VALUE) 0 else overflow
+
+                        val stretchPx = ((-dragOffset.value).coerceAtLeast(0f) / floatScale).roundToInt()
                         val stretchedH = (placeable.height + stretchPx).coerceAtMost(constraints.maxHeight)
                         layout(placeable.width, stretchedH) {
                             placeable.placeRelative(0, 0)
                         }
-                    }
-                    .onSizeChanged {
-                        sheetWidthPx = it.width
-                        sheetHeightPx = it.height
                     }
             ) {
                 CompositionLocalProvider(
@@ -800,7 +807,7 @@ private fun FlClashFloatingDialogHost(
                                     bottom = effectiveBottomContentPadding
                                 )
                         ) {
-                            content(directDragModifier, bodyMaxScrollPx)
+                            content(directDragModifier, activeScrollState)
                         }
                     }
                 }
@@ -1105,12 +1112,12 @@ fun OptionDialog(
         canExpandOverride = canExpandContent,
         backdrop = backdrop,
         onRequestDismiss = animatedDismiss
-    ) { dragModifier, bodyMaxScrollPx ->
+    ) { dragModifier, activeScrollState ->
         OptionDialogBody(
             page = page,
             contentBottomSpacing = contentBottomSpacing,
             scrollContent = scrollContent,
-            bodyMaxScrollPx = bodyMaxScrollPx,
+            activeScrollState = activeScrollState,
             animatedDismiss = animatedDismiss,
             dismissController = dismissController,
             showCloseButton = properties.shouldDismissOnBackPress,
@@ -1173,7 +1180,7 @@ fun OptionDialog(
         canExpandOverride = canExpandContent,
         backdrop = backdrop,
         onRequestDismiss = animatedDismiss
-    ) { dragModifier, bodyMaxScrollPx ->
+    ) { dragModifier, activeScrollState ->
         AnimatedContent(
             targetState = currentPage,
             transitionSpec = {
@@ -1192,7 +1199,7 @@ fun OptionDialog(
                 page = page,
                 contentBottomSpacing = contentBottomSpacing,
                 scrollContent = scrollContent,
-                bodyMaxScrollPx = if (key == currentPage) bodyMaxScrollPx else null,
+                activeScrollState = if (key == currentPage) activeScrollState else null,
                 animatedDismiss = animatedDismiss,
                 dismissController = dismissController,
                 showCloseButton = properties.shouldDismissOnBackPress,
@@ -1208,7 +1215,7 @@ private fun OptionDialogBody(
     page: OptionDialogPage,
     contentBottomSpacing: Dp,
     scrollContent: Boolean,
-    bodyMaxScrollPx: MutableIntState?,
+    activeScrollState: MutableState<ScrollState?>?,
     animatedDismiss: DialogDismissAction,
     dismissController: DialogDismissController,
     showCloseButton: Boolean,
@@ -1219,12 +1226,9 @@ private fun OptionDialogBody(
     val hasActions = hasPositive || hasNegative
     val bodyScrollState = if (scrollContent) rememberScrollState() else null
 
-    if (bodyMaxScrollPx != null) {
-        val reportedMax = if (page.content != null && bodyScrollState != null) bodyScrollState.maxValue else 0
+    if (activeScrollState != null) {
         SideEffect {
-            if (bodyMaxScrollPx.intValue != reportedMax) {
-                bodyMaxScrollPx.intValue = reportedMax
-            }
+            activeScrollState.value = if (page.content != null) bodyScrollState else null
         }
     }
 
