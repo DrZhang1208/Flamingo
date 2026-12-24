@@ -55,6 +55,7 @@ object MediaViewModelObject {
 
     val isPlaying: MutableState<Boolean> = mutableStateOf(false)
     val isBuffering: MutableState<Boolean> = mutableStateOf(false)
+    val repeatMode = mutableIntStateOf(androidx.media3.common.Player.REPEAT_MODE_OFF)
 
     val bitrate = mutableIntStateOf(0)
     val samplingRate = mutableIntStateOf(0)

@@ -123,12 +123,17 @@ private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean)
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
+fun NormalMusic(
+    navController: NavController,
+    allSongs: Boolean = false,
+    onBack: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     // 捕获首次进入时的标题和列表来源类别，后续 refreshTrigger 变化不改变这两者
     // （类别决定用哪一套独立排序偏好，不随同一次停留在页面内的刷新而改变）
-    val pageTitle = rememberSaveable { LibraryObject.getTargetListWithTitle().first }
-    val listKind = rememberSaveable { LibraryObject.getTargetListKind() }
+    val pageTitle = if (allSongs) stringResource(R.string.page_library_songs)
+        else rememberSaveable { LibraryObject.getTargetListWithTitle().first }
+    val listKind = if (allSongs) LibraryListKind.SONGS else rememberSaveable { LibraryObject.getTargetListKind() }
 
     Column(
         Modifier
@@ -136,7 +141,9 @@ fun NormalMusic(navController: NavController, onBack: (() -> Unit)? = null) {
         /*.statusBarsPadding()*/
     ) {
         val completedUris by OfflineDownloadManager.completedUris.collectAsState()
-        val currentList = if (listKind == LibraryListKind.DOWNLOADS) {
+        val currentList = if (allSongs) {
+            MusicLibrary.songs
+        } else if (listKind == LibraryListKind.DOWNLOADS) {
             remember(completedUris) { OfflineDownloadManager.getOfflineMediaItems() }
         } else {
             LibraryObject.getTargetListWithTitle().second

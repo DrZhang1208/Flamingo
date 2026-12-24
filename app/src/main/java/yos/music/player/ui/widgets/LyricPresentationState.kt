@@ -18,3 +18,10 @@ internal fun lyricPresentationState(source: () -> NowPlayingLyricState): State<L
         val state = source()
         LyricPresentationState(state.trackKey, state.entries, state.activeLineIndexes, state.generation)
     }
+
+/** Keep playback position ticks out of the permanently mounted player layout. */
+internal fun lyricCacheIdentity(source: State<NowPlayingLyricState>, fallback: String?): State<String> =
+    derivedStateOf(structuralEqualityPolicy()) {
+        val state = source.value
+        "${state.trackKey ?: fallback}:${state.generation}"
+    }

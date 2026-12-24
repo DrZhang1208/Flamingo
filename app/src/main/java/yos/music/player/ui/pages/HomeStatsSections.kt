@@ -107,7 +107,7 @@ fun HomeQuickEntries(
 
     fun openListPage(
         title: String,
-        kind: LibraryListKind = LibraryListKind.SONGS,
+        kind: LibraryListKind,
         load: () -> List<YosMediaItem>
     ) {
         scope.launch(Dispatchers.IO) {
@@ -144,7 +144,10 @@ fun HomeQuickEntries(
                 subtitle = stringResource(id = R.string.home_entry_songs_count, favCount),
                 modifier = Modifier.weight(1f)
             ) {
-                openListPage(context.getString(R.string.page_library_playlists_fav_title)) {
+                openListPage(
+                    context.getString(R.string.page_library_playlists_fav_title),
+                    kind = LibraryListKind.PLAYLIST
+                ) {
                     FavPlayListLibrary.favPlayList
                 }
             }

@@ -17,16 +17,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
 private const val FREEFORM_TOP_INSET_SETTLE_MS = 900L
 
@@ -64,57 +60,60 @@ internal fun rememberStableTopInsetDp(
 internal data class PlayerWindowLayout(val compact: Boolean, val split: Boolean) {
     val tabletLandscape: Boolean get() = split && !compact
 }
-internal fun playerWindowLayout(widthDp: Float, heightDp: Float) = PlayerWindowLayout(
-    compact = heightDp < 600f,
-    split = widthDp >= 480f && widthDp > heightDp
-)
 
-/** Keep the host coordinate space so shared-element bounds remain comparable. */
-internal fun Modifier.playerWindowPane(start: Float, fraction: Float): Modifier = layout { measurable, constraints ->
-    val width = (constraints.maxWidth * fraction).roundToInt().coerceAtLeast(1)
-    val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
-    layout(constraints.maxWidth, child.height) {
-        child.place((constraints.maxWidth * start).roundToInt(), 0)
-    }
+// Transport row plus the two 25dp content margins. A short, wide window
+// can fit two panes even when it cannot fit full-size transport buttons.
+private const val CompactPaneWidthDp = 3 * 44 + 2 * 20 + 2 * 25
+private const val FullPaneWidthDp = 2 * 61 + 58 + 2 * 43 + 2 * 25
+
+internal fun playerWindowLayout(
+    widthDp: Float,
+    heightDp: Float,
+    availableWidthDp: Float = widthDp - 28f,
+    availableHeightDp: Float = heightDp
+): PlayerWindowLayout {
+    val landscape = widthDp > heightDp
+    val split = landscape && widthDp >= 480f && availableWidthDp >= 2 * CompactPaneWidthDp
+    return PlayerWindowLayout(
+        compact = heightDp < 600f || availableHeightDp < 520f ||
+            (landscape && availableWidthDp < 2 * FullPaneWidthDp),
+        split = split
+    )
 }
 
-/** 横屏歌词面板的顶/底渐变：歌词滚出容器边缘时淡出而非硬切。 */
-internal fun Modifier.verticalEdgeFade(topFade: Dp = 24.dp, bottomFade: Dp = 24.dp): Modifier =
-    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithCache {
-            val height = size.height.coerceAtLeast(1f)
-            val top = (topFade.toPx() / height).coerceIn(0f, 0.5f)
-            val bottom = (bottomFade.toPx() / height).coerceIn(0f, 0.5f)
-            val brush = Brush.verticalGradient(
-                0f to Color.Transparent,
-                top to Color.Black,
-                (1f - bottom).coerceAtLeast(top) to Color.Black,
-                1f to Color.Transparent
-            )
-            onDrawWithContent {
-                drawContent()
-                drawRect(brush, blendMode = BlendMode.DstIn)
-            }
-        }
+// Phone landscape (split + compact) places only the controls stack in the right pane
+// (no artwork above it, no bottom actions row below it), so full-size transport
+// buttons fit whenever the pane is wide and tall enough.
+private const val SplitFullControlsMinHeightDp = 280f
+private const val SplitFullControlsPaneWidthDp = 2 * 61 + 58 + 2 * 24 + 2 * 25
 
-/** 横屏歌词面板顶/底渐变（saveLayer+DstIn，与竖屏 clipPlayerLyrics 同机制——
- *  Offscreen 图层变体在该面板上不生效）。顶部先让过 Lyric 的 16dp 固定垫高
- *  （insetsHandled），渐变从内容真实顶缘起 32dp 淡入；底部在面板底缘上方
- *  48dp 淡出，与竖屏底缘过渡同宽。 */
+internal fun playerCompactControls(
+    layout: PlayerWindowLayout,
+    availableWidthDp: Float,
+    availableHeightDp: Float
+): Boolean {
+    if (!layout.split) return layout.compact
+    if (layout.tabletLandscape) return false
+    return availableHeightDp < SplitFullControlsMinHeightDp ||
+        availableWidthDp < 2 * SplitFullControlsPaneWidthDp
+}
+
+/** Row assigns the rounding remainder to its first weighted child. */
+internal fun lyricPaneWidthPx(widthPx: Int, split: Boolean): Int =
+    if (split) (widthPx.coerceAtLeast(0) + 1) / 2 else widthPx
+
+/** 直接挂在横屏歌词视口上，顶部留白和工具按钮不参与渐变计算。 */
 internal fun Modifier.lyricPaneEdgeFade(
-    contentTopInset: Dp = 16.dp,
     topFade: Dp = 32.dp,
     bottomFade: Dp = 48.dp
 ): Modifier = drawWithCache {
     val height = size.height.coerceAtLeast(1f)
-    val contentTop = contentTopInset.toPx().coerceAtMost(height * 0.5f)
-    val topEnd = (contentTop + topFade.toPx()).coerceAtMost(height)
-    val bottomStart = (height - bottomFade.toPx()).coerceAtLeast(topEnd)
+    val topEnd = (topFade.toPx() / height).coerceIn(0f, 0.5f)
+    val bottomStart = (1f - bottomFade.toPx() / height).coerceIn(topEnd, 1f)
     val brush = Brush.verticalGradient(
         0f to Color.Transparent,
-        contentTop / height to Color.Transparent,
-        topEnd / height to Color.Black,
-        bottomStart / height to Color.Black,
+        topEnd to Color.Black,
+        bottomStart to Color.Black,
         1f to Color.Transparent
     )
     val paint = Paint()
@@ -123,7 +122,7 @@ internal fun Modifier.lyricPaneEdgeFade(
         val canvas = drawContext.canvas
         canvas.saveLayer(bounds, paint)
         try {
-            drawContent()
+            clipRect { this@onDrawWithContent.drawContent() }
             drawRect(brush, blendMode = BlendMode.DstIn)
         } finally {
             canvas.restore()

@@ -1,5 +1,11 @@
 package yos.music.player.code.utils.player
 
+import yos.music.player.data.remote.RemoteUri
+
+// Downloads keep the original library URI, but playback reads the local file.
+internal fun playbackBufferKey(trackKey: String?, completedUris: Set<String>): String? =
+    trackKey?.takeIf { it !in completedUris && RemoteUri.parseServerId(it) != null }
+
 internal data class PlaybackProgressSnapshot(
     val positionMs: Long,
     val durationMs: Long,

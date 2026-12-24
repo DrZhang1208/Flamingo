@@ -213,7 +213,8 @@ private suspend fun awaitLyricIdle(transitions: TransitionWork?) {
 }
 
 private suspend fun awaitIdleQueue() = suspendCancellableCoroutine { continuation ->
-    val queue = Looper.myQueue()
+    // 预排版等待的是 UI 线程空闲。异步测量恢复时，执行协程的线程可能没有 Looper。
+    val queue = Looper.getMainLooper().queue
     val handler = MessageQueue.IdleHandler {
         if (continuation.isActive) continuation.resume(Unit)
         false

@@ -63,9 +63,9 @@ import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.data.libraries.defaultAlbum
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.withNight
@@ -79,39 +79,58 @@ import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 
+private class ArtistAlbum(val name: String, val tracks: List<YosMediaItem>, val year: Int?)
+private class ArtistDetail(val songs: List<YosMediaItem>, val albums: List<ArtistAlbum>)
+
+// 年份沿用整张专辑的统计口径，封面和数量只取该艺人的歌曲。
+// 一次归集相关专辑，避免每个专辑及其可见行都重新遍历曲库。
+private fun artistAlbums(tracks: List<YosMediaItem>, library: List<YosMediaItem>): List<ArtistAlbum> {
+    val byAlbum = tracks.asSequence().filter { it.album != null }.groupBy { it.album.orEmpty() }
+    if (byAlbum.isEmpty()) return emptyList()
+    val allTracks = library.asSequence()
+        .filter { (it.album ?: defaultAlbum) in byAlbum }
+        .groupBy { it.album ?: defaultAlbum }
+    return byAlbum.map { (name, songs) ->
+        ArtistAlbum(name, songs, MusicLibrary.inferAlbumYear(allTracks[name].orEmpty()))
+    }.sortedByDescending { it.year ?: 0 }
+}
+
 @Composable
 fun ArtistInfo(
     navController: NavController,
     onBack: (() -> Unit)? = null,
+    paneArtistName: String? = null,
     // 横屏资料库右栏内打开专辑：非空时点击专辑不走路由
     onOpenAlbum: ((String) -> Unit)? = null
 ) {
-    val artistName = rememberSaveable(key = "ArtistInfo_artistName") {
-        mutableStateOf(LibraryObject.getTargetArtistName())
-    }
-    val rawSongs = remember(artistName.value) { MusicLibrary.Artist[artistName.value] }
-    val songs = produceState(initialValue = rawSongs, key1 = rawSongs) {
+    val artistName = paneArtistName ?: rememberSaveable { LibraryObject.getTargetArtistName() }
+    val library = MusicLibrary.songs
+    val rawSongs = remember(artistName, library) { MusicLibrary.Artist[artistName] }
+    val detail by produceState(ArtistDetail(rawSongs, emptyList()), rawSongs, library) {
         value = withContext(Dispatchers.Default) {
-            rawSongs.map { song ->
+            val sorted = rawSongs.map { song ->
                 val title = song.title ?: defaultTitle
                 val key = buildString(title.length * 2) {
                     for (ch in title) append(Pinyin.toPinyin(ch))
                 }
                 song to key
             }.sortedBy { it.second }.map { it.first }
+            ArtistDetail(sorted, artistAlbums(sorted, library))
         }
     }
+    val songs = detail.songs
+    val albums = detail.albums
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val completedUris by OfflineDownloadManager.completedUris.collectAsState()
     val showBatchConfirm = remember { mutableStateOf(false) }
-    val hasRemoteSongs = remember(songs.value) { songs.value.any { it.serverId != null } }
-    val allRemoteDownloaded = remember(songs.value, completedUris) {
-        hasRemoteSongs && songs.value.all { it.serverId == null || it.uri?.toString() in completedUris }
+    val hasRemoteSongs = remember(songs) { songs.any { it.serverId != null } }
+    val allRemoteDownloaded = remember(songs, completedUris) {
+        hasRemoteSongs && songs.all { it.serverId == null || it.uri?.toString() in completedUris }
     }
 
     if (showBatchConfirm.value) {
-        val pendingBatch = songs.value.filter { it.serverId != null && it.uri?.toString() !in completedUris }
+        val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
         BatchDownloadConfirmDialog(
             pendingCount = pendingBatch.size,
             title = "下载艺人歌曲",
@@ -120,23 +139,15 @@ fun ArtistInfo(
         )
     }
 
-    val albums = remember(songs.value) {
-        songs.value.groupBy { it.album }.mapNotNull { (album, albumSongs) ->
-            if (album == null) return@mapNotNull null
-            val year = MusicLibrary.albumYear(album)
-            album to year
-        }.sortedByDescending { it.second ?: 0 }.map { it.first }
-    }
-
-    val (songCount, totalMinutes) = rememberSaveable(songs.value) {
-        val totalDuration = songs.value.sumOf { it.duration }
+    val (songCount, totalMinutes) = remember(songs) {
+        val totalDuration = songs.sumOf { it.duration }
         val totalMinutes = totalDuration / 60000
-        val songCount = songs.value.size
+        val songCount = songs.size
         songCount to totalMinutes
     }
 
     Title(
-        title = artistName.value,
+        title = artistName,
         onBack = onBack,
         showLargeTitle = false,
         rightBarIcon = if (hasRemoteSongs) {
@@ -144,11 +155,11 @@ fun ArtistInfo(
                 TitleBarIcon(
                     icon = if (allRemoteDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                     onBack = {
-                        val pendingBatch = songs.value.filter { it.serverId != null && it.uri?.toString() !in completedUris }
+                        val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
                         if (pendingBatch.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
                             showBatchConfirm.value = true
                         } else {
-                            val target = if (pendingBatch.isNotEmpty()) pendingBatch else songs.value.filter { it.serverId != null }
+                            val target = if (pendingBatch.isNotEmpty()) pendingBatch else songs.filter { it.serverId != null }
                             triggerBatchDownloadWithFeedback(target, context)
                         }
                     }
@@ -183,7 +194,7 @@ fun ArtistInfo(
                 ) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(songs.value.maxByOrNull { MusicLibrary.getPlayCount(it.uri) }?.thumb)
+                            .data(songs.maxByOrNull { MusicLibrary.getPlayCount(it.uri) }?.thumb)
                             .crossfade(true).build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
@@ -192,7 +203,7 @@ fun ArtistInfo(
                 }
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = artistName.value,
+                    text = artistName,
                     fontSize = 17.5.sp,
                     textAlign = TextAlign.Center,
                     lineHeight = 23.5.sp,
@@ -205,12 +216,12 @@ fun ArtistInfo(
                     .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
                 ) {
                     NormalButton(painterResource(id = R.drawable.button_icon_play), stringResource(id = R.string.normal_button_play), Modifier.weight(1f)) {
-                        val items = songs.value
+                        val items = songs
                         if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.first(), items) }
                     }
                     Spacer(Modifier.width(15.dp))
                     NormalButton(painterResource(id = R.drawable.button_icon_shuffle), stringResource(id = R.string.normal_button_shuffle), Modifier.weight(1f)) {
-                        val items = songs.value
+                        val items = songs
                         if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.random(), items, shuffleModeEnabled = true) }
                     }
                 }
@@ -219,18 +230,18 @@ fun ArtistInfo(
 
         item { ArtistDivider() }
 
-        itemsIndexed(songs.value, key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "artist_song"}" }) { index, music ->
+        itemsIndexed(songs, key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "artist_song"}" }) { index, music ->
             key(music) {
                 ArtistSongsItem(
                     music = music,
-                    artistName = artistName.value,
+                    artistName = artistName,
                     isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                 ) {
-                    scope.launch(Dispatchers.IO) { MediaController.prepare(music, songs.value) }
+                    scope.launch(Dispatchers.IO) { MediaController.prepare(music, songs) }
                 }
             }
             key(index) {
-                if (index < songs.value.size - 1) {
+                if (index < songs.size - 1) {
                     Spacer(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp).alpha(0.25f).height(0.5.dp).background(Color.Black withNight Color.White))
                 }
             }
@@ -249,10 +260,10 @@ fun ArtistInfo(
                 ArtistDivider()
                 Text("专辑", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 18.dp).padding(top = 16.dp, bottom = 8.dp))
             }
-            itemsIndexed(albums, key = { _, album -> album }) { _, album ->
-                val albumSongs = songs.value.filter { it.album == album }
-                val albumCover = albumSongs.firstOrNull()?.thumb
-                val year = MusicLibrary.albumYear(album)
+            itemsIndexed(albums, key = { _, row -> row.name }) { _, row ->
+                val album = row.name
+                val albumCover = row.tracks.firstOrNull()?.thumb
+                val year = row.year
                 Row(
                     Modifier.fillMaxWidth().clickable {
                         if (onOpenAlbum != null) {
@@ -273,7 +284,7 @@ fun ArtistInfo(
                     Column {
                         Text(album, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val info = buildString {
-                            append("${albumSongs.size} 首")
+                            append("${row.tracks.size} 首")
                             if (year != null) append(" · $year")
                         }
                         Text(info, fontSize = 12.sp, modifier = Modifier.alpha(0.4f).padding(top = 2.dp))

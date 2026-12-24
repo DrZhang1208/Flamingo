@@ -62,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.MediaController.playingMusicList
@@ -128,11 +129,6 @@ private fun QueueLoopIcon(painter: Painter, activeProgress: Float) {
 @Composable
 internal fun PlayingList(
     navController: NavController,
-    shuffleModeEnabledLambda: () -> Boolean,
-    shuffleModeOnChanged: (Boolean) -> Unit,
-    repeatModeLambda: () -> Int,
-    repeatModeOnChanged: (Int) -> Unit,
-    thisMusicPlayingLambda: () -> YosMediaItem?,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -141,7 +137,8 @@ internal fun PlayingList(
         playingMusicList
     }
     val wanderMode = MediaController.wanderMode.value
-    val shuffleMode = shuffleModeEnabledLambda() && !wanderMode
+    val shuffleMode = MediaController.shuffleEnabled.value && !wanderMode
+    val repeatMode = MediaViewModelObject.repeatMode.intValue
     val hide = wanderMode || musicList.value.isNullOrEmpty() || shuffleMode
 
     YosWrapper {
@@ -195,7 +192,6 @@ internal fun PlayingList(
                                         if (!MediaController.wanderMode.value) {
                                             Vibrator.click(context)
                                             toggleShuffle()
-                                            shuffleModeOnChanged(!shuffleModeEnabledLambda())
                                         }
                                     },
                                     indication = null,
@@ -211,10 +207,10 @@ internal fun PlayingList(
                     }
                     YosWrapper {
                         val repeatHighlight = !wanderMode &&
-                            (repeatModeLambda() == REPEAT_MODE_ALL || repeatModeLambda() == REPEAT_MODE_ONE)
+                            (repeatMode == REPEAT_MODE_ALL || repeatMode == REPEAT_MODE_ONE)
                         val repeatBackgroundAlpha =
                             animateFloatAsState(targetValue = if (repeatHighlight) 0.9f else 0f)
-                        val repeatPainter = if ((if (wanderMode) REPEAT_MODE_OFF else repeatModeLambda()) == REPEAT_MODE_ONE) {
+                        val repeatPainter = if ((if (wanderMode) REPEAT_MODE_OFF else repeatMode) == REPEAT_MODE_ONE) {
                             painterResource(id = R.drawable.ic_nowplaying_repeatone)
                         } else {
                             painterResource(id = R.drawable.ic_nowplaying_repeat)
@@ -226,14 +222,13 @@ internal fun PlayingList(
                                     onClick = {
                                         if (!MediaController.wanderMode.value) {
                                             Vibrator.click(context)
-                                            val targetMode = when (repeatModeLambda()) {
+                                            val targetMode = when (mediaControl?.repeatMode ?: repeatMode) {
                                                 REPEAT_MODE_OFF -> REPEAT_MODE_ALL
                                                 REPEAT_MODE_ALL -> REPEAT_MODE_ONE
                                                 else -> REPEAT_MODE_OFF
                                             }
                                             mediaControl?.repeatMode = targetMode
                                             mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
-                                            repeatModeOnChanged(targetMode)
                                         }
                                     },
                                     indication = null,
@@ -289,8 +284,9 @@ internal fun PlayingList(
                     }
                 }
             } else {
-                val musicIndex = remember(musicList.value, thisMusicPlayingLambda()) {
-                    musicList.value?.indexOf(musicPlaying.value) ?: 0
+                val currentUri = musicPlaying.value?.uri
+                val musicIndex = remember(musicList.value, currentUri) {
+                    musicList.value?.indexOfFirst { it.uri == currentUri }?.coerceAtLeast(0) ?: 0
                 }
                 val scope = rememberCoroutineScope()
                 val state = rememberLazyListState(

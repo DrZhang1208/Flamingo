@@ -6,11 +6,9 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -21,9 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +35,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,15 +60,12 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import yos.music.player.ui.UI
 import yos.music.player.ui.toUI
-import com.cormor.overscroll.core.overScrollVertical
-import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
@@ -103,6 +98,7 @@ fun AlbumInfo(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedContentScope: AnimatedContentScope? = null,
     onBack: (() -> Unit)? = null,
+    paneAlbumName: String? = null,
     // 横屏资料库右栏内打开艺人：非空时点击艺人不走路由
     onOpenArtist: ((String) -> Unit)? = null
 ) =
@@ -111,12 +107,12 @@ fun AlbumInfo(
             .fillMaxSize()
         /*.statusBarsPadding()*/
     ) {
-            val albumName = rememberSaveable(key = "AlbumInfo_albumName") {
-            mutableStateOf(LibraryObject.getTargetAlbumName())
+        val albumName = paneAlbumName ?: rememberSaveable { LibraryObject.getTargetAlbumName() }
+        val library = MusicLibrary.songs
+        val rawSongs = remember(albumName, library) {
+            if (albumName.isEmpty()) emptyList() else MusicLibrary.Album[albumName]
         }
-
-        val rawSongs = if (albumName.value.isEmpty()) emptyList() else MusicLibrary.Album[albumName.value]
-        val hideMusic = albumName.value.isEmpty() || rawSongs.isEmpty()
+        val hideMusic = albumName.isEmpty() || rawSongs.isEmpty()
         if (hideMusic) {
             val message = stringResource(id = R.string.tip_no_album_info)
             Title(
@@ -143,16 +139,24 @@ fun AlbumInfo(
             }
             val isMultiDisc = discGroups.size > 1
 
-            val mainArtists = rememberSaveable(key = "AlbumInfo_mainArtists") {
-                mutableStateOf(songs.firstOrNull()?.artistsList ?: defaultArtists)
-            }
-            val mainArtistsName = rememberSaveable(key = "AlbumInfo_mainArtistsName") {
-                mutableStateOf(songs.firstOrNull()?.artistsName ?: defaultArtistsName)
-            }
-
+            val mainArtists = remember(songs) { songs.firstOrNull()?.artistsList ?: defaultArtists }
             val albumArtists = remember(songs) { songs.flatMap { it.artistsList ?: emptyList() }.distinct().sorted() }
 
-            val (songCount, totalMinutes) = rememberSaveable(songs) {
+            val credits by produceState<Map<String, List<YosMediaItem>>>(emptyMap(), albumArtists, library) {
+                if (albumArtists.isEmpty()) return@produceState
+                value = withContext(Dispatchers.Default) {
+                    val participants = albumArtists.associateWith { mutableListOf<YosMediaItem>() }
+                    for (song in library) {
+                        for (name in song.artistsList ?: defaultArtists) {
+                            val tracks = participants[name] ?: continue
+                            if (tracks.lastOrNull() !== song) tracks.add(song)
+                        }
+                    }
+                    participants
+                }
+            }
+
+            val (songCount, totalMinutes) = remember(songs) {
                 val totalDuration = songs.sumOf { it.duration }
                 val totalMinutes = totalDuration / 60000
                 val songCount = songs.size
@@ -179,7 +183,7 @@ fun AlbumInfo(
             }
 
             Title(
-                title = albumName.value,
+                title = albumName,
                 onBack = onBack,
                 showLargeTitle = false,
                 rightBarIcon = if (hasRemoteSongs) {
@@ -211,10 +215,10 @@ fun AlbumInfo(
                     ) {
                         /*with(sharedTransitionScope) {*/
                         ShadowImage(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                // 横屏右栏更窄，加大两侧内缩让封面明显变小
-                                .padding(horizontal = if (isLandscape()) 120.dp else 54.5.dp)
+                            modifier = if (isLandscape()) {
+                                // 依据右栏实际可用宽度缩放，避免固定边距挤掉整个封面。
+                                Modifier.widthIn(max = 382.dp).fillMaxWidth(0.55f)
+                            } else Modifier.fillMaxWidth().padding(horizontal = 54.5.dp)
                             /*.sharedElement(
                                 sharedTransitionScope.rememberSharedContentState(key = "image-$albumName"),
                                 animatedVisibilityScope = animatedContentScope
@@ -229,14 +233,14 @@ fun AlbumInfo(
                         Spacer(modifier = Modifier.height(14.dp))
 
                         Text(
-                            text = albumName.value,
+                            text = albumName,
                             fontSize = 17.5.sp,
                             textAlign = TextAlign.Center,
                             lineHeight = 23.5.sp,
                             color = MaterialTheme.colorScheme.primary
                         )
 
-                        val albumYear = MusicLibrary.albumYear(albumName.value)
+                        val albumYear = remember(rawSongs) { MusicLibrary.inferAlbumYear(rawSongs) }
                         Text(
                             text = if (albumYear != null) "ALBUM · $albumYear" else "ALBUM",
                             fontSize = 11.5.sp,
@@ -315,7 +319,7 @@ fun AlbumInfo(
                         key(music) {
                             AlbumSongsItem(
                                 music = music,
-                                mainArtists = mainArtists.value,
+                                mainArtists = mainArtists,
                                 isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                             ) {
                                 scope.launch(Dispatchers.IO) {
@@ -366,7 +370,7 @@ fun AlbumInfo(
                         Text("歌手", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 18.dp).padding(top = 16.dp, bottom = 8.dp))
                     }
                     itemsIndexed(albumArtists, key = { _, artist -> artist }) { _, artist ->
-                        val artistSongs = MusicLibrary.Artist[artist]
+                        val artistSongs = credits[artist].orEmpty()
                         val artistCover = artistSongs.firstOrNull()?.thumb
                         Row(
                             Modifier.fillMaxWidth() .clickable {
@@ -387,7 +391,7 @@ fun AlbumInfo(
                             Spacer(Modifier.width(14.dp))
                             Column {
                                 Text(artist, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${artistSongs.size} 首", fontSize = 12.sp, modifier = Modifier.alpha(0.4f).padding(top = 2.dp))
+                                Text(if (credits.containsKey(artist)) "${artistSongs.size} 首" else "", fontSize = 12.sp, modifier = Modifier.alpha(0.4f).padding(top = 2.dp))
                             }
                         }
                     }

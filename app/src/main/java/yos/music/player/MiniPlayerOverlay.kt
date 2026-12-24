@@ -184,7 +184,7 @@ internal fun MiniPlayerOverlay(
     showNowPlaying: State<Boolean>,
     nowPageNowPlaying: MutableState<String>,
     miniPlayerHeight: Dp,
-    bottomBarHeightPx: Int,
+    bottomInsetPx: Int,
     isLandscapeNow: Boolean,
     landscapeRailInset: Dp,
     landscapeContentEndInset: Dp,
@@ -202,10 +202,8 @@ internal fun MiniPlayerOverlay(
 
     // 播放条&播放界面
     YosWrapper {
-        // 竖屏等底栏完成首次测量（translationY 需要它的真实高度）；
-        // 横屏下 height 只有这一门槛用途——侧栏不上报、冷启动横屏
-        // 时不能因此把整个播放层跳过（否则要先竖再横才能见迷你条）
-        if (!isLandscapeNow && bottomBarHeightPx == 0) return@YosWrapper
+        // 底栏布局完成后再放置迷你条。侧栏模式下，系统底部安全距离可以为零。
+        if (!isLandscapeNow && bottomInsetPx == 0) return@YosWrapper
 
         // 横屏让位侧栏全走绘制相位：播放层布局恒满宽，收起态由
         // Surface 的裁剪形状左缘（railInset，随展开平滑收拢到 0）
@@ -213,6 +211,14 @@ internal fun MiniPlayerOverlay(
         // 也没有中点切宽的单帧跳变
         val glassEnabledOuter = LocalLiquidGlassConfig.current.enabled
         val useGlassOuter = glassEnabledOuter && glassBackdropState != null
+        // 控件和实时玻璃背景共用收起位置，随展开进度一起消除底部偏移。
+        val collapsedBottomPx = with(density) {
+            bottomInsetPx + when {
+                isLandscapeNow -> 10.dp.toPx()
+                useGlassOuter -> 8.dp.toPx()
+                else -> 10f
+            }
+        }
 
         var outerBoxRootOrigin by remember { mutableStateOf(Offset.Zero) }
 
@@ -243,13 +249,7 @@ internal fun MiniPlayerOverlay(
                     val scaleNow = collapsedScale + (1f - collapsedScale) * sheetState.progress
                     this.scaleX = scaleNow
                     this.scaleY = scaleNow
-                    this.translationY =
-                        if (isLandscapeNow)
-                            -10.dp.toPx() * (sheetState.menuAlpha)
-                        else if (useGlassOuter)
-                            -(bottomBarHeightPx + 8.dp.toPx()) * (sheetState.menuAlpha)
-                        else
-                            -(bottomBarHeightPx + 10) * (sheetState.menuAlpha)
+                    this.translationY = -collapsedBottomPx * sheetState.menuAlpha
                     this.transformOrigin = TransformOrigin(0.5f, 1f)
                 },
             contentAlignment = Alignment.BottomCenter
@@ -476,11 +476,7 @@ internal fun MiniPlayerOverlay(
                                                 0.93f
                                             }
                                             val scaleNow = collapsedScale + (1f - collapsedScale) * p
-                                            val outerTy = if (isLandscapeNow) {
-                                                -10.dp.toPx() * (1f - p)
-                                            } else {
-                                                -(bottomBarHeightPx + 8.dp.toPx()) * (1f - p)
-                                            }
+                                            val outerTy = -collapsedBottomPx * (1f - p)
                                             val surfaceTy = (boxSize.height - miniPlayerHeightPx) * (1f - p)
                                             val horiz = computeMiniPlayerHorizontalBounds(
                                                 totalWidth = boxSize.width,
@@ -513,6 +509,20 @@ internal fun MiniPlayerOverlay(
 
                     // 播放页只关心是否完全展开，避免订阅每帧变化的弹簧进度。
                     val showMenu by remember(sheetState) { derivedStateOf { sheetState.showMenu } }
+
+                    // Register the fallback first. A visible landscape pane or dialog
+                    // must handle Back before the outer sheet, including after rotation.
+                    if (showNowPlaying.value) {
+                        BackHandler {
+                            if (nowPageNowPlaying.value != Album) {
+                                nowPageNowPlaying.value = Album
+                            } else {
+                                scope.launch {
+                                    sheetProgress.animateTo(0f, animationSpec = navSpec)
+                                }
+                            }
+                        }
+                    }
 
                     // NowPlaying：保持常驻布局以提供封面共享过渡锚点与歌词预热，
                     // 收起态下严格保持 alpha = 0f，随展开与玻璃底板平滑交叉淡入淡出
@@ -748,21 +758,7 @@ internal fun MiniPlayerOverlay(
                         modifier = Modifier.fillMaxSize()
                     )
                     }
-                    // 必须条件挂载而非长期驻留 BackHandler(enabled = ...)：
-                    // OnBackPressedDispatcher 按注册时间 LIFO 调度，长期驻留的 BackHandler
-                    // 即使代码写在后面，也会排在后打开的 NavHost 页面（如编辑信息页）之下。
-                    // 仅在 showNowPlaying 为 true 时挂载，保证每次展开播放页都注册到栈顶。
-                    if (showNowPlaying.value) {
-                        BackHandler {
-                            if (nowPageNowPlaying.value != Album) {
-                                nowPageNowPlaying.value = Album
-                            } else {
-                                scope.launch {
-                                    sheetProgress.animateTo(0f, animationSpec = navSpec)
-                                }
-                            }
-                        }
-                    }
+
                 }
             }
         }

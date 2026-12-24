@@ -39,7 +39,6 @@ import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.CachedTags
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.RemoteTagExtractor
-import yos.music.player.data.remote.RemoteUri
 import yos.music.player.ui.widgets.effects.preloadNowPlayingBackground
 
 @Stable
@@ -160,24 +159,25 @@ object MediaController {
     internal fun livePlayer(): Player? =
         YosPlaybackService.instance?.currentPlayerForUi() ?: mediaControl
 
-    internal fun isActivelyPlaying(): Boolean {
-        val p = livePlayer() ?: return false
-        return p.isPlaying && YosPlaybackService.instance?.isPlaybackStalled != true
-    }
+    internal fun isActivelyPlaying(player: Player? = livePlayer()): Boolean =
+        player?.isPlaying == true && YosPlaybackService.instance?.isPlaybackStalled != true
 
-    internal fun playbackProgress(bufferedFraction: Double? = null): PlaybackProgressSnapshot {
+    internal fun playbackProgress(
+        bufferKey: String? = null,
+        bufferedFraction: Double? = null,
+        sampledPositionMs: Long? = null
+    ): PlaybackProgressSnapshot {
         val live = livePlayer()?.takeIf { it.currentMediaItem != null }
         val song = musicPlaying.value
         val restored = restoredPlayStatus.value?.takeIf { it.music?.uri == song?.uri }
         val duration = live?.duration?.takeIf { it > 0L } ?: song?.duration ?: 0L
-        val remote = RemoteUri.isRemoteScheme(song?.uri?.scheme)
         val bufferedMs = when {
-            !remote -> null
+            bufferKey == null || bufferKey != song?.uri?.toString() -> null
             bufferedFraction != null && duration > 0L -> (bufferedFraction * duration).toLong()
             else -> live?.bufferedPosition
         }
         return playbackProgressSnapshot(
-            live?.currentPosition, duration, restored?.position ?: 0L, song?.duration ?: 0L,
+            sampledPositionMs ?: live?.currentPosition, duration, restored?.position ?: 0L, song?.duration ?: 0L,
             playerBufferedPositionMs = bufferedMs
         )
     }

@@ -27,6 +27,7 @@ internal class PlayerProgressState(initialPositionMs: Float, initialDurationMs: 
     // 展示值朝采样目标做指数平滑，缓冲条每次增长都是连续动画，不是整块跳变。
     private var bufferedTargetMs = initialPositionMs
     private var bufferResumePending = true
+    private var hasBufferTarget = false
     var bufferedPositionMs by mutableFloatStateOf(initialPositionMs)
         private set
     var dragging by mutableStateOf(false)
@@ -39,11 +40,13 @@ internal class PlayerProgressState(initialPositionMs: Float, initialDurationMs: 
         resumePending = true
         // 离开/返回页面期间的缓冲进度跳变不是真实的连续下载过程，直接对齐，不补动画
         bufferResumePending = true
+        hasBufferTarget = false
     }
 
     /** 更新缓冲目标；展示值在下一次 frame() 里朝它做平滑过渡，而不是直接赋值跳变 */
     fun updateBufferedTarget(target: Float) {
         bufferedTargetMs = target
+        hasBufferTarget = true
     }
 
     fun frame(nowMs: Long, playing: Boolean, speed: Float, report: Float?): Float {
@@ -58,7 +61,7 @@ internal class PlayerProgressState(initialPositionMs: Float, initialDurationMs: 
         }
         resumePending = false
         lastLiveMs = live
-        bufferedPositionMs = nextBufferedFrame(nowMs)
+        if (hasBufferTarget) bufferedPositionMs = nextBufferedFrame(nowMs)
         return positionMs
     }
 

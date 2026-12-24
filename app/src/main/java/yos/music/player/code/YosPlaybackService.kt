@@ -344,6 +344,7 @@ class YosPlaybackService : MediaSessionService() {
         networkRecovery.registerNetworkMonitor()
 
         val forwardingPlayer = PlaybackForwardingPlayer(player)
+        MediaViewModelObject.repeatMode.intValue = player.repeatMode
         forwardingPlayer.addListener(ServicePlayerListener(player))
 
         listenDurationJob?.cancel()
@@ -549,6 +550,10 @@ class YosPlaybackService : MediaSessionService() {
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
                 SleepTimerManager.onManualPause()
             }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            MediaViewModelObject.repeatMode.intValue = repeatMode
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {

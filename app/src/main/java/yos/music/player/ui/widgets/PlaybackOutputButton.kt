@@ -50,13 +50,13 @@ internal fun rememberPlaybackAudioOutput(): PlaybackAudioOutput {
 @Composable
 internal fun PlaybackOutputButton(
     deviceName: String, externalOutput: Boolean, onClick: () -> Unit,
-    compactWindow: Boolean = false, modifier: Modifier = Modifier
+    compactWindow: Boolean = false, modifier: Modifier = Modifier, enabled: Boolean = true
 ) {
     val label = stringResource(R.string.playback_output_title)
     Column(modifier.then(if (compactWindow) Modifier.height(36.dp) else
         Modifier.heightIn(min = 53.dp))
         .clickable(remember { MutableInteractionSource() }, indication = null,
-            role = Role.Button, onClickLabel = label, onClick = onClick),
+            enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.height(36.dp), contentAlignment = Alignment.Center) {
             AnimatedContent(externalOutput, transitionSpec = {

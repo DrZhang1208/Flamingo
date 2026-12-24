@@ -485,7 +485,7 @@ internal fun NativeLyricRow(
     // so skipped rows never draw a new sweep through their old opacity animation.
     val animatedAlpha by key(seekRevision, SettingsLibrary.EnableWordByWordLyric) {
         animateFloatAsState(if (active || staticText || !past) 1f else 0.3f,
-            if (animationsEnabled) spring(dampingRatio = 1f, stiffness = 260f) else snap(), label = "NativeLyricEmphasis")
+            if (animationsEnabled) spring(dampingRatio = 1f, stiffness = 700f) else snap(), label = "NativeLyricEmphasis")
     }
     val alpha = if (animationsEnabled) animatedAlpha else if (active || staticText || !past) 1f else 0.3f
     val scale = SettingsLibrary.LyricFontScale.coerceIn(0.8f, 1.2f)

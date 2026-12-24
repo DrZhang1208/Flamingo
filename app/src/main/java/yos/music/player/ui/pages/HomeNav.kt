@@ -350,7 +350,9 @@ fun HomeNav(
                                     navController = navController,
                                     title = stringResource(id = R.string.page_playlists_tab_title)
                                 )
-                                MainTabIndex.LIBRARY -> Library(navController)
+                                MainTabIndex.LIBRARY -> Library(
+                                    navController, isActive = tabState.currentPage == MainTabIndex.LIBRARY
+                                )
                                 MainTabIndex.MINE -> Mine(
                                     navController = navController,
                                     onOpenPlaylistsTab = {

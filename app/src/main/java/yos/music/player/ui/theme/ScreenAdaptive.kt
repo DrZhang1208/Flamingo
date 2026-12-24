@@ -7,7 +7,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 
 /** 设计基准屏幕宽度（dp） */
 private const val BASE_WIDTH = 360f
@@ -15,12 +14,14 @@ private const val BASE_WIDTH = 360f
 /** 最小缩放比例，防止在极小屏幕上元素过小 */
 private const val MIN_SCALE = 0.75f
 
-/**
- * 当前是否横屏，与 MainActivity 隐藏状态栏的判断同口径。
- */
+/** 侧栏 132dp，余下至少为分类和详情保留 180dp 和 288dp。窄分屏沿用底栏。 */
+internal fun supportsLandscapeNavigation(landscape: Boolean, widthDp: Int): Boolean =
+    landscape && widthDp >= 600
+
 @Composable
-fun isLandscape(): Boolean =
-    LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+fun isLandscape(): Boolean = with(LocalConfiguration.current) {
+    supportsLandscapeNavigation(orientation == Configuration.ORIENTATION_LANDSCAPE, screenWidthDp)
+}
 
 /**
  * 自适应 dp 值。

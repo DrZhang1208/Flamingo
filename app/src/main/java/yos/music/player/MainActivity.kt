@@ -136,7 +136,8 @@ class MainActivity : ComponentActivity() {
 
                     val scope = rememberCoroutineScope()
                     // 实时导航栏高度（底栏留白显式求和用）
-                    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    val navigationBars = WindowInsets.navigationBars
+                    val navBarBottom = navigationBars.asPaddingValues().calculateBottomPadding()
 
                     val miniPlayerHeight = rememberAdaptive(62)
                     val height = remember("MainActivity_height") { mutableIntStateOf(0) }
@@ -157,8 +158,18 @@ class MainActivity : ComponentActivity() {
                     }
                     // 侧栏内容缩进：安全距离抵扣图标自带的 24dp 起始内边距（留 6dp 间隙），
                     // 全额让位会显得过大的空白
-                    val landscapeRailInset = (landscapeSafeInset - 18.dp).coerceAtLeast(0.dp)
-                    val landscapeContentEndInset = landscapeSafeInset
+                    val landscapeRailInset = with(density) {
+                        if (isLandscapeNow) maxOf(
+                            landscapeSafeInset - 18.dp,
+                            navigationBars.getLeft(this, LayoutDirection.Ltr).toDp()
+                        ) else 0.dp
+                    }
+                    val landscapeContentEndInset = with(density) {
+                        if (isLandscapeNow) maxOf(
+                            landscapeSafeInset,
+                            navigationBars.getRight(this, LayoutDirection.Ltr).toDp()
+                        ) else 0.dp
+                    }
 
                     // 逻辑初始化区域
                     val navController = rememberNavController()
@@ -351,7 +362,7 @@ class MainActivity : ComponentActivity() {
                                 // 横屏右缘安全边距下发：右缘内容元素自行消费，
                                 // 横向滚动区块不消费保持全宽
                                 CompositionLocalProvider(
-                                    LocalLandscapeEndInset provides landscapeSafeInset
+                                    LocalLandscapeEndInset provides landscapeContentEndInset
                                 ) {
                                     AppNavHost(
                                         navController = navController,
@@ -401,7 +412,8 @@ class MainActivity : ComponentActivity() {
                         showNowPlaying = showNowPlaying,
                         nowPageNowPlaying = nowPageNowPlaying,
                         miniPlayerHeight = miniPlayerHeight,
-                        bottomBarHeightPx = height.intValue,
+                        // 底栏测量值已包含系统导航栏。改用侧栏后，仅保留系统底部安全距离。
+                        bottomInsetPx = if (isLandscapeNow) navigationBars.getBottom(density) else height.intValue,
                         isLandscapeNow = isLandscapeNow,
                         landscapeRailInset = landscapeRailInset,
                         landscapeContentEndInset = landscapeContentEndInset,

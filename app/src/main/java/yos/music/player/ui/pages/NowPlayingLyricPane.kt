@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -26,6 +25,7 @@ import yos.music.player.data.objects.NowPlayingLyricState
 import yos.music.player.ui.widgets.LyricSeekPreviewState
 import yos.music.player.ui.widgets.YosLyricView
 import yos.music.player.ui.widgets.basic.YosWrapper
+import yos.music.player.ui.widgets.lyricPaneEdgeFade
 
 @Composable
 internal fun Lyric(
@@ -34,21 +34,16 @@ internal fun Lyric(
     onViewportInsetChanged: (Int) -> Unit,
     compactWindow: Boolean = false,
     splitWindow: Boolean = false,
-    insetsHandled: Boolean = false,
     translationLambda: () -> Boolean,
     romajiLambda: () -> Boolean = { true },
     seekPreviewState: LyricSeekPreviewState,
     shouldRenderContent: Boolean,
-    showMiniPlayer: () -> Boolean,
     userScrollEnabled: Boolean = true,
     renderActive: Boolean = true,
     onLineLongPress: (Int) -> Unit,
     onBackClick: () -> Unit,
     topInsetDp: Dp? = null
 ) = YosWrapper {
-
-    val context = LocalContext.current
-
 
     Column(
         Modifier
@@ -61,11 +56,11 @@ internal fun Lyric(
             // onSizeChanged 必须在最外层：挂到 windowInsetsPadding 内层只报 height()
             // 的值、少一个状态栏 inset，lyricsTop 比歌词视口真实顶部矮一截，
             // 顶部 32dp 渐变整段落进空白垫高层——遮罩永远不可见。
-            val topSpace = if (insetsHandled) Modifier.height(16.dp)
+            val topSpace = if (splitWindow) Modifier.height(16.dp)
             else if (topInsetDp != null) Modifier.padding(top = topInsetDp)
-                .height(if (splitWindow) 16.dp else if (compactWindow) 94.dp else 110.dp)
+                .height(if (compactWindow) 94.dp else 110.dp)
             else Modifier.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
-                .height(if (splitWindow) 16.dp else if (compactWindow) 94.dp else 110.dp)
+                .height(if (compactWindow) 94.dp else 110.dp)
             Spacer(modifier = Modifier.onSizeChanged { onViewportInsetChanged(it.height) }.then(topSpace))
 
             // 歌词控件较重，首次打开播放页时延后到展开动画结束后再初始化；
@@ -96,7 +91,8 @@ internal fun Lyric(
                         subTextSize = SettingsLibrary.TranslationFontSize
                     ),
                     weightLambda = weightLambda,
-                    modifier = Modifier,
+                    // 在顶部 Spacer 之后绘制，保证手机和平板都从首个可见像素开始渐变。
+                    modifier = if (splitWindow) Modifier.lyricPaneEdgeFade() else Modifier,
                     onLineLongPress = onLineLongPress,
                     onBackClick = onBackClick
                 )

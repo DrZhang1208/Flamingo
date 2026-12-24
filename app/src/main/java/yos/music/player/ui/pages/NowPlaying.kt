@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,13 +67,11 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -91,7 +90,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
 import com.blankj.utilcode.util.TimeUtils
@@ -99,7 +97,6 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import yos.music.liquidglass.LocalLiquidGlassBackdrop
 import yos.music.liquidglass.LocalLiquidGlassConfig
@@ -108,11 +105,8 @@ import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.player.code.MediaController
 import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
-import yos.music.player.code.MediaController.shuffleEnabled
 import yos.music.player.code.SystemMediaControlResolver
 import yos.music.player.code.utils.others.Vibrator
-import yos.music.player.code.utils.player.FadeExo.fadePause
-import yos.music.player.code.utils.player.FadeExo.fadePlay
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
@@ -134,6 +128,8 @@ import yos.music.player.ui.widgets.ALBUM_ARTWORK_ENDPOINT
 import yos.music.player.ui.widgets.COMPACT_ARTWORK_ENDPOINT
 import yos.music.player.ui.widgets.LANDSCAPE_ARTWORK_ENDPOINT
 import yos.music.player.ui.widgets.LandscapePlayerLayout
+import yos.music.player.ui.widgets.LocalPlaybackFrameSampler
+import yos.music.player.ui.widgets.PlaybackFrameSampler
 import yos.music.player.ui.widgets.LocalNativeLyricRenderCache
 import yos.music.player.ui.widgets.LocalNativeLyricWarmup
 import yos.music.player.ui.widgets.LyricSeekPreviewState
@@ -156,15 +152,16 @@ import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.YosWrapper
 import yos.music.player.ui.widgets.clipPlayerLyrics
 import yos.music.player.ui.widgets.effects.YosFloatingLight
+import yos.music.player.ui.widgets.effects.horizontalEdgeFade
 import yos.music.player.ui.widgets.effects.overlayEffect
-import yos.music.player.ui.widgets.lyricPaneEdgeFade
+import yos.music.player.ui.widgets.lyricPaneWidthPx
+import yos.music.player.ui.widgets.lyricCacheIdentity
+import yos.music.player.ui.widgets.playerCompactControls
 import yos.music.player.ui.widgets.playerHeaderModifier
 import yos.music.player.ui.widgets.playerWindowLayout
-import yos.music.player.ui.widgets.playerWindowPane
 import yos.music.player.ui.widgets.rememberArtworkPauseProgress
 import yos.music.player.ui.widgets.rememberPlaybackAudioOutput
 import yos.music.player.ui.widgets.rememberStableTopInsetDp
-import yos.music.player.ui.widgets.verticalEdgeFade
 import kotlin.math.roundToInt
 
 
@@ -221,15 +218,16 @@ fun NowPlaying(
         val cutoutTopPx = cutoutInsets.getTop(density)
         val cutoutRightPx = cutoutInsets.getRight(density, layoutDir)
         val cutoutBottomPx = cutoutInsets.getBottom(density)
+        // The two weighted panes and the lyric warmer must use the same pixel
+        // bounds, including the minimum clearance on devices without a cutout.
+        val sidePx = with(density) { 14.dp.roundToPx() }
+        val leftPx = maxOf(navBarLeftPx, cutoutLeftPx, sidePx)
+        val rightPx = maxOf(navBarRightPx, cutoutRightPx, sidePx)
+        val topPx = maxOf(statusBarTopPx, cutoutTopPx)
+        val bottomPx = maxOf(navBarBottomPx, cutoutBottomPx)
+        val paneSpacePx = (constraints.maxWidth - leftPx - rightPx).coerceAtLeast(0)
         val landscapePadding = with(density) {
-            // 横屏给左右留基础边距：摄像头挖孔在某些设备横屏下上报为 0，仍会压住内容
-            val landscapeSideBase = if (maxWidth > maxHeight) 14.dp else 0.dp
-            PaddingValues.Absolute(
-                left = maxOf(navBarLeftPx, cutoutLeftPx, landscapeSideBase.roundToPx()).toDp(),
-                top = maxOf(statusBarTopPx, cutoutTopPx).toDp(),
-                right = maxOf(navBarRightPx, cutoutRightPx, landscapeSideBase.roundToPx()).toDp(),
-                bottom = maxOf(navBarBottomPx, cutoutBottomPx).toDp()
-            )
+            PaddingValues.Absolute(leftPx.toDp(), topPx.toDp(), rightPx.toDp(), bottomPx.toDp())
         }
         val fullyCollapsed by remember(artworkBridge) {
             derivedStateOf { artworkBridge.progress() == 0f }
@@ -242,15 +240,17 @@ fun NowPlaying(
         // 控件面板是否仍在组合中（含 200ms 退出动画）：触摸屏蔽层跟随它，
         // 而不是跟随 showControl——否则淡出期间点面板会穿透到歌词
         val controlsPresent = remember { mutableStateOf(false) }
-        val window = playerWindowLayout(maxWidth.value, windowHeight)
+        val availableWidthDp = with(density) { paneSpacePx.toDp().value }
+        val availableHeightDp = with(density) { (constraints.maxHeight - topPx - bottomPx).toDp().value }
+        val window = playerWindowLayout(
+            maxWidth.value, windowHeight, availableWidthDp, availableHeightDp
+        )
         val compactWindow = window.compact
+        val compactControls = playerCompactControls(window, availableWidthDp, availableHeightDp)
         val splitWindow = window.split
         val effectiveTopInsetDp = rememberStableTopInsetDp(splitWindow, maxWidth, maxHeight)
         val tabletLandscape = window.tabletLandscape
-        val tabletPage = remember(tabletLandscape) { mutableStateOf(Lyric) }
-        LaunchedEffect(tabletLandscape, fullyCollapsed) {
-            if (tabletLandscape && fullyCollapsed) tabletPage.value = Lyric
-        }
+        val compactLandscape = splitWindow && !tabletLandscape
         LaunchedEffect(splitWindow, headerTarget) {
             if (!splitWindow && headerTarget != null) {
                 if (!headerInitialized.value) {
@@ -280,6 +280,7 @@ fun NowPlaying(
         val seekInCancelArea = remember(thisMusicPlaying.value?.uri) { mutableStateOf(false) }
         val lyricSeekPreview = remember(thisMusicPlaying.value?.uri) { LyricSeekPreviewState() }
         val progressTrackKey = thisMusicPlaying.value?.uri?.toString()
+        val playbackSamples = remember(progressTrackKey) { PlaybackFrameSampler() }
         val playerProgress = rememberSaveable(progressTrackKey,
             key = "NowPlaying_progress_$progressTrackKey", saver = PlayerProgressState.Saver) {
             val initial = MediaController.playbackProgress()
@@ -316,19 +317,16 @@ fun NowPlaying(
             mutableStateOf(!showMiniPlayer())
         }
         // 仓键含 generation：同曲目重开命中热缓存，歌词重新解析则换新仓
-        val lyricStoreKey = "${lyricState.value.trackKey ?: progressTrackKey}:${lyricState.value.generation}"
+        val lyricStoreKey by remember(lyricState, progressTrackKey) {
+            lyricCacheIdentity(lyricState, progressTrackKey)
+        }
         val lyricRenderCache = remember(lyricStoreKey) { NativeLyricWarmStore.cacheFor(lyricStoreKey) }
         val lyricWarmupHandle = remember(lyricStoreKey) { mutableStateOf<NativeLyricWarmupHandle?>(null) }
         PrepareNativeLyrics(
             cache = lyricRenderCache,
             entries = lyricEntries.value,
             lyricState = { lyricState.value },
-            widthPx = if (splitWindow) {
-                (with(density) { maxWidth.roundToPx() } -
-                    maxOf(navBarLeftPx, cutoutLeftPx) -
-                    maxOf(navBarRightPx, cutoutRightPx))
-                    .coerceAtLeast(0) / 2
-            } else with(density) { maxWidth.roundToPx() },
+            widthPx = lyricPaneWidthPx(if (splitWindow) paneSpacePx else constraints.maxWidth, splitWindow),
             allowed = {
                 val progress = artworkBridge.progress()
                 (progress == 0f || progress == 1f) && !showLyricShare.value
@@ -336,42 +334,6 @@ fun NowPlaying(
             warmupState = lyricWarmupHandle
         )
         
-        // 监听 shouldShowWarning 状态变化(定时关闭警告)
-        YosWrapper {
-            LaunchedEffect(yos.music.player.code.SleepTimerManager.shouldShowWarning.value) {
-                if (yos.music.player.code.SleepTimerManager.shouldShowWarning.value && 
-                    yos.music.player.code.SleepTimerManager.isActive.value) {
-                    // 通过全局事件或状态传递到菜单区域
-                    // 这里简化处理,直接通过全局状态控制
-                }
-            }
-        }
-
-        val shuffleModeEnabled = rememberSaveable(key = "NowPlaying_shuffleModeEnabled") {
-            mutableStateOf(shuffleEnabled.value)
-        }
-        // 启动恢复是异步的：本地镜像若只在初始化时取值（onWhile 又来得晚），
-        // 随机模式下首开队列页会先按"非随机"显示列表、恢复完成后才跳回空态。
-        // 让镜像逐帧跟随全局状态，恢复落地的瞬间即同步。
-        LaunchedEffect(Unit) {
-            snapshotFlow { shuffleEnabled.value }.collect { shuffleModeEnabled.value = it }
-        }
-        val repeatMode = rememberSaveable(key = "NowPlaying_repeatMode") {
-            mutableIntStateOf(mediaControl?.repeatMode ?: REPEAT_MODE_OFF)
-        }
-        // 循环模式没有全局 Compose 状态（随机有 shuffleEnabled）：启动恢复、
-        // 通知栏与播放页都可改它。仅在播放页展开态轮询，收起浏览主页时零主线程唤醒。
-        LaunchedEffect(fullyCollapsed) {
-            val current = mediaControl?.repeatMode ?: REPEAT_MODE_OFF
-            if (repeatMode.intValue != current) repeatMode.intValue = current
-            if (fullyCollapsed) return@LaunchedEffect
-            while (isActive) {
-                delay(500)
-                val updated = mediaControl?.repeatMode ?: REPEAT_MODE_OFF
-                if (repeatMode.intValue != updated) repeatMode.intValue = updated
-            }
-        }
-
         // 触摸超时：仅在歌词页面、播放中且开启自动隐藏时隐藏控件
         YosWrapper {
             LaunchedEffect(splitWindow, showControl.value, nowPageLambda(), lastClickTime.longValue,
@@ -424,7 +386,7 @@ fun NowPlaying(
                 derivedStateOf { artworkBridge.progress() > 0.02f }
             }
             YosFloatingLight(
-                  backgroundState = { backgroundState.value },
+                backgroundState = { backgroundState.value },
                 isPlaying = isPlayingStatusLambda,
                 modifier = Modifier
                     .fillMaxSize()
@@ -449,6 +411,7 @@ fun NowPlaying(
 
         // 实际显示区
         CompositionLocalProvider(
+            LocalPlaybackFrameSampler provides playbackSamples,
             LocalLiquidGlassBackdrop provides playerGlassBackdropState
         ) {
         YosWrapper {
@@ -458,6 +421,64 @@ fun NowPlaying(
 
             fun requestNowPage(targetPage: String) {
                 if (nowPageLambda() != targetPage) nowPageOnChanged(targetPage)
+            }
+
+            fun keepControlsVisible() {
+                if (!splitWindow) {
+                    showControl.value = true
+                    lastClickTime.longValue = TimeUtils.getNowMills()
+                }
+            }
+
+            // Layouts place the same transport, seek and output controls. Only the
+            // compact pager puts lyrics on a separate page without a bottom row.
+            @Composable
+            fun TransportControls(
+                active: Boolean,
+                modifier: Modifier = Modifier,
+                seekTrackModifier: Modifier = Modifier
+            ) {
+                PlayerControl(
+                    progress = playerProgress,
+                    audioOutput = audioOutput,
+                    onOutputDeviceClick = {
+                        keepControlsVisible()
+                        Vibrator.click(context)
+                        if (!outputResolver.intentSystemMediaDialog()) {
+                            audioOutput.refresh()
+                            showOutputDialog.value = true
+                        }
+                    },
+                    compactWindow = compactControls,
+                    showBottomActions = !compactLandscape,
+                    interactionEnabled = active,
+                    seekPreviewState = lyricSeekPreview,
+                    cancelAreaContains = seekCancelRegion::contains,
+                    onSeekGestureChange = { dragging, cancelled ->
+                        seekDragging.value = dragging
+                        seekInCancelArea.value = cancelled
+                    },
+                    renderActive = active,
+                    isPlayingLambda = isPlayingStatusLambda,
+                    isPlayingOnChanged = isPlayingOnChanged,
+                    onPrevious = { mediaControl?.seekToPreviousMediaItem(); keepControlsVisible() },
+                    previousEnabled = !MediaController.wanderMode.value,
+                    onNext = { MediaController.skipToNext(); keepControlsVisible() },
+                    onSeek = { mediaControl?.seekTo(it.toLong()) },
+                    onLyrics = {
+                        requestNowPage(if (!tabletLandscape && nowPageLambda() == Lyric) Album else Lyric)
+                    },
+                    onPlaylist = {
+                        val fallback = if (tabletLandscape) Lyric else Album
+                        requestNowPage(if (nowPageLambda() == PlayingList) fallback else PlayingList)
+                    },
+                    nowPage = {
+                        if (tabletLandscape && nowPageLambda() == Album) Lyric else nowPageLambda()
+                    },
+                    onSlider = { keepControlsVisible() },
+                    modifier = modifier,
+                    seekTrackModifier = seekTrackModifier
+                )
             }
 
             val alphaAnim = remember { Animatable(0f) }
@@ -476,6 +497,41 @@ fun NowPlaying(
                         (nowPageLambda() == Lyric || alphaAnim.value > 0f)
                 }
             }
+
+            @Composable
+            fun PlayerLyrics(userScrollEnabled: Boolean) {
+                // 分栏从展开首帧开始渲染，完全展开后才响应手势。收起后释放旧的滚动锚点，
+                // 重新打开时直接定位到当前行，排版结果继续复用。
+                val renderActive = if (splitWindow) {
+                    !fullyCollapsed && !showLyricShare.value && (!tabletLandscape || nowPageLambda() != PlayingList)
+                } else lyricRenderActive.value
+                CompositionLocalProvider(
+                    LocalNativeLyricRenderCache provides lyricRenderCache,
+                    LocalNativeLyricWarmup provides lyricWarmupHandle
+                ) {
+                    Lyric(
+                        lyricState = { lyricState.value },
+                        weightLambda = { !splitWindow && showControl.value },
+                        onViewportInsetChanged = { if (!splitWindow) lyricViewportInsetPx.intValue = it },
+                        compactWindow = compactWindow,
+                        splitWindow = splitWindow,
+                        translationLambda = { translationVisible },
+                        romajiLambda = { romajiVisible },
+                        seekPreviewState = lyricSeekPreview,
+                        shouldRenderContent = if (splitWindow) !fullyCollapsed
+                            else lyricContentReady.value || nowPageLambda() == Lyric,
+                        userScrollEnabled = userScrollEnabled && !showLyricShare.value,
+                        renderActive = renderActive,
+                        onLineLongPress = { index ->
+                            lyricShareInitialIndex.intValue = index
+                            showLyricShare.value = true
+                        },
+                        onBackClick = { keepControlsVisible() },
+                        topInsetDp = effectiveTopInsetDp
+                    )
+                }
+            }
+
             val hasTranslation = remember(lyricEntries) {
                 derivedStateOf {
                     lyricEntries.value.any { line ->
@@ -497,12 +553,51 @@ fun NowPlaying(
             }
 
 
+            @Composable
+            fun LyricFloatingTools(modifier: Modifier = Modifier) {
+                Row(
+                    modifier = modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AnimatedVisibility(
+                        visible = trackStarted.value && hasTranslation.value,
+                        enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                        exit = fadeOut(tween(160, easing = EaseOutQuart))
+                    ) {
+                        LyricTranslationButton(
+                            translationVisible,
+                            {
+                                SettingsLibrary.NowPlayingTranslation = it
+                                Vibrator.click(context)
+                            },
+                            hazeState = playerHazeState
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = trackStarted.value && vocalEverAvailable.value,
+                        enter = fadeIn(tween(200, easing = EaseOutQuart)),
+                        exit = fadeOut(tween(160, easing = EaseOutQuart))
+                    ) {
+                        VocalSeparationControl(
+                            context = context,
+                            onSlider = {},
+                            hazeState = playerHazeState
+                        )
+                    }
+                }
+            }
+
             if (tabletLandscape) {
                 val interactive = !showMiniPlayer() && !showLyricShare.value
                 TabletPlayerLayout(
                     interactionEnabled = interactive,
                     onBack = {
-                        if (tabletPage.value == PlayingList) tabletPage.value = Lyric else closeSheet()
+                        if (nowPageLambda() == PlayingList) requestNowPage(Lyric) else closeSheet()
                     },
                     modifier = Modifier.fillMaxSize().padding(landscapePadding),
                     artwork = {
@@ -527,119 +622,29 @@ fun NowPlaying(
                                 ActionButtonsRow(navController = navController, closeSheet = closeSheet,
                                     musicPlayingLambda = { thisMusicPlaying.value })
                             }
-                            PlayerControl(
-                                progress = playerProgress, audioOutput = audioOutput,
-                                onOutputDeviceClick = {
-                                    Vibrator.click(context)
-                                    if (!outputResolver.intentSystemMediaDialog()) {
-                                        audioOutput.refresh()
-                                        showOutputDialog.value = true
-                                    }
-                                },
-                                interactionEnabled = interactive,
-                                seekPreviewState = lyricSeekPreview, cancelAreaContains = seekCancelRegion::contains,
-                                onSeekGestureChange = { dragging, cancelled ->
-                                    seekDragging.value = dragging
-                                    seekInCancelArea.value = cancelled
-                                },
-                                renderActive = interactive,
-                                isPlayingLambda = isPlayingStatusLambda,
-                                isPlayingOnChanged = isPlayingOnChanged,
-                                onPrevious = { mediaControl?.seekToPreviousMediaItem() },
-                                previousEnabled = !MediaController.wanderMode.value,
-                                onStatus = { status ->
-                                    if (status) mediaControl?.fadePlay() else mediaControl?.fadePause()
-                                },
-                                onNext = { MediaController.skipToNext() },
-                                onSeek = { mediaControl?.seekTo(it.toLong()) },
-                                onLyrics = { tabletPage.value = Lyric },
-                                onPlaylist = {
-                                    tabletPage.value = if (tabletPage.value == PlayingList) Lyric else PlayingList
-                                },
-                                nowPage = { tabletPage.value }, onSlider = {},
-                                onWhile = {
-                                    shuffleModeEnabled.value = shuffleEnabled.value
-                                    repeatMode.intValue = mediaControl?.repeatMode ?: REPEAT_MODE_OFF
-                                },
-                                modifier = Modifier
-                            )
+                            TransportControls(active = interactive)
                         }
-                        SeekCancelArc(visible = interactive && seekDragging.value, cancelled = seekInCancelArea.value,
-                            compact = false, region = seekCancelRegion,
-                            modifier = Modifier.align(Alignment.BottomCenter))
                     },
                     content = {
                         // 裸 if 交换会让队列整块内容一帧内以全透明度出现（跳变），
                         // 与竖屏一致改用 210ms 交叉淡入。
                         AnimatedContent(
-                            targetState = tabletPage.value == PlayingList,
+                            targetState = nowPageLambda() == PlayingList,
                             transitionSpec = {
                                 (fadeIn(tween(210)) togetherWith fadeOut(tween(210)))
                                     .using(SizeTransform(clip = false))
                             }
                         ) { showQueue ->
                             if (showQueue) {
-                                PlayingList(
-                                    navController = navController,
-                                    shuffleModeEnabledLambda = { shuffleModeEnabled.value },
-                                    shuffleModeOnChanged = { shuffleModeEnabled.value = it },
-                                    repeatModeLambda = { repeatMode.intValue },
-                                    repeatModeOnChanged = { repeatMode.intValue = it },
-                                    thisMusicPlayingLambda = { thisMusicPlaying.value },
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                PlayingList(navController, Modifier.fillMaxSize())
                             } else {
-                                Column(Modifier.fillMaxSize()) {
-                                    // 顶/底渐隐：歌词滚出分栏边缘与翻译/人声工具行交界处均淡出
-                                    Box(
-                                        Modifier.weight(1f).fillMaxWidth().clipToBounds()
-                                            .verticalEdgeFade(bottomFade = 20.dp)
-                                    ) {
-                                        CompositionLocalProvider(LocalNativeLyricRenderCache provides lyricRenderCache,
-            LocalNativeLyricWarmup provides lyricWarmupHandle) {
-                                            Lyric(
-                                                lyricState = { lyricState.value }, weightLambda = { false },
-                                                onViewportInsetChanged = {}, splitWindow = true, insetsHandled = true,
-                                                translationLambda = { translationVisible }, romajiLambda = { romajiVisible }, seekPreviewState = lyricSeekPreview,
-                                                shouldRenderContent = true, showMiniPlayer = showMiniPlayer,
-                                                userScrollEnabled = interactive, renderActive = interactive,
-                                                onLineLongPress = { index ->
-                                                    lyricShareInitialIndex.intValue = index
-                                                    showLyricShare.value = true
-                                                },
-                                                onBackClick = {}
-                                            )
-                                        }
-                                    }
-                                    Row(Modifier.fillMaxWidth().padding(20.dp),
-                                        verticalAlignment = Alignment.Bottom,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-                                        AnimatedVisibility(
-                                            visible = trackStarted.value && hasTranslation.value,
-                                            enter = fadeIn(tween(200, easing = EaseOutQuart)),
-                                            exit = fadeOut(tween(160, easing = EaseOutQuart))
-                                        ) {
-                                            LyricTranslationButton(
-                                                translationVisible,
-                                                {
-                                                    SettingsLibrary.NowPlayingTranslation = it
-                                                    Vibrator.click(context)
-                                                },
-                                                hazeState = playerHazeState
-                                            )
-                                        }
-                                        AnimatedVisibility(
-                                            visible = trackStarted.value && vocalEverAvailable.value,
-                                            enter = fadeIn(tween(200, easing = EaseOutQuart)),
-                                            exit = fadeOut(tween(160, easing = EaseOutQuart))
-                                        ) {
-                                            VocalSeparationControl(
-                                                context = context,
-                                                onSlider = {},
-                                                hazeState = playerHazeState
-                                            )
-                                        }
-                                    }
+                                // 工具悬浮在歌词上方，人声滑杆展开时也不改变歌词的高度或滚动锚点。
+                                Box(Modifier.fillMaxSize()) {
+                                    PlayerLyrics(userScrollEnabled = interactive && nowPageLambda() != PlayingList)
+                                    LyricFloatingTools(
+                                        Modifier.align(Alignment.BottomEnd)
+                                            .padding(end = 20.dp, bottom = 20.dp)
+                                    )
                                 }
                             }
                         }
@@ -649,7 +654,10 @@ fun NowPlaying(
                 LandscapePlayerLayout(
                     interactionEnabled = !showMiniPlayer() && !showLyricShare.value,
                     onClose = closeSheet,
-                    modifier = Modifier.fillMaxSize().padding(landscapePadding),
+                    initialLyrics = nowPageLambda() == Lyric,
+                    onLyricsSelected = { requestNowPage(if (it) Lyric else Album) },
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = landscapePadding,
                     artwork = {
                         BoxWithConstraints(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                             Spacer(Modifier.size(minOf(maxWidth, maxHeight))
@@ -661,71 +669,38 @@ fun NowPlaying(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 25.dp, vertical = 12.dp)) {
-                                Text(thisMusicPlaying.value?.title ?: defaultTitle,
-                                    fontSize = 19.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(thisMusicPlaying.value?.artistsName ?: defaultArtistsName,
-                                    fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
-                                    color = Color.White.copy(alpha = 0.35f),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            PlayerControl(
-                                progress = playerProgress, audioOutput = audioOutput,
-                                onOutputDeviceClick = {}, compactWindow = true, showBottomActions = false,
-                                interactionEnabled = visible,
-                                seekPreviewState = lyricSeekPreview, cancelAreaContains = seekCancelRegion::contains,
-                                onSeekGestureChange = { dragging, cancelled ->
-                                    seekDragging.value = dragging
-                                    seekInCancelArea.value = cancelled
-                                },
-                                renderActive = visible,
-                                isPlayingLambda = isPlayingStatusLambda,
-                                isPlayingOnChanged = isPlayingOnChanged,
-                                onPrevious = { mediaControl?.seekToPreviousMediaItem() },
-                                previousEnabled = !MediaController.wanderMode.value,
-                                onStatus = { status ->
-                                    if (status) mediaControl?.fadePlay() else mediaControl?.fadePause()
-                                },
-                                onNext = { MediaController.skipToNext() },
-                                onSeek = { mediaControl?.seekTo(it.toLong()) },
-                                onLyrics = {}, onPlaylist = {}, nowPage = { Album },
-                                onSlider = {}, onWhile = {}, modifier = Modifier
-                            )
-                        }
-                        SeekCancelArc(visible = visible && seekDragging.value, cancelled = seekInCancelArea.value,
-                            compact = true, region = seekCancelRegion,
-                            modifier = Modifier.align(Alignment.BottomCenter))
-                    },
-                    lyrics = { visible ->
-                        // 歌词滚出分栏边缘时渐隐，与竖屏 clipPlayerLyrics 的顶/底过渡一致
-                        Box(Modifier.fillMaxSize().clipToBounds().lyricPaneEdgeFade()) {
-                            CompositionLocalProvider(LocalNativeLyricRenderCache provides lyricRenderCache,
-            LocalNativeLyricWarmup provides lyricWarmupHandle) {
-                                Lyric(
-                                    lyricState = { lyricState.value }, weightLambda = { false },
-                                    onViewportInsetChanged = {}, compactWindow = true, splitWindow = true, insetsHandled = true,
-                                    translationLambda = { translationVisible }, romajiLambda = { romajiVisible }, seekPreviewState = lyricSeekPreview,
-                                    // 收起时销毁歌词控件（重开=全新状态，直接就位到当前行）
-                                    // ——常驻旧状态会在重开时带着旧锚点走波纹快进，大跨度时
-                                    // 逐行级联既难看又卡；段仓进程级借用，重建近零成本。
-                                    // 时机=展开一开始（!fullyCollapsed）而非完全展开后：
-                                    // 准备工作与上滑动画重叠，面板到位时内容已就绪，
-                                    // 不会先空一拍（展开动画纯绘制相位，不与其争主线程）
-                                    shouldRenderContent = !fullyCollapsed, showMiniPlayer = showMiniPlayer,
-                                    userScrollEnabled = visible,
-                                    // 渲染激活不等完全展开（visible 被 interactionEnabled=
-                                    // progress>=1 绑死）：竖屏 renderActive 走 progress>0，
-                                    // 展开一开始就跟随+入场淡入+行合成，全透明等待即空白；
-                                    // 交互（滚动）仍等完全展开，与竖屏一致
-                                    renderActive = !fullyCollapsed,
-                                    onLineLongPress = { index ->
-                                        lyricShareInitialIndex.intValue = index
-                                        showLyricShare.value = true
-                                },
-                                onBackClick = {}
+                            val headerTopPadding = if (SettingsLibrary.NowPlayingShowVolumeBar) 4.dp else 8.dp
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 25.dp, end = 25.dp, top = headerTopPadding, bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp).horizontalEdgeFade()) {
+                                    Text(thisMusicPlaying.value?.title ?: defaultTitle,
+                                        fontSize = 19.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(thisMusicPlaying.value?.artistsName ?: defaultArtistsName,
+                                        fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.35f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                ActionButtonsRow(
+                                    navController = navController,
+                                    closeSheet = closeSheet,
+                                    musicPlayingLambda = { thisMusicPlaying.value }
                                 )
                             }
+                            TransportControls(active = visible)
+                        }
+                    },
+                    lyrics = { visible ->
+                        // 工具悬浮在歌词上方，不占用垂直高度，人声滑杆展开时也不挤压歌词。
+                        Box(Modifier.fillMaxSize()) {
+                            PlayerLyrics(userScrollEnabled = visible)
+                            LyricFloatingTools(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 20.dp, bottom = 20.dp)
+                            )
                         }
                     }
                 )
@@ -745,7 +720,6 @@ fun NowPlaying(
 
                 Column(
                     Modifier
-                        .playerWindowPane(if (splitWindow) 0.5f else 0f, if (splitWindow) 0.5f else 1f)
                         .fillMaxSize()
                         .clipPlayerLyrics(
                             enabled = { !splitWindow && (showControl.value || controlsPresent.value) },
@@ -766,33 +740,7 @@ fun NowPlaying(
                         }
                 ) {
 
-                    CompositionLocalProvider(LocalNativeLyricRenderCache provides lyricRenderCache,
-            LocalNativeLyricWarmup provides lyricWarmupHandle) {
-                    Lyric(
-                          lyricState = { lyricState.value },
-                        weightLambda = { !splitWindow && showControl.value },
-                        onViewportInsetChanged = { lyricViewportInsetPx.intValue = it },
-                        compactWindow = compactWindow,
-                        splitWindow = splitWindow,
-                        translationLambda = { translationVisible },
-                        romajiLambda = { romajiVisible },
-                        seekPreviewState = lyricSeekPreview,
-                          shouldRenderContent = lyricContentReady.value || nowPageLambda() == Lyric,
-                        showMiniPlayer = showMiniPlayer,
-                        userScrollEnabled = nowPageLambda() == NowPlayingPage.Lyric && !showMiniPlayer(),
-                        renderActive = lyricRenderActive.value,
-                        onLineLongPress = { index ->
-                            lyricShareInitialIndex.intValue = index
-                            showLyricShare.value = true
-                        },
-                        onBackClick = {
-                            showControl.value = true
-                            lastClickTime.longValue =
-                                TimeUtils.getNowMills()
-                        },
-                        topInsetDp = effectiveTopInsetDp
-                    )
-                    }
+                    PlayerLyrics(userScrollEnabled = nowPageLambda() == Lyric && !showMiniPlayer())
                 }
             }
 
@@ -965,19 +913,7 @@ fun NowPlaying(
                                                     nowPageLambda() == PlayingList,
                                                     modifier = Modifier.weight(1f).fillMaxWidth()
                                                 ) {
-                                                    PlayingList(
-                                                        navController = navController,
-                                                        shuffleModeEnabledLambda = { shuffleModeEnabled.value },
-                                                        shuffleModeOnChanged = { shuffleModeSet ->
-                                                            shuffleModeEnabled.value = shuffleModeSet
-                                                        },
-                                                        repeatModeLambda = { repeatMode.intValue },
-                                                        repeatModeOnChanged = { repeatModeSet ->
-                                                            repeatMode.intValue = repeatModeSet
-                                                        },
-                                                        thisMusicPlayingLambda = { thisMusicPlaying.value },
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
+                                                    PlayingList(navController, Modifier.fillMaxSize())
                                                 }
                                             }
                                         }
@@ -1042,75 +978,15 @@ fun NowPlaying(
                                             controlsPresent.value = true
                                             onDispose { controlsPresent.value = false }
                                         }
-                                        PlayerControl(
-                                            progress = playerProgress,
-                                            audioOutput = audioOutput,
-                                            onOutputDeviceClick = {
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
-                                                Vibrator.click(context)
-                                                if (!outputResolver.intentSystemMediaDialog()) {
-                                                    audioOutput.refresh()
-                                                    showOutputDialog.value = true
-                                                }
-                                            },
-                                            compactWindow = compactWindow,
-                                            seekPreviewState = lyricSeekPreview,
-                                            cancelAreaContains = seekCancelRegion::contains,
-                                            onSeekGestureChange = { dragging, cancelled ->
-                                                seekDragging.value = dragging
-                                                seekInCancelArea.value = cancelled
-                                            },
-                                            renderActive = !showMiniPlayer(),
-                                            isPlayingLambda = isPlayingStatusLambda,
-                                            isPlayingOnChanged = isPlayingOnChanged,
-                                            onPrevious = {
-                                                mediaControl?.seekToPreviousMediaItem()
-                                                showControl.value = true
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
-                                            },
-                                            previousEnabled = !MediaController.wanderMode.value,
-                                            onStatus = { status ->
-                                                if (status) {
-                                                    mediaControl?.fadePlay()
-                                                } else {
-                                                    mediaControl?.fadePause()
-                                                }
-                                                showControl.value = true
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
-                                            },
-                                            onNext = {
-                                                MediaController.skipToNext()
-                                                showControl.value = true
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
-                                            },
-                                            onSeek = { position ->
-                                                mediaControl?.seekTo(position.toLong())
-                                            },
-                                            onLyrics = {
-                                                  requestNowPage(if (nowPageLambda() == Lyric) Album else Lyric)
-                                            },
-                                            onPlaylist = {
-                                                  requestNowPage(if (nowPageLambda() == PlayingList) Album else PlayingList)
-                                            },
-                                            nowPage = {
-                                                nowPageLambda()
-                                            },
-                                            onSlider = {
-                                                showControl.value = true
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
-                                            },
+                                        TransportControls(
+                                            active = !showMiniPlayer() && !showLyricShare.value,
                                             modifier = Modifier
                                                 .padding(top = controlsTopPadding)
                                                 .onGloballyPositioned { headerAnchors.record("controls", it) },
-                                            onWhile = {
-                                                shuffleModeEnabled.value =
-                                                    shuffleEnabled.value
-                                                repeatMode.intValue =
-                                                    mediaControl?.repeatMode ?: REPEAT_MODE_OFF
-                                            },
                                             seekTrackModifier = Modifier.onGloballyPositioned {
                                                 seekTrackTopInRoot.floatValue = it.positionInRoot().y
-                                            })
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1203,9 +1079,24 @@ fun NowPlaying(
 
         }
         }
-        if (!splitWindow) SeekCancelArc(visible = seekDragging.value, cancelled = seekInCancelArea.value,
-            compact = compactWindow, region = seekCancelRegion,
-            modifier = Modifier.align(Alignment.BottomCenter))
+        YosWrapper {
+            // 从窗口底边升起，横向仍与进度条所在分栏对齐。系统底部留白只抬高图标和文字。
+            val landscape = maxWidth > maxHeight
+            val cancelModifier = if (splitWindow) {
+                Modifier.align(if (tabletLandscape) Alignment.BottomStart else Alignment.BottomEnd)
+                    .absolutePadding(left = with(density) { leftPx.toDp() }, right = with(density) { rightPx.toDp() })
+                    .fillMaxWidth(0.5f)
+            } else Modifier.align(Alignment.BottomCenter)
+            SeekCancelArc(
+                visible = seekDragging.value && !showMiniPlayer() && !showLyricShare.value,
+                cancelled = seekInCancelArea.value,
+                compact = compactWindow,
+                region = seekCancelRegion,
+                modifier = cancelModifier,
+                landscape = landscape,
+                bottomInset = if (landscape) with(density) { bottomPx.toDp() } else 0.dp
+            )
+        }
 
         if (showOutputDialog.value) {
             PlaybackOutputDialog(audioOutput.devices, onDismiss = { showOutputDialog.value = false })

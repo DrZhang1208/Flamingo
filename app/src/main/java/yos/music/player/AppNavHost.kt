@@ -54,6 +54,7 @@ import yos.music.liquidglass.LiquidGlassRenderMode
 import yos.music.liquidglass.liquidGlassSource
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.ui.NavigationTransitions
 import yos.music.player.ui.UI
 import yos.music.player.ui.UI.Settings.Companion.ExoplayerSetting
@@ -103,7 +104,6 @@ internal fun SharedTransitionScope.AppNavHost(
     landscapeRailInset: Dp,
     onLabelChange: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val glassMode = SettingsLibrary.liquidGlassRenderMode
     val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
     YosWrapper {
@@ -184,18 +184,13 @@ internal fun SharedTransitionScope.AppNavHost(
             composable(UI.NormalMusic) {
                 if (isLandscapeNow) {
                     // 歌曲页=歌曲分栏；已下载=已下载分栏；歌单详情=播放列表分栏压歌单
-                    val target = LibraryObject.getTargetListWithTitle()
-                    val listKind = LibraryObject.getTargetListKind()
-                    val songsLabel = context.getString(R.string.page_library_songs)
-                    when {
-                        listKind == yos.music.player.data.objects.LibraryListKind.DOWNLOADS ->
-                            Library(navController, initialPane = LibrarySectionPane.Downloads)
-                        target.first == songsLabel ->
-                            Library(navController)
+                    when (LibraryObject.getTargetListKind()) {
+                        LibraryListKind.DOWNLOADS -> Library(navController, initialPane = LibrarySectionPane.Downloads)
+                        LibraryListKind.SONGS -> Library(navController)
                         else -> Library(
                             navController,
                             initialPane = LibrarySectionPane.Playlists,
-                            initialDetail = target.first
+                            initialDetail = LibraryObject.getTargetListWithTitle().first
                         )
                     }
                 } else NormalMusic(navController, onBack = safeBack)
@@ -327,7 +322,7 @@ internal fun MainNavigationChrome(
     YosWrapper {
         val color = Color(0xFFF5F5F5) withNight Color.Black
         // Keep the fade above the tabs; navigation insets only extend the opaque part.
-        val bottomMaskHeight = if (isLandscapeNow) 76.dp else navBarBottom + 128.dp
+        val bottomMaskHeight = navBarBottom + if (isLandscapeNow) 76.dp else 128.dp
         val bottomBarBrush = remember(color, density) {
             Brush.verticalGradient(
                 0f to Color.Transparent,
@@ -498,7 +493,7 @@ internal fun MainNavigationChrome(
                         // 栏本体保持原样式（渐变从屏幕左缘开始），
                         // 仅图标+文字缩进避开挖孔
                         contentStartInset = landscapeRailInset,
-                        modifier = Modifier
+                        modifier = Modifier.padding(bottom = navBarBottom)
                     )
                 }
             } else {

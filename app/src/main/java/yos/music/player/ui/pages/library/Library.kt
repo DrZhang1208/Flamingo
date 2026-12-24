@@ -20,16 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -48,8 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
-import io.github.alexzhirkevich.cupertino.icons.outlined.PersonCropCircle
 import yos.music.player.R
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary.songs
@@ -93,10 +87,31 @@ fun Library(
     navController: NavController,
     initialPane: LibrarySectionPane = LibrarySectionPane.Songs,
     // 从专辑/艺人/歌单整页路由进入时的详情名（压在初始分栏之上）
-    initialDetail: String? = null
+    initialDetail: String? = null,
+    isActive: Boolean = true
 ) {
+    // 窗口切换时保留分栏历史，不改写竖屏各路由的目标。
+    val stack = remember(initialPane, initialDetail) {
+        mutableStateListOf(
+            when (initialPane) {
+                LibrarySectionPane.Playlists -> LibraryPane.Playlists
+                LibrarySectionPane.Artists -> LibraryPane.Artists
+                LibrarySectionPane.Albums -> LibraryPane.Albums
+                LibrarySectionPane.Songs -> LibraryPane.Songs
+                LibrarySectionPane.Downloads -> LibraryPane.Downloads
+            }
+        ).also { st ->
+            when (initialPane) {
+                LibrarySectionPane.Artists -> initialDetail?.let { st.add(LibraryPane.Artist(it)) }
+                LibrarySectionPane.Albums -> initialDetail?.let { st.add(LibraryPane.Album(it)) }
+                LibrarySectionPane.Playlists -> initialDetail?.let { st.add(LibraryPane.PlaylistSongs(it)) }
+                LibrarySectionPane.Songs, LibrarySectionPane.Downloads -> {}
+            }
+        }
+    }
+
     if (isLandscape()) {
-        LibraryLandscape(navController, initialPane, initialDetail)
+        LibraryLandscape(navController, stack, isActive)
     } else {
         LibraryPortrait(navController)
     }
@@ -153,7 +168,7 @@ private fun LibraryPortrait(navController: NavController) =
                             icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
                             label = targetTitle
                         ) {
-                            LibraryObject.setTargetListWithTitle(targetTitle, targetList, yos.music.player.data.objects.LibraryListKind.SONGS)
+                            LibraryObject.setTargetListWithTitle(targetTitle, targetList, LibraryListKind.SONGS)
                             navController.toUI(UI.NormalMusic)
                         }
                     }
@@ -187,33 +202,18 @@ private fun LibraryPortrait(navController: NavController) =
 @Composable
 private fun LibraryLandscape(
     navController: NavController,
-    initialPane: LibrarySectionPane = LibrarySectionPane.Songs,
-    initialDetail: String? = null
+    stack: SnapshotStateList<LibraryPane>,
+    isActive: Boolean
 ) {
-    val songsTitle = stringResource(id = R.string.page_library_songs)
     val downloadsTitle = stringResource(id = R.string.page_library_downloads)
-    val stack = remember {
-        // 数据源在事件期/初始化期设置，避免组合期副作用
-        when (initialPane) {
-            LibrarySectionPane.Songs ->
-                LibraryObject.setTargetListWithTitle(songsTitle, songs, LibraryListKind.SONGS)
-            else -> Unit
-        }
-        mutableStateListOf(
-            when (initialPane) {
-                LibrarySectionPane.Playlists -> LibraryPane.Playlists
-                LibrarySectionPane.Artists -> LibraryPane.Artists
-                LibrarySectionPane.Albums -> LibraryPane.Albums
-                LibrarySectionPane.Songs -> LibraryPane.Songs
-                LibrarySectionPane.Downloads -> LibraryPane.Downloads
-            }
-        ).also { st ->
-            when (initialPane) {
-                LibrarySectionPane.Artists -> initialDetail?.let { st.add(LibraryPane.Artist(it)) }
-                LibrarySectionPane.Albums -> initialDetail?.let { st.add(LibraryPane.Album(it)) }
-                LibrarySectionPane.Playlists -> initialDetail?.let { st.add(LibraryPane.PlaylistSongs(it)) }
-                LibrarySectionPane.Songs, LibrarySectionPane.Downloads -> {}
-            }
+
+    // 其他入口可能在分栏隐藏时切换全局歌单，不把新歌单挂到旧的详情下。
+    val detail = stack.last()
+    val targetChanged = detail is LibraryPane.PlaylistSongs &&
+        detail.title != LibraryObject.getTargetListWithTitle().first
+    if (targetChanged) {
+        SideEffect {
+            if (stack.last() == detail) stack.removeAt(stack.lastIndex)
         }
     }
 
@@ -224,12 +224,8 @@ private fun LibraryLandscape(
         panePushing = false
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
+    BackHandler(enabled = isActive && stack.size > 1, onBack = popWithDirection)
     val select: (LibraryPane) -> Unit = { pane ->
-        when (pane) {
-            is LibraryPane.Songs ->
-                LibraryObject.setTargetListWithTitle(songsTitle, songs, LibraryListKind.SONGS)
-            else -> Unit
-        }
         panePushing = true
         stack.clear()
         stack.add(pane)
@@ -265,7 +261,7 @@ private fun LibraryLandscape(
                             LibraryMenuRow(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_playlists),
                                 label = stringResource(id = R.string.page_library_playlists),
-                                selected = stack.last().matches(LibraryPane.Playlists)
+                                selected = detail.matches(LibraryPane.Playlists)
                             ) { select(LibraryPane.Playlists) }
 
                             MenuRowDivider()
@@ -273,7 +269,7 @@ private fun LibraryLandscape(
                             LibraryMenuRow(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_artists),
                                 label = stringResource(id = R.string.page_library_artists),
-                                selected = stack.last().matches(LibraryPane.Artists)
+                                selected = detail.matches(LibraryPane.Artists)
                             ) { select(LibraryPane.Artists) }
 
                             MenuRowDivider()
@@ -281,7 +277,7 @@ private fun LibraryLandscape(
                             LibraryMenuRow(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_album),
                                 label = stringResource(id = R.string.page_library_albums),
-                                selected = stack.last().matches(LibraryPane.Albums)
+                                selected = detail.matches(LibraryPane.Albums)
                             ) { select(LibraryPane.Albums) }
 
                             MenuRowDivider()
@@ -289,7 +285,7 @@ private fun LibraryLandscape(
                             LibraryMenuRow(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
                                 label = stringResource(id = R.string.page_library_songs),
-                                selected = stack.last().matches(LibraryPane.Songs)
+                                selected = detail.matches(LibraryPane.Songs)
                             ) { select(LibraryPane.Songs) }
 
                             MenuRowDivider()
@@ -301,7 +297,7 @@ private fun LibraryLandscape(
                             LibraryMenuRow(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_downloads),
                                 label = downloadsTitle,
-                                selected = stack.last().matches(LibraryPane.Downloads),
+                                selected = detail.matches(LibraryPane.Downloads),
                                 trailingText = badgeText
                             ) { select(LibraryPane.Downloads) }
                         }
@@ -316,7 +312,7 @@ private fun LibraryLandscape(
                 .fillMaxHeight()
         ) {
             AnimatedContent(
-                targetState = stack.last(),
+                targetState = if (targetChanged) LibraryPane.Playlists else detail,
                 transitionSpec = {
                     if (panePushing) {
                         (slideInHorizontally(tween(220)) { it / 3 } + fadeIn(tween(220))) togetherWith
@@ -332,40 +328,38 @@ private fun LibraryLandscape(
                     LibraryPane.Playlists -> PlayLists(
                         navController,
                         onOpenPlaylist = { title, list ->
-                            LibraryObject.setTargetListWithTitle(title, list, yos.music.player.data.objects.LibraryListKind.PLAYLIST)
+                            LibraryObject.setTargetListWithTitle(title, list, LibraryListKind.PLAYLIST)
                             pushDetail(LibraryPane.PlaylistSongs(title))
                         }
                     )
                     LibraryPane.Artists -> LocalArtists(
                         navController,
                         onOpenArtist = { name ->
-                            LibraryObject.setTargetArtistName(name)
                             pushDetail(LibraryPane.Artist(name))
                         }
                     )
                     LibraryPane.Albums -> LocalAlbums(
                         navController,
                         onOpenAlbum = { name ->
-                            LibraryObject.setTargetAlbumName(name)
                             pushDetail(LibraryPane.Album(name))
                         }
                     )
-                    LibraryPane.Songs -> NormalMusic(navController)
+                    LibraryPane.Songs -> NormalMusic(navController, allSongs = true)
                     LibraryPane.Downloads -> DownloadsPage(navController)
                     is LibraryPane.PlaylistSongs -> NormalMusic(navController, onBack = popWithDirection)
                     is LibraryPane.Artist -> ArtistInfo(
                         navController,
+                        paneArtistName = pane.name,
                         onBack = popWithDirection,
                         onOpenAlbum = { name ->
-                            LibraryObject.setTargetAlbumName(name)
                             pushDetail(LibraryPane.Album(name))
                         }
                     )
                     is LibraryPane.Album -> AlbumInfo(
                         navController,
+                        paneAlbumName = pane.name,
                         onBack = popWithDirection,
                         onOpenArtist = { name ->
-                            LibraryObject.setTargetArtistName(name)
                             pushDetail(LibraryPane.Artist(name))
                         }
                     )

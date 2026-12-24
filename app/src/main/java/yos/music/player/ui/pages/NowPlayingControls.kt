@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,14 +48,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +85,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.ui.widgets.LocalPlaybackFrameSampler
+import yos.music.player.ui.widgets.PlaybackFrameSampler
+import yos.music.player.ui.widgets.PlaybackFrameSample
 import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.PlaybackAudioOutput
@@ -92,6 +96,7 @@ import yos.music.player.code.YosPlaybackService
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.code.utils.player.FadeExo.fadePause
 import yos.music.player.code.utils.player.FadeExo.fadePlay
+import yos.music.player.code.utils.player.playbackBufferKey
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
@@ -102,7 +107,6 @@ import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.MediaViewModelObject
-import yos.music.player.data.remote.RemoteUri
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.NowPlayingPage.Lyric
 import yos.music.player.ui.pages.NowPlayingPage.PlayingList
@@ -129,11 +133,11 @@ import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.liquidglass.LocalLiquidGlassBackdrop
 import yos.music.player.ui.widgets.basic.OptionDialog
-import yos.music.player.ui.widgets.basic.OptionDialogPage
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.YosWrapper
 import yos.music.player.ui.widgets.effects.ShadowType
 import yos.music.player.ui.widgets.effects.dropShadow
+import yos.music.player.ui.widgets.effects.horizontalEdgeFade
 import yos.music.player.ui.widgets.effects.overlayEffect
 
 private enum class NowPlayingMenuPage { More, PlaylistPicker, CreatePlaylist, Detail, SleepTimer }
@@ -577,25 +581,27 @@ internal fun PlayerControl(
     isPlayingOnChanged: (Boolean) -> Unit,
     onPrevious: () -> Unit,
     previousEnabled: Boolean = true,
-    onStatus: (Boolean) -> Unit,
     onNext: () -> Unit,
     onSeek: (Float) -> Unit,
     onLyrics: () -> Unit,
     onPlaylist: () -> Unit,
     nowPage: () -> String,
     onSlider: () -> Unit,
-    onWhile: suspend () -> Unit,
     modifier: Modifier,
     /** 附加到进度条上的修饰符（外部据此测量进度条位置，用于悬浮工具行定位） */
     seekTrackModifier: Modifier = Modifier
 ) {
     val trackKey = musicPlaying.value?.uri?.toString()
+    val samples = LocalPlaybackFrameSampler.current ?: remember(trackKey) { PlaybackFrameSampler() }
+    val completedUris = OfflineDownloadManager.completedUris.collectAsState()
+    val bufferKey = remember(trackKey, completedUris) {
+        derivedStateOf(structuralEqualityPolicy()) { playbackBufferKey(trackKey, completedUris.value) }
+    }.value
     val context = LocalContext.current
     val playedTime = remember(progress) { mutableStateOf(formatTime(progress.positionMs.toLong() / 1000L)) }
     val remainingTime = remember(progress) {
         mutableStateOf("-${formatTime(((progress.durationMs - progress.positionMs.toLong()) / 1000L).coerceAtLeast(0L))}")
     }
-    val onWhileRef = rememberUpdatedState(onWhile)
     DisposableEffect(seekPreviewState) {
         onDispose { seekPreviewState.update(null) }
     }
@@ -608,7 +614,7 @@ internal fun PlayerControl(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = rememberAdaptive(25))
-                .padding(bottom = if (compactWindow) 4.dp else 10.dp)
+                .padding(bottom = if (!showBottomActions) 0.dp else if (compactWindow) 4.dp else 10.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -618,7 +624,7 @@ internal fun PlayerControl(
                 // 启动作用
                 YosWrapper {
                     val lifecycleOwner = LocalLifecycleOwner.current
-                    LaunchedEffect(lifecycleOwner, renderActive, trackKey, progress) {
+                    LaunchedEffect(lifecycleOwner, renderActive, samples, bufferKey, progress) {
                         if (!renderActive) return@LaunchedEffect
                         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                             progress.restartFrames()
@@ -626,41 +632,39 @@ internal fun PlayerControl(
                             // for them in a frame callback. This child belongs to this track
                             // and is cancelled when the controls or the activity go away.
                             var bufferedFraction: Double? = null
-                            if (trackKey != null && RemoteUri.parseServerId(trackKey) != null) {
+                            if (bufferKey != null) {
                                 launch {
                                     while (isActive) {
                                         bufferedFraction = withContext(Dispatchers.IO) {
-                                            val length = YosPlaybackService.cachedContentLength(trackKey)
+                                            val length = YosPlaybackService.cachedContentLength(bufferKey)
                                             if (length <= 0L) null else
-                                                YosPlaybackService.cachedDisplayBytes(trackKey, length).toDouble() / length
+                                                YosPlaybackService.cachedDisplayBytes(bufferKey, length).toDouble() / length
                                         }
-                                        delay(80L)
+                                        // A completed cache can still be evicted, but no longer
+                                        // needs to be checked on every position sample.
+                                        delay(if (bufferedFraction == 1.0) 1000L else 80L)
                                     }
                                 }
                             }
-                            var nextSampleAt = 0L
-                            var sampledPlaying = false
-                            var sampledSpeed = 1f
-                            var nextControlsAt = 0L
+                            var previousSample: PlaybackFrameSample? = null
                             var lastSeconds = -1L
                             var lastDuration = -1L
                             while (isActive) {
                                 val frame = withFrameMillis { it }
                                 var report: Float? = null
-                                if (frame >= nextSampleAt) {
-                                    nextSampleAt = frame + 80L
-                                    val sample = MediaController.playbackProgress(bufferedFraction)
-                                    progress.durationMs = sample.durationMs
-                                    progress.updateBufferedTarget(sample.bufferedPositionMs.toFloat())
-                                    report = sample.positionMs.toFloat()
-                                    // isPlaying/speed 只在采样点读取：同进程直读真实 ExoPlayer，
-                                    // 既消除 120Hz 跨会话往返，也避免 3 秒假外推循环。
-                                    sampledPlaying = MediaController.isActivelyPlaying()
-                                    sampledSpeed = MediaController.livePlayer()?.playbackParameters?.speed ?: 1f
+                                val sample = samples.at(frame)
+                                if (sample !== previousSample) {
+                                    previousSample = sample
+                                    val snapshot = MediaController.playbackProgress(
+                                        bufferKey, bufferedFraction, sample.positionMs
+                                    )
+                                    progress.durationMs = snapshot.durationMs
+                                    if (bufferKey != null) progress.updateBufferedTarget(snapshot.bufferedPositionMs.toFloat())
+                                    report = snapshot.positionMs.toFloat()
                                 }
                                 // Preserve the actual clock while automatic reports animate from
                                 // the last visible progress, including after controls are recreated.
-                                progress.frame(frame, sampledPlaying, sampledSpeed, report)
+                                progress.frame(frame, sample.playing, sample.speed, report)
                                 seekPreviewState.update(progress.positionMs.takeIf {
                                     progress.dragging || progress.isSeekTransitioning
                                 })
@@ -670,10 +674,6 @@ internal fun PlayerControl(
                                     remainingTime.value = "-${formatTime((progress.durationMs / 1000L - seconds).coerceAtLeast(0L))}"
                                     lastSeconds = seconds
                                     lastDuration = progress.durationMs
-                                }
-                                if (frame >= nextControlsAt) {
-                                    nextControlsAt = frame + 700L
-                                    onWhileRef.value()
                                 }
                             }
                         }
@@ -687,7 +687,7 @@ internal fun PlayerControl(
                         position = { progress.positionMs },
                         duration = { progress.durationMs },
                         livePosition = { progress.livePositionMs },
-                        bufferedPosition = { progress.bufferedPositionMs },
+                        bufferedPosition = { if (bufferKey == null) progress.positionMs else progress.bufferedPositionMs },
                         dragging = progress.dragging,
                         cancelAreaContains = cancelAreaContains,
                         onStart = {
@@ -761,29 +761,44 @@ internal fun PlayerControl(
                     // 隐藏音量条时进度条与底部栏位置不动：音量条高度(26.5dp)并入按钮区，
                     // 上下留白取合并后的对称值，三键在合并空间内真正垂直居中。
                     // 按钮上下留白：紧凑布局，把空间留给封面
-                    val buttonSpacing = if (SettingsLibrary.NowPlayingShowVolumeBar) {
-                        (if (compactWindow) 4.dp else 10.dp) to
-                            (if (compactWindow) 4.dp else 14.dp)
-                    } else {
-                        // 隐藏音量条时，音量条的 26.5dp 不再全部转为留白，
-                        // 只保留一小部分让按钮居中
-                        val merged = ((if (compactWindow) 4.dp else 10.dp) +
-                            (if (compactWindow) 4.dp else 14.dp) + 10.dp) / 2
-                        merged to merged
+                    val buttonSpacing = when {
+                        !showBottomActions && !SettingsLibrary.NowPlayingShowVolumeBar ->
+                            (if (compactWindow) 4.dp else 10.dp) to 0.dp
+                        !showBottomActions ->
+                            (if (compactWindow) 4.dp else 10.dp) to (if (compactWindow) 4.dp else 10.dp)
+                        SettingsLibrary.NowPlayingShowVolumeBar ->
+                            (if (compactWindow) 4.dp else 10.dp) to (if (compactWindow) 4.dp else 14.dp)
+                        else -> {
+                            // 隐藏音量条时，音量条的 26.5dp 不再全部转为留白，
+                            // 只保留一小部分让按钮居中
+                            val merged = ((if (compactWindow) 4.dp else 10.dp) +
+                                (if (compactWindow) 4.dp else 14.dp) + 10.dp) / 2
+                            merged to merged
+                        }
                     }
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = buttonSpacing.first, bottom = buttonSpacing.second),
+                            .padding(top = buttonSpacing.first, bottom = buttonSpacing.second)
+                            .horizontalEdgeFade(),
                         contentAlignment = Alignment.Center
                     ) {
+                        val sideButtonSize = if (compactWindow) 44.dp else rememberAdaptive(61)
+                        val playButtonSize = if (compactWindow) 44.dp else rememberAdaptive(58)
+                        val buttonGap = if (compactWindow) {
+                            20.dp
+                        } else {
+                            val targetGap = rememberAdaptive(43)
+                            val maxGap = ((maxWidth - sideButtonSize * 2 - playButtonSize) / 2).coerceAtLeast(16.dp)
+                            minOf(targetGap, maxGap)
+                        }
                         Row(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(if (compactWindow) 44.dp else rememberAdaptive(61))
+                                    .size(sideButtonSize)
                                     .clickable(
                                         enabled = previousEnabled && interactionEnabled,
                                         indication = UnboundedRippleIndication,
@@ -804,16 +819,17 @@ internal fun PlayerControl(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(if (compactWindow) 20.dp else rememberAdaptive(43)))
+                            Spacer(modifier = Modifier.width(buttonGap))
 
                             Box(
                                 modifier = Modifier
-                                    .size(if (compactWindow) 44.dp else rememberAdaptive(58))
+                                    .size(playButtonSize)
                                     .clickable(
                                         enabled = interactionEnabled,
                                         indication = UnboundedRippleIndication,
                                         interactionSource = remember { MutableInteractionSource() }
                                     ) {
+                                        onSlider()
                                         val mc = mediaControl
                                         val nowPlaying = isPlayingLambda() || MediaViewModelObject.isBuffering.value
                                         if (nowPlaying) {
@@ -832,10 +848,10 @@ internal fun PlayerControl(
                                     buffering = MediaViewModelObject.isBuffering.value
                                 )
                             }
-                            Spacer(modifier = Modifier.width(if (compactWindow) 20.dp else rememberAdaptive(43)))
+                            Spacer(modifier = Modifier.width(buttonGap))
                             Box(
                                 modifier = Modifier
-                                    .size(if (compactWindow) 44.dp else rememberAdaptive(61))
+                                    .size(sideButtonSize)
                                     .clickable(
                                         enabled = interactionEnabled,
                                         indication = UnboundedRippleIndication,
@@ -884,6 +900,7 @@ internal fun PlayerControl(
                                 .height(36.dp)
                                 .weight(1f)
                                 .clickable(
+                                    enabled = interactionEnabled,
                                     onClick = { onLyrics(); Vibrator.click(context) },
                                     indication = null,
                                     interactionSource = remember { MutableInteractionSource() }),
@@ -917,7 +934,7 @@ internal fun PlayerControl(
                         Spacer(modifier = Modifier.weight(0.1f))
 
                         PlaybackOutputButton(audioOutput.selectedName, audioOutput.externalOutput,
-                            onClick = onOutputDeviceClick, compactWindow = compactWindow,
+                            onClick = onOutputDeviceClick, compactWindow = compactWindow, enabled = interactionEnabled,
                             modifier = Modifier.weight(1f))
 
                         Spacer(modifier = Modifier.weight(0.1f))
@@ -927,6 +944,7 @@ internal fun PlayerControl(
                                 .height(36.dp)
                                 .weight(1f)
                                 .clickable(
+                                    enabled = interactionEnabled,
                                     onClick = { onPlaylist(); Vibrator.click(context) },
                                     indication = null,
                                     interactionSource = remember { MutableInteractionSource() }),

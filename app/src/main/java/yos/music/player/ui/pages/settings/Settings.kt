@@ -113,7 +113,7 @@ fun Settings(
             paneStack.clear()
             paneStack.add(route)
         }
-        BackHandler(enabled = paneStack.size > 1, onBack = popPane)
+        BackHandler(enabled = landscape && paneStack.size > 1, onBack = popPane)
 
         if (landscape) {
             // 分栏：左栏与右栏都用原版 Title 顶栏样式（大标题随滚动收起、
@@ -127,7 +127,7 @@ fun Settings(
                     Title(
                         title = stringResource(id = R.string.page_settings_title),
                         // 横屏从侧栏进入，顶栏不再放返回键；竖屏保留
-                        onBack = if (isLandscape()) null else ({ navController.popBackStack() })
+                        onBack = null
                     ) {
                         item("settings_menu") {
                             Column(Modifier.fillMaxWidth()) {
