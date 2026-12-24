@@ -665,8 +665,12 @@ fun NowPlaying(
                         }
                     },
                     controls = { visible ->
+                        val controlsScroll = rememberScrollState()
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(controlsScroll, enabled = controlsScroll.maxValue > 0)
+                                .padding(vertical = 12.dp),
                             verticalArrangement = Arrangement.Center
                         ) {
                             val headerTopPadding = if (SettingsLibrary.NowPlayingShowVolumeBar) 4.dp else 8.dp
