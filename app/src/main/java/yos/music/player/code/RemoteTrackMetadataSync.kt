@@ -14,7 +14,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.MediaController.uiRefreshTrigger
 import yos.music.player.code.utils.lrc.LocalLyricsLoader
@@ -78,7 +77,7 @@ internal class RemoteTrackMetadataSync(
         }
 
         val playerDuration = player.duration
-        serviceScope.launch(Dispatchers.Main) {
+        serviceScope.launch {
             if (player.currentMediaItem?.localConfiguration?.uri?.toString() != rawUri) return@launch
             MediaViewModelObject.isDolby.value = haveJOC
             if (samplingRate > 0) MediaViewModelObject.samplingRate.intValue = samplingRate
@@ -88,7 +87,7 @@ internal class RemoteTrackMetadataSync(
                 if (cur != null && cur.uri?.toString() == rawUri && cur.serverId == null && cur.duration != playerDuration) {
                     val corrected = cur.copy(duration = playerDuration)
                     musicPlaying.value = corrected
-                    MusicLibrary.updateSongInFullList(corrected)
+                    MusicLibrary.postSongUpdate(corrected)
                 }
             }
         }
@@ -106,7 +105,7 @@ internal class RemoteTrackMetadataSync(
                 runCatching {
                     if (samplingRate == 0 || bitrate == 0) {
                         val audioInfo = AudioMetadataUtils.getQualityInfos(thisPath)
-                        withContext(Dispatchers.Main) {
+                        withContext(PlaybackThread.dispatcher) {
                             if (player.currentMediaItem?.localConfiguration?.uri?.toString() != capturedUri) return@withContext
                             if (samplingRate == 0) MediaViewModelObject.samplingRate.intValue = audioInfo.second
                             if (bitrate == 0) MediaViewModelObject.bitrate.intValue = audioInfo.first
@@ -117,7 +116,7 @@ internal class RemoteTrackMetadataSync(
                         val trackNo = AudioMetadataUtils.getTrackNumber(thisPath)
                         val discNo = AudioMetadataUtils.getDiscNumber(thisPath)
                         if (trackNo != null || discNo != null) {
-                            withContext(Dispatchers.Main) {
+                            withContext(PlaybackThread.dispatcher) {
                                 if (player.currentMediaItem?.localConfiguration?.uri?.toString() == capturedUri) {
                                     applyTags(
                                         cur, "TAGLIB",
@@ -134,9 +133,8 @@ internal class RemoteTrackMetadataSync(
         } else if (isRemote && (samplingRate == 0 || bitrate == 0)) {
             val cur = musicPlaying.value
             val capturedUri = rawUri
-            val localFile = OfflineDownloadManager.getDownloadedFile(capturedUri)
             if (cur != null && ((cur.bitrate ?: 0) > 0 || (cur.sampleRate ?: 0) > 0)) {
-                serviceScope.launch(Dispatchers.Main) {
+                serviceScope.launch {
                     if (player.currentMediaItem?.localConfiguration?.uri?.toString() != capturedUri) return@launch
                     if (samplingRate == 0) MediaViewModelObject.samplingRate.intValue = cur.sampleRate ?: 0
                     if (bitrate == 0) MediaViewModelObject.bitrate.intValue =
@@ -144,11 +142,13 @@ internal class RemoteTrackMetadataSync(
                 }
             } else {
                 serviceScope.launch(Dispatchers.IO) {
+                    val localFile = OfflineDownloadManager.getDownloadedFile(capturedUri)
+                    val localSize = localFile?.length()
                     val cached = RemoteTagDatabase.get(capturedUri)
                     val localQuality = if (localFile != null && ((cached?.sampleRate ?: 0) == 0 || (cached?.bitrate ?: 0) == 0)) {
                         runCatching { AudioMetadataUtils.getQualityInfos(localFile.absolutePath) }.getOrNull()
                     } else null
-                    withContext(Dispatchers.Main) {
+                    withContext(PlaybackThread.dispatcher) {
                         if (player.currentMediaItem?.localConfiguration?.uri?.toString() != capturedUri) return@withContext
                         if (samplingRate == 0) {
                             MediaViewModelObject.samplingRate.intValue =
@@ -157,7 +157,7 @@ internal class RemoteTrackMetadataSync(
                         if (bitrate == 0) {
                             val resolvedBitrate = AudioMetadataUtils.reliableBitrateKbps(
                                 cached?.bitrate ?: localQuality?.first,
-                                localFile?.length() ?: cached?.fileSize ?: cur?.fileSize,
+                                localSize ?: cached?.fileSize ?: cur?.fileSize,
                                 cached?.duration ?: cur?.duration
                             ) ?: 0
                             MediaViewModelObject.bitrate.intValue = resolvedBitrate
@@ -168,7 +168,7 @@ internal class RemoteTrackMetadataSync(
         }
     }
 
-    fun applyTags(
+    private fun applyTags(
         item: YosMediaItem,
         source: String,
         title: String?,
@@ -211,7 +211,7 @@ internal class RemoteTrackMetadataSync(
         )
         musicPlaying.value = u
         if (source != "EXOPLAYER") {
-            serviceScope.launch(Dispatchers.Main) {
+            serviceScope.launch {
                 MediaViewModelObject.updateNowPlayingBackgroundIfCurrent(
                     trackKey = u.uri?.toString(),
                     artworkUri = u.thumb
@@ -219,22 +219,22 @@ internal class RemoteTrackMetadataSync(
             }
         }
         if (u.thumb != cur.thumb || u.title != cur.title || u.artists != cur.artists || u.album != cur.album) {
-            val mc = mediaControl
+            val mc = MediaController.commandPlayer()
             val idx = mc?.currentMediaItemIndex
             if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
                 mc.currentMediaItem?.localConfiguration?.uri == u.uri
             ) {
-                mc.replaceMediaItem(idx, u.toMediaItem())
+                mc.replaceMediaItem(idx, u.toMediaItem(loadRemoteTags = false))
             }
         }
-        MusicLibrary.updateSongInFullList(u)
+        MusicLibrary.postSongUpdate(u)
         uiRefreshTrigger++
         val lyricCandidate = chooseLyricCandidate(lyrics, sidecarLyrics)
         if (lyricCandidate != null) {
-            LyricsController.submitRawLyrics(
+            LyricsController.submitRawLyricsAsync(
                 item.uri?.toString(),
                 lyricCandidate.first,
-                mediaControl?.currentPosition?.toInt() ?: 0,
+                MediaController.livePlayer()?.currentPosition?.toInt() ?: 0,
                 when (source) {
                     "DB_CACHE" -> LyricSource.REMOTE_CACHE
                     "REMOTE_SCAN" -> LyricSource.REMOTE_SCAN
@@ -243,34 +243,8 @@ internal class RemoteTrackMetadataSync(
                 translationText = translationLyrics
             )
         }
-        if (item.serverId != null) {
-            val tagUri = item.uri?.toString() ?: ""
-            val cachedForMerge = RemoteTagDatabase.get(tagUri)
-            RemoteTagDatabase.put(
-                tagUri,
-                CachedTags(
-                    uri = tagUri,
-                    title = u.title,
-                    artist = u.artists,
-                    album = u.album,
-                    albumArtist = u.albumArtists,
-                    genre = u.genre,
-                    year = u.releaseYear ?: u.recordingYear,
-                    duration = if (u.duration > 0) u.duration else null,
-                    trackNumber = u.trackNumber,
-                    discNumber = u.discNumber,
-                    composer = u.composer,
-                    coverPath = u.thumb?.toString() ?: cachedForMerge?.coverPath,
-                    lyrics = lyrics ?: cachedForMerge?.lyrics,
-                    sidecarLyrics = sidecarLyrics ?: cachedForMerge?.sidecarLyrics,
-                    translationLyrics = translationLyrics ?: cachedForMerge?.translationLyrics,
-                    bitrate = u.bitrate,
-                    sampleRate = u.sampleRate,
-                    channels = u.channels,
-                    fileSize = u.fileSize
-                )
-            )
-        }
+        // The extractor owns the disk record. Never re-serialize it on a cache hit
+        // or persist temporary session metadata (e.g. lock-screen lyric titles).
         yos.music.player.data.objects.LibraryObject.updateSongInTargetList(u)
     }
 
@@ -307,8 +281,16 @@ internal class RemoteTrackMetadataSync(
     fun handleTrackTransition(mediaItem: MediaItem) {
         tagExtractJob?.cancel()
         val yosItem = mediaItem.toYosMediaItem()
-        if (yosItem.serverId != null) {
-            val rawUri = yosItem.uri?.toString() ?: ""
+        if (yosItem.serverId == null) {
+            MediaController.onCase(yosItem)
+            return
+        }
+        // Publish the transition before Media3 dispatches metadata for the new item.
+        val rawUri = yosItem.uri?.toString() ?: return
+        musicPlaying.value = yosItem
+        LyricsController.activateTrack(rawUri, MediaController.livePlayer()?.currentPosition?.toInt() ?: 0)
+        onPrefetchNextTrack(rawUri)
+        tagExtractJob = serviceScope.launch(Dispatchers.IO) {
             val localFile = OfflineDownloadManager.getDownloadedFile(rawUri)
             val dlRecord = if (localFile != null) OfflineDownloadManager.getRecord(rawUri) else null
             val cached = RemoteTagDatabase.get(rawUri)
@@ -319,24 +301,15 @@ internal class RemoteTrackMetadataSync(
             val coverMissing = cached?.coverPath != null &&
                 !File(cached.coverPath.removePrefix("file://").removePrefix("file:")).exists()
             val coverUri = dlCoverUri ?: if (!coverMissing) cached?.coverPath?.let { Uri.parse(it) } else null
-            val hasTags = cached != null && (cached.artist != null || cached.album != null || cached.lyrics != null)
-            serviceScope.launch(Dispatchers.Main) {
-                if (mediaControl?.currentMediaItem?.localConfiguration?.uri != yosItem.uri) return@launch
-                val trackKey = yosItem.uri?.toString()
-                LyricsController.activateTrack(
-                    trackKey,
-                    mediaControl?.currentPosition?.toInt() ?: 0
-                )
-                onPrefetchNextTrack(trackKey ?: "")
-                if (localFile == null) {
-                    trackKey?.let { onStartFullTrackCache(it) }
+            val fileSize = localFile?.length()
+            withContext(PlaybackThread.dispatcher) {
+                if (MediaController.livePlayer()?.currentMediaItem?.localConfiguration?.uri != yosItem.uri) {
+                    return@withContext
                 }
-                musicPlaying.value = yosItem
-                MediaViewModelObject.setNowPlayingBackground(
-                    trackKey = yosItem.uri?.toString(),
-                    artworkUri = coverUri ?: yosItem.thumb
-                )
-                onPreloadBackground(trackKey, coverUri ?: yosItem.thumb)
+                if (localFile == null) onStartFullTrackCache(rawUri)
+                val artwork = coverUri ?: musicPlaying.value?.thumb ?: yosItem.thumb
+                MediaViewModelObject.setNowPlayingBackground(rawUri, artwork)
+                onPreloadBackground(rawUri, artwork)
                 if (dlRecord != null) {
                     applyTags(
                         yosItem,
@@ -359,7 +332,7 @@ internal class RemoteTrackMetadataSync(
                         sidecarLyrics = cached?.sidecarLyrics,
                         translationLyrics = cached?.translationLyrics
                     )
-                } else if (hasTags && cached != null) {
+                } else if (cached != null) {
                     applyTags(
                         yosItem,
                         "DB_CACHE",
@@ -385,7 +358,7 @@ internal class RemoteTrackMetadataSync(
                 val effBitrate = dlRecord?.bitrate ?: cached?.bitrate
                 val effSampleRate = dlRecord?.sampleRate ?: cached?.sampleRate
                 val effChannels = dlRecord?.channels ?: cached?.channels
-                val effFileSize = localFile?.length() ?: cached?.fileSize ?: yosItem.fileSize
+                val effFileSize = fileSize ?: cached?.fileSize ?: yosItem.fileSize
                 val effDuration = dlRecord?.duration?.takeIf { it > 0L } ?: cached?.duration ?: yosItem.duration
                 if ((effBitrate ?: 0) > 0 || (effSampleRate ?: 0) > 0) {
                     val reliableBr = AudioMetadataUtils.reliableBitrateKbps(
@@ -399,20 +372,17 @@ internal class RemoteTrackMetadataSync(
                         channels = effChannels ?: yosItem.channels
                     )
                     musicPlaying.value = updated
-                    MusicLibrary.updateSongInFullList(updated)
+                    MusicLibrary.postSongUpdate(updated)
                     MediaViewModelObject.samplingRate.intValue = effSampleRate ?: 0
                     MediaViewModelObject.bitrate.intValue = reliableBr ?: 0
                 }
             }
+            currentCoroutineContext().ensureActive()
             if (localFile != null) {
-                tagExtractJob = serviceScope.launch(Dispatchers.IO) {
-                    hydrateFromLocalDownload(yosItem, localFile, dlRecord, cached)
-                }
+                hydrateFromLocalDownload(yosItem, localFile, dlRecord, cached)
             } else {
-                tagExtractJob = serviceScope.launch(Dispatchers.IO) { extractAndApplyTags(yosItem) }
+                extractAndApplyTags(yosItem)
             }
-        } else {
-            MediaController.onCase(yosItem)
         }
     }
 
@@ -450,17 +420,18 @@ internal class RemoteTrackMetadataSync(
             ?.takeIf { it.isFile && it.length() > 0L }
             ?.let { Uri.fromFile(it) }
 
+        val fileSize = localFile.length()
         val resolvedBitrate = dlRecord?.bitrate ?: cached?.bitrate ?: quality?.first?.takeIf { it > 0 }
         val resolvedSampleRate = dlRecord?.sampleRate ?: cached?.sampleRate ?: quality?.second?.takeIf { it > 0 }
 
-        withContext(Dispatchers.Main) {
+        withContext(PlaybackThread.dispatcher) {
             if (musicPlaying.value?.uri != item.uri) return@withContext
             val candidate = chooseLyricCandidate(embeddedLyrics, sidecar)
             if (candidate != null) {
-                LyricsController.submitRawLyrics(
+                LyricsController.submitRawLyricsAsync(
                     uri,
                     candidate.first,
-                    mediaControl?.currentPosition?.toInt() ?: 0,
+                    MediaController.livePlayer()?.currentPosition?.toInt() ?: 0,
                     candidate.second,
                     translationText = translation
                 )
@@ -474,7 +445,7 @@ internal class RemoteTrackMetadataSync(
             if ((resolvedBitrate ?: 0) > 0 || (resolvedSampleRate ?: 0) > 0) {
                 val reliableBr = AudioMetadataUtils.reliableBitrateKbps(
                     resolvedBitrate,
-                    localFile.length(),
+                    fileSize,
                     dlRecord?.duration?.takeIf { it > 0L } ?: cached?.duration ?: item.duration
                 ) ?: resolvedBitrate
                 if (reliableBr != null && reliableBr > 0) MediaViewModelObject.bitrate.intValue = reliableBr
@@ -493,31 +464,8 @@ internal class RemoteTrackMetadataSync(
             }
             val result = RemoteTagExtractor.extract(serverId, path, uri)
             currentCoroutineContext().ensureActive()
-            RemoteTagDatabase.put(
-                uri,
-                CachedTags(
-                    uri = uri,
-                    title = result.title ?: item.title,
-                    artist = result.artist ?: item.artists,
-                    album = result.album ?: item.album,
-                    albumArtist = result.albumArtist ?: item.albumArtists,
-                    genre = result.genre ?: item.genre,
-                    year = result.year ?: item.releaseYear ?: item.recordingYear,
-                    duration = if ((result.duration ?: 0) > 0) result.duration else null,
-                    trackNumber = result.trackNumber ?: item.trackNumber,
-                    discNumber = result.discNumber ?: item.discNumber,
-                    composer = result.composer ?: item.composer,
-                    coverPath = result.coverUri?.toString(),
-                    lyrics = result.lyrics,
-                    sidecarLyrics = result.sidecarLyrics,
-                    translationLyrics = result.translationLyrics,
-                    bitrate = AudioMetadataUtils.reliableBitrateKbps(result.bitrate, item.fileSize, result.duration ?: item.duration),
-                    sampleRate = result.sampleRate,
-                    channels = result.channels,
-                    fileSize = item.fileSize
-                )
-            )
-            withContext(Dispatchers.Main) {
+            RemoteTagDatabase.putPlaybackTags(uri, item, result)
+            withContext(PlaybackThread.dispatcher) {
                 if (musicPlaying.value?.uri != item.uri) return@withContext
                 RemoteRetryManager.onTagExtractSuccess(uri)
                 MediaController.refreshJob?.cancel()
@@ -541,7 +489,7 @@ internal class RemoteTrackMetadataSync(
                 )
                 val q = musicPlaying.value
                 if (q != null && ((result.bitrate ?: 0) > 0 || (result.sampleRate ?: 0) > 0 || (result.channels ?: 0) > 0)) {
-                    musicPlaying.value = q.copy(
+                    val updated = q.copy(
                         bitrate = AudioMetadataUtils.reliableBitrateKbps(
                             result.bitrate ?: q.bitrate,
                             q.fileSize,
@@ -550,9 +498,11 @@ internal class RemoteTrackMetadataSync(
                         sampleRate = result.sampleRate ?: q.sampleRate,
                         channels = result.channels ?: q.channels
                     )
+                    if (updated != q) {
+                        musicPlaying.value = updated
+                        MusicLibrary.postSongUpdate(updated)
+                    }
                 }
-                musicPlaying.value?.let { MusicLibrary.updateSongInFullList(it) }
-                uiRefreshTrigger++
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

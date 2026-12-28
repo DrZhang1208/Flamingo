@@ -25,6 +25,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -53,14 +54,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,10 +69,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -121,7 +123,7 @@ import yos.music.player.ui.theme.dialogBackDark
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
 
-/** Actual painted Surface colour, including inherited Material tonal elevation. */
+/** Exact card paint used by list-edge fades, independent of inherited surface elevation. */
 internal val LocalDialogContainerColor = staticCompositionLocalOf { Color.Unspecified }
 
 private val DefaultFlClashDialogCornerRadius = 34.dp
@@ -140,6 +142,7 @@ private class SheetDragState {
     var canLatchExpanded: Boolean = false
     var dismissExtentPx: Float = 0f
     var startedExpanded: Boolean = false
+    var scrolledContentDown = false
     var travelPx: Float = 0f
     var expandTravelPx: Float = 1f
     var scale: Float = 1f
@@ -152,6 +155,35 @@ private class SheetDragState {
     var isNestedDragging: Boolean = false
     var settledInPreFling: Boolean = false
     var activeSettleJob: Job? = null
+}
+
+/** The backdrop is a sibling so a tap inside the sheet never reaches it. The sheet
+ * observes pointer input itself and does not need an empty, semantics-merging click. */
+@Composable
+private fun SheetViewport(
+    bottom: Dp,
+    dismissible: Boolean,
+    onRequestDismiss: () -> Unit,
+    scrimAlpha: () -> Float,
+    content: @Composable BoxWithConstraintsScope.() -> Unit
+) {
+    Box(Modifier.fillMaxSize()) {
+        Spacer(
+            Modifier.matchParentSize()
+                .drawBehind { drawRect(Color.Black, alpha = scrimAlpha()) }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = dismissible,
+                    onClick = onRequestDismiss
+                )
+        )
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 12.dp, bottom = bottom),
+            contentAlignment = Alignment.BottomCenter,
+            content = content
+        )
+    }
 }
 
 /**
@@ -530,10 +562,16 @@ private fun FlClashFloatingDialogHost(
                     available: Offset,
                     source: NestedScrollSource
                 ): Offset {
+                    if (source == NestedScrollSource.UserInput && consumed.y > 0f) {
+                        dragState.scrolledContentDown = true
+                    }
                     if (source == NestedScrollSource.UserInput && available.y != 0f) {
                         // Pulling down past top of scroll collapses edge-to-edge -> floating -> dismiss;
                         // pushing up past bottom of scroll engages gentle UIKit rubber-band.
                         if (available.y > 0f) {
+                            // A drag that returned the list to its first row belongs to that list.
+                            // Do not transfer its leftover travel or fling to dismissal.
+                            if (dragState.scrolledContentDown) return Offset(0f, available.y)
                             val consumedY = applyVerticalDelta(
                                 deltaY = available.y,
                                 allowRubberBandUp = false,
@@ -588,27 +626,19 @@ private fun FlClashFloatingDialogHost(
         }
         val outerBottomPx = maxOf(imeBottomPx, if (isThreeButtonNav) navBottomPx else 0)
         val imeFactor = (imeBottomPx / keyboardUnfloatPx).coerceIn(0f, 1f)
-        val p = progress.value.coerceIn(0f, 1f)
-        val baseTranslationY = (1f - p) * travelPx
-        val downDragPx = dragOffset.value.coerceAtLeast(0f)
-        val dragFadeFactor = (1f - (downDragPx / travelPx.coerceAtLeast(1f)).coerceIn(0f, 1f))
-        val scrimAlpha = (p * dragFadeFactor).coerceIn(0f, 1f)
-
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = (if (isDark) 0.46f else 0.26f) * scrimAlpha))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { if (dismissible) onRequestDismiss() }
-                )
-                .statusBarsPadding()
-                .padding(
-                    top = 12.dp,
-                    bottom = with(density) { outerBottomPx.toDp() }
-                ),
-            contentAlignment = Alignment.BottomCenter
+        // Downward drags only translate the layer. Only upward overpull changes its height.
+        val overpull = remember(dragOffset) {
+            derivedStateOf(structuralEqualityPolicy()) { (-dragOffset.value).coerceAtLeast(0f) }
+        }
+        val scrimOpacity = if (isDark) 0.46f else 0.26f
+        SheetViewport(
+            bottom = with(density) { outerBottomPx.toDp() },
+            dismissible = dismissible,
+            onRequestDismiss = onRequestDismiss,
+            scrimAlpha = {
+                val fade = 1f - (dragOffset.value / travelPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                scrimOpacity * progress.value.coerceIn(0f, 1f) * fade
+            }
         ) {
             val availableHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val clampedRestingFraction = restingHeightFraction.coerceIn(0.35f, 0.85f)
@@ -712,7 +742,8 @@ private fun FlClashFloatingDialogHost(
                         scaleX = floatScale
                         scaleY = floatScale
                         transformOrigin = TransformOrigin(0.5f, 1f)
-                        translationY = baseTranslationY + downDragPx - footInsetPx
+                        val p = progress.value.coerceIn(0f, 1f)
+                        translationY = (1f - p) * travelPx + dragOffset.value.coerceAtLeast(0f) - footInsetPx
                         // Prevent a 1-frame flash at top before first measure completes.
                         alpha = if (sheetHeightPx > 0 || p > 0.02f) 1f else 0f
                     }
@@ -724,6 +755,7 @@ private fun FlClashFloatingDialogHost(
                                 if (isPointerDown != down) {
                                     if (down) {
                                         // Header and nested content share the same gesture origin.
+                                        dragState.scrolledContentDown = false
                                         dragState.startedExpanded = dragState.canLatchExpanded && expandProgress.value > 0f
                                     }
                                     isPointerDown = down
@@ -741,12 +773,6 @@ private fun FlClashFloatingDialogHost(
                     }
                     .background(containerColor, shape)
                     .border(width = 0.67.dp, color = borderColor, shape = shape)
-                    // Absorb taps on the sheet body so they don't hit the dismiss scrim.
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
                     .layout { measurable, constraints ->
                         val contentMaxH = contentLimitPx.roundToInt().coerceIn(0, constraints.maxHeight)
                         val placeable = measurable.measure(
@@ -762,7 +788,7 @@ private fun FlClashFloatingDialogHost(
                         sheetHeightPx = placeable.height
                         naturalSheetHeightPx = placeable.height + if (overflow == Int.MAX_VALUE) 0 else overflow
 
-                        val stretchPx = ((-dragOffset.value).coerceAtLeast(0f) / floatScale).roundToInt()
+                        val stretchPx = (overpull.value / floatScale).roundToInt()
                         val stretchedH = (placeable.height + stretchPx).coerceAtMost(constraints.maxHeight)
                         layout(placeable.width, stretchedH) {
                             placeable.placeRelative(0, 0)
@@ -1023,7 +1049,6 @@ fun OptionDialog(
     scrollContent: Boolean = true,
     restingHeightFraction: Float = DefaultFlClashDialogRestingFraction,
     canExpandContent: Boolean? = null,
-    bottomSheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties(),
     cornerRadius: () -> Dp = { DefaultFlClashDialogCornerRadius },
     onPositive: (() -> Unit)? = null,
@@ -1052,7 +1077,6 @@ fun OptionDialog(
         scrollContent = scrollContent,
         restingHeightFraction = restingHeightFraction,
         canExpandContent = canExpandContent,
-        bottomSheetState = bottomSheetState,
         properties = properties,
         cornerRadius = cornerRadius,
         onDismissRequest = onDismissRequest
@@ -1071,7 +1095,6 @@ fun OptionDialog(
     scrollContent: Boolean = true,
     restingHeightFraction: Float = DefaultFlClashDialogRestingFraction,
     canExpandContent: Boolean? = null,
-    bottomSheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties(),
     cornerRadius: () -> Dp = { DefaultFlClashDialogCornerRadius },
     onDismissRequest: () -> Unit
@@ -1139,7 +1162,6 @@ fun OptionDialog(
     scrollContent: Boolean = true,
     restingHeightFraction: Float = DefaultFlClashDialogRestingFraction,
     canExpandContent: Boolean? = null,
-    bottomSheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties(),
     cornerRadius: () -> Dp = { DefaultFlClashDialogCornerRadius },
     onDismissRequest: () -> Unit
@@ -1248,7 +1270,7 @@ private fun OptionDialogBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .then(if (bodyScrollState != null) Modifier.verticalScroll(bodyScrollState) else Modifier)
+                    .then(if (bodyScrollState != null) Modifier.verticalScroll(bodyScrollState) else dragModifier)
             ) {
                 page.content(animatedDismiss)
             }

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PlaybackSongEntity::class, PlaybackQueueEntity::class, PlaybackStateEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PlaybackDatabase : RoomDatabase() {
@@ -22,6 +22,13 @@ abstract class PlaybackDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playback_state ADD COLUMN wanderMode INTEGER")
+                db.execSQL("ALTER TABLE playback_state ADD COLUMN queueIndex INTEGER")
+            }
+        }
+
         @Volatile private var instance: PlaybackDatabase? = null
 
         fun get(context: Context): PlaybackDatabase =
@@ -30,7 +37,7 @@ abstract class PlaybackDatabase : RoomDatabase() {
                     context.applicationContext,
                     PlaybackDatabase::class.java,
                     "playback.db"
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
     }
 }

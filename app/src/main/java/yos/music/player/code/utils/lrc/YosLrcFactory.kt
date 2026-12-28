@@ -1,5 +1,6 @@
 package yos.music.player.code.utils.lrc
 
+import java.util.TreeMap
 import kotlin.math.abs
 
 /**
@@ -67,9 +68,10 @@ class YosLrcFactory(internal val formatText: Boolean = true) {
     ): List<YosLyricLine> {
         val cleanedSource = translationText.removePrefix("\uFEFF")
         val translationOffsetMs = extractOffsetMs(cleanedSource)
-        val translationLines = mutableListOf<Pair<Float, String>>()
+        // Retain file order to break equal-distance ties, including duplicate timestamps.
+        val translationLines = TreeMap<Float, IndexedValue<String>>()
 
-        for (rawLine in cleanedSource.lines()) {
+        for (rawLine in cleanedSource.lineSequence()) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty() || metadataRegex.matches(trimmed)) continue
             val leadingTags = mutableListOf<MatchResult>()
@@ -86,7 +88,7 @@ class YosLrcFactory(internal val formatText: Boolean = true) {
             for (tag in leadingTags) {
                 val rawTime = parseLrcTimeMs(tag.groupValues[1]) ?: continue
                 val adjustedTime = (rawTime - translationOffsetMs).coerceAtLeast(0f)
-                translationLines += adjustedTime to text
+                translationLines.getOrPut(adjustedTime) { IndexedValue(translationLines.size, text) }
             }
         }
 
@@ -95,23 +97,25 @@ class YosLrcFactory(internal val formatText: Boolean = true) {
             lrcEntries.mapIndexed { index, line ->
                 if (line.isCountdown) return@mapIndexed line
                 val lineTime = line.startMs
-                val exact = translationLines
-                    .filter { abs(it.first - lineTime) < 50f }
-                    .minByOrNull { abs(it.first - lineTime) }
-                val matched = exact ?: translationLines
-                    .filter { abs(it.first - lineTime) <= 150f }
-                    .minByOrNull { abs(it.first - lineTime) }
-                    ?.takeIf { candidate ->
-                        val distSelf = abs(candidate.first - lineTime)
-                        val prevDist = lrcEntries.getOrNull(index - 1)
-                            ?.takeUnless { it.isCountdown }
-                            ?.let { abs(candidate.first - it.startMs) } ?: Float.POSITIVE_INFINITY
-                        val nextDist = lrcEntries.getOrNull(index + 1)
-                            ?.takeUnless { it.isCountdown }
-                            ?.let { abs(candidate.first - it.startMs) } ?: Float.POSITIVE_INFINITY
-                        distSelf < prevDist && distSelf < nextDist
-                    }
-                if (matched != null) line.copy(translation = matched.second) else line
+                val before = translationLines.floorEntry(lineTime)
+                val after = translationLines.ceilingEntry(lineTime)
+                val beforeDistance = before?.let { lineTime - it.key } ?: Float.POSITIVE_INFINITY
+                val afterDistance = after?.let { it.key - lineTime } ?: Float.POSITIVE_INFINITY
+                val distance = minOf(beforeDistance, afterDistance)
+                if (distance > 150f) return@mapIndexed line
+                val candidate = when {
+                    before == null || afterDistance < beforeDistance -> after
+                    after == null || beforeDistance < afterDistance -> before
+                    before.value.index < after.value.index -> before
+                    else -> after
+                } ?: return@mapIndexed line
+                if (distance >= 50f) {
+                    fun closerOrEqual(neighbor: YosLyricLine?): Boolean =
+                        neighbor != null && !neighbor.isCountdown && abs(candidate.key - neighbor.startMs) <= distance
+                    if (closerOrEqual(lrcEntries.getOrNull(index - 1)) ||
+                        closerOrEqual(lrcEntries.getOrNull(index + 1))) return@mapIndexed line
+                }
+                line.copy(translation = candidate.value.value)
             }
         } else {
             // 纯文本翻译（过滤元信息头与注释行，按真实歌词行顺序对齐）

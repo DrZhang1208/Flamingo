@@ -103,7 +103,6 @@ import yos.music.liquidglass.LocalLiquidGlassConfig
 import yos.music.liquidglass.liquidGlassSource
 import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.player.code.MediaController
-import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.SystemMediaControlResolver
 import yos.music.player.code.utils.others.Vibrator
@@ -280,7 +279,8 @@ fun NowPlaying(
         val seekInCancelArea = remember(thisMusicPlaying.value?.uri) { mutableStateOf(false) }
         val lyricSeekPreview = remember(thisMusicPlaying.value?.uri) { LyricSeekPreviewState() }
         val progressTrackKey = thisMusicPlaying.value?.uri?.toString()
-        val playbackSamples = remember(progressTrackKey) { PlaybackFrameSampler() }
+        val queueIndex = MediaController.currentQueueIndex.intValue
+        val playbackSamples = remember(progressTrackKey, queueIndex) { PlaybackFrameSampler() }
         val playerProgress = rememberSaveable(progressTrackKey,
             key = "NowPlaying_progress_$progressTrackKey", saver = PlayerProgressState.Saver) {
             val initial = MediaController.playbackProgress()
@@ -461,10 +461,10 @@ fun NowPlaying(
                     renderActive = active,
                     isPlayingLambda = isPlayingStatusLambda,
                     isPlayingOnChanged = isPlayingOnChanged,
-                    onPrevious = { mediaControl?.seekToPreviousMediaItem(); keepControlsVisible() },
+                    onPrevious = { MediaController.commandPlayer()?.seekToPreviousMediaItem(); keepControlsVisible() },
                     previousEnabled = !MediaController.wanderMode.value,
                     onNext = { MediaController.skipToNext(); keepControlsVisible() },
-                    onSeek = { mediaControl?.seekTo(it.toLong()) },
+                    onSeek = { MediaController.commandPlayer()?.seekTo(it.toLong()) },
                     onLyrics = {
                         requestNowPage(if (!tabletLandscape && nowPageLambda() == Lyric) Album else Lyric)
                     },

@@ -40,7 +40,6 @@ internal fun buildSuperellipseOctantCubics(
         return FloatArray(0)
     }
     val (n, jointAt) = octantFit(a * 2.0 / radius)
-    val oct = superellipseOctant(a, radius)
     val meet = a - SUPERELLIPSE_OCTANT_GAP * radius
 
     if (n <= 2.001) {
@@ -78,13 +77,14 @@ internal fun buildSuperellipseOctantCubics(
         return -(x / y).pow(n - 1.0)
     }
 
+    // Adjacent cubics share their endpoint and slope.
+    var x0 = 0.0
+    var y0 = a
+    var m0 = 0.0
     var offset = 0
     for (i in 0 until segCount) {
-        val x0 = jointX * (i.toDouble() / segCount).pow(1.0 / power)
         val x1 = jointX * ((i + 1).toDouble() / segCount).pow(1.0 / power)
-        val y0 = evalY(x0)
         val y1 = evalY(x1)
-        val m0 = evalSlope(x0, y0)
         val m1 = evalSlope(x1, y1)
         val dx = x1 - x0
         val dy = (y0 - y1).coerceAtLeast(0.0)
@@ -99,9 +99,13 @@ internal fun buildSuperellipseOctantCubics(
         out[offset++] = (y1 - m1 * h2).toFloat()
         out[offset++] = x1.toFloat()
         out[offset++] = y1.toFloat()
+        x0 = x1
+        y0 = y1
+        m0 = m1
     }
 
     // Circular join arc from (oct.jointX, oct.jointY) to (meet, meet) centered at (oct.centerX, oct.centerY).
+    val oct = fittedSuperellipseOctant(a, radius, n, jointAt)
     val jx = oct.jointX.toDouble()
     val jy = oct.jointY.toDouble()
     val cx = oct.centerX.toDouble()
@@ -145,7 +149,7 @@ internal fun Path.addSuperellipseRoundRect(
     }
 
     val along = buildSuperellipseOctantCubics(halfW, r)
-    val across = buildSuperellipseOctantCubics(halfH, r)
+    val across = if (halfH == halfW) along else buildSuperellipseOctantCubics(halfH, r)
     val alongSegs = along.size / FLOATS_PER_CUBIC
     val acrossSegs = across.size / FLOATS_PER_CUBIC
     val totalSegs = alongSegs + acrossSegs

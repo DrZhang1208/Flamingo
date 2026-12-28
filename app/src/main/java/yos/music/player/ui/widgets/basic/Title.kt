@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cormor.overscroll.core.OverscrollController
 import com.cormor.overscroll.core.overScrollVertical
 import com.cormor.overscroll.core.rememberOverscrollController
 import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
@@ -111,6 +112,7 @@ fun Title(
     bottomPadding: Dp = 134.dp,
     showLargeTitle: Boolean = true,
     state: LazyListState = rememberTransitionListState(),
+    overscrollController: OverscrollController? = null,
     content: LazyListScope.() -> Unit
 ) =
     BaseTitle(
@@ -121,6 +123,7 @@ fun Title(
         onRightIcon = onRightIcon,
         rightBarIcon = rightBarIcon,
         listState = state,
+        overscrollController = overscrollController,
         grid = false,
         bottomPadding = bottomPadding,
         showLargeTitle = showLargeTitle,
@@ -163,6 +166,7 @@ private fun BaseTitle(
     columns: () -> Int = { 2 },
     grid: Boolean,
     listState: LazyListState? = null,
+    overscrollController: OverscrollController? = null,
     gridState: LazyGridState? = null,
     bottomPadding: Dp = 134.dp,
     showLargeTitle: Boolean = true,
@@ -192,6 +196,7 @@ private fun BaseTitle(
             onRightIcon = onRightIcon,
             rightBarIcon = rightBarIcon,
             state = listState ?: rememberTransitionListState(),
+            overscrollController = overscrollController ?: rememberOverscrollController(),
             bottomPadding = bottomPadding,
             showLargeTitle = effectiveShowLargeTitle,
             content = content as LazyListScope.() -> Unit
@@ -233,16 +238,16 @@ private fun BaseTitleGrid(
         MaterialTheme.colorScheme.background
     }
 
+    val glassMode = SettingsLibrary.liquidGlassRenderMode
     Box(
         Modifier
             .fillMaxSize()
-            .background(pageContainerColor)
+            .titlePageBackground(glassMode.isLiquidGlass, pageContainerColor)
             .clipToBounds()
     ) {
         val hazeState = remember(title) { HazeState() }
         val contentBackdropState = rememberLiquidGlassBackdropState()
         val barBackdropState = rememberLiquidGlassBackdropState()
-        val glassMode = SettingsLibrary.liquidGlassRenderMode
         val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
         val overscrollController = rememberOverscrollController()
@@ -259,14 +264,7 @@ private fun BaseTitleGrid(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (glassMode.isLiquidGlass) {
-                                Modifier.liquidGlassSource(
-                                    state = contentBackdropState,
-                                    backgroundColor = pageContainerColor
-                                )
-                            } else Modifier
-                        )
+                        .titleContentSource(glassMode.isLiquidGlass, contentBackdropState, pageContainerColor)
                         // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
                         // 非详情页不加，避免影响横向滚动区块的全宽）
                         .then(
@@ -336,6 +334,7 @@ private fun BaseTitleList(
     bottomPadding: Dp = 134.dp,
     showLargeTitle: Boolean = true,
     state: LazyListState,
+    overscrollController: OverscrollController,
     content: LazyListScope.() -> Unit
 ) {
     val alpha = rememberAlpha(state, showLargeTitle)
@@ -359,19 +358,18 @@ private fun BaseTitleList(
         MaterialTheme.colorScheme.background
     }
 
+    val glassMode = SettingsLibrary.liquidGlassRenderMode
     Box(
         Modifier
             .fillMaxSize()
-            .background(pageContainerColor)
+            .titlePageBackground(glassMode.isLiquidGlass, pageContainerColor)
             .clipToBounds()
     ) {
         val hazeState = remember(title) { HazeState() }
         val contentBackdropState = rememberLiquidGlassBackdropState()
         val barBackdropState = rememberLiquidGlassBackdropState()
-        val glassMode = SettingsLibrary.liquidGlassRenderMode
         val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
-        val overscrollController = rememberOverscrollController()
         TitleBackdropStage(
             isLiquidGlass = glassMode.isLiquidGlass,
             contentBackdropState = contentBackdropState,
@@ -385,14 +383,7 @@ private fun BaseTitleList(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (glassMode.isLiquidGlass) {
-                                Modifier.liquidGlassSource(
-                                    state = contentBackdropState,
-                                    backgroundColor = pageContainerColor
-                                )
-                            } else Modifier
-                        )
+                        .titleContentSource(glassMode.isLiquidGlass, contentBackdropState, pageContainerColor)
                         // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
                         // 非详情页不加，避免影响横向滚动区块的全宽）
                         .then(
@@ -449,7 +440,8 @@ private fun rememberAlpha(state: LazyListState, showLargeTitle: Boolean = true):
     return remember(state, showLargeTitle) {
         derivedStateOf {
             if (!showLargeTitle) return@derivedStateOf 0f
-            if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= 0) {
+            if (state.firstVisibleItemIndex > 0) return@derivedStateOf 0f
+            if (state.firstVisibleItemScrollOffset <= 0) {
                 return@derivedStateOf 1f
             }
             val visibleItems = state.layoutInfo.visibleItemsInfo
@@ -459,7 +451,7 @@ private fun rememberAlpha(state: LazyListState, showLargeTitle: Boolean = true):
             val height = titleItem.size
             when {
                 currentOffsetY >= 0 -> 1f
-                height <= 0 -> if (state.firstVisibleItemIndex == 0) 1f else 0f
+                height <= 0 -> 1f
                 currentOffsetY + height <= 0 -> 0f
                 else -> (1f + ((currentOffsetY.toFloat() / height) * 1.8f)).coerceIn(0f, 1f)
             }
@@ -472,7 +464,8 @@ private fun rememberAlpha(state: LazyGridState, showLargeTitle: Boolean = true):
     return remember(state, showLargeTitle) {
         derivedStateOf {
             if (!showLargeTitle) return@derivedStateOf 0f
-            if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= 0) {
+            if (state.firstVisibleItemIndex > 0) return@derivedStateOf 0f
+            if (state.firstVisibleItemScrollOffset <= 0) {
                 return@derivedStateOf 1f
             }
             val visibleItems = state.layoutInfo.visibleItemsInfo
@@ -482,7 +475,7 @@ private fun rememberAlpha(state: LazyGridState, showLargeTitle: Boolean = true):
             val height = titleItem.size.height
             when {
                 currentOffsetY >= 0 -> 1f
-                height <= 0 -> if (state.firstVisibleItemIndex == 0) 1f else 0f
+                height <= 0 -> 1f
                 currentOffsetY + height <= 0 -> 0f
                 else -> (1f + ((currentOffsetY.toFloat() / height) * 1.8f)).coerceIn(0f, 1f)
             }
@@ -494,7 +487,7 @@ private fun rememberAlpha(state: LazyGridState, showLargeTitle: Boolean = true):
 private fun rememberShowSmallTitle(alpha: State<Float>, state: LazyListState): State<Boolean> {
     return remember(alpha, state) {
         derivedStateOf {
-            alpha.value <= 0f && state.layoutInfo.visibleItemsInfo.isNotEmpty()
+            alpha.value <= 0f && (state.firstVisibleItemIndex > 0 || state.layoutInfo.visibleItemsInfo.isNotEmpty())
         }
     }
 }
@@ -503,7 +496,7 @@ private fun rememberShowSmallTitle(alpha: State<Float>, state: LazyListState): S
 private fun rememberShowSmallTitle(alpha: State<Float>, state: LazyGridState): State<Boolean> {
     return remember(alpha, state) {
         derivedStateOf {
-            alpha.value <= 0f && state.layoutInfo.visibleItemsInfo.isNotEmpty()
+            alpha.value <= 0f && (state.firstVisibleItemIndex > 0 || state.layoutInfo.visibleItemsInfo.isNotEmpty())
         }
     }
 }
@@ -559,6 +552,23 @@ fun TitleBarIcon(modifier: Modifier = Modifier, icon: ImageVector? = null, onBac
     }
 }
 
+// Both glass captures cover the same full-size list. Paint an opaque background
+// only inside the innermost source, before padding and overscroll, so the list,
+// progressive blur and top-bar buttons all see it even with no active sampler.
+// Keep the original compositing order for translucent and non-glass pages.
+private fun Modifier.titlePageBackground(glass: Boolean, color: Color): Modifier =
+    if (glass && color.alpha == 1f) this else background(color)
+
+private fun Modifier.titleContentSource(
+    glass: Boolean,
+    state: LiquidGlassBackdropState,
+    color: Color
+): Modifier = when {
+    !glass -> this
+    color.alpha == 1f -> liquidGlassSource(state).background(color)
+    else -> liquidGlassSource(state, backgroundColor = color)
+}
+
 // Soft, continuous progressive blur tuning for the floating top bar:
 // ULTRA runs 0.5x variable-radius content blur; STANDARD runs 1/4-res blur + veil.
 // Kept gentle (Nyquist-safe prefilter step < 1px at 3x) with no upper plateau.
@@ -595,7 +605,7 @@ private fun TitleBackdropStage(
             .fillMaxSize()
             .liquidGlassSource(
                 state = barBackdropState,
-                backgroundColor = pageContainerColor
+                backgroundColor = if (pageContainerColor.alpha == 1f) Color.Unspecified else pageContainerColor
             )
     ) {
         content()

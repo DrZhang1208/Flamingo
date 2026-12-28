@@ -27,7 +27,10 @@ data class PlayStatus(
     val shuffleModeEnabled: Boolean,
     val repeatMode: Int,
     // null for sessions saved before the per-play counter was persisted.
-    val playCounted: Boolean? = null
+    val playCounted: Boolean? = null,
+    // A one-song queue need not be a wander session. Old saves lack both fields.
+    val wanderMode: Boolean? = null,
+    val queueIndex: Int? = null
 ) : Parcelable
 
 @Parcelize

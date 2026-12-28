@@ -1,6 +1,5 @@
 package yos.music.player.ui.widgets.basic
 
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.draw.clip
@@ -22,8 +21,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.produceState
+import yos.music.player.ui.pages.library.LibraryRef
+import yos.music.player.ui.pages.library.playlists.PlaylistCatalog
+import yos.music.player.ui.pages.library.playlists.PlaylistPreview
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
@@ -62,16 +65,16 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.download.DownloadRecord
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
-import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.PlayListLibrary
+import yos.music.player.data.objects.LibraryObject
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -89,6 +92,23 @@ import yos.music.player.ui.toUI
 private enum class SongDialogPage { PlaylistPicker, CreatePlaylist, Detail }
 
 private val SongMenuHeaderCoverShape = YosRoundedCornerShape(6.dp)
+
+/** Menus only render the selected track's status and whole percent. */
+@Composable
+internal fun rememberMenuDownloadRecord(music: YosMediaItem): DownloadRecord? {
+    if (music.serverId == null) return null
+    val uri = music.uri?.toString() ?: return null
+    val records = OfflineDownloadManager.records
+    return key(records, uri) {
+        val selected = remember {
+            records.map { it[uri] }.distinctUntilChanged { old, new ->
+                old === new || (old != null && new != null && old.status == new.status &&
+                    (old.progressFraction * 100f).toInt() == (new.progressFraction * 100f).toInt())
+            }
+        }
+        selected.collectAsState(initial = records.value[uri]).value
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -131,36 +151,17 @@ fun SongMenuIcon(
     if (showMenu) {
         val artists = remember(music.artists) { music.artistsList ?: emptyList() }
         val hasMultipleArtists = artists.size > 1
-        val songUriKey = music.uri?.toString()
-        val downloadRecordFlow = remember(music.serverId, songUriKey) {
-            if (music.serverId == null || songUriKey == null) {
-                flowOf(null)
-            } else {
-                OfflineDownloadManager.records
-                    .map { it[songUriKey] }
-                    .distinctUntilChanged()
-            }
-        }
-        val initialDownloadRecord = remember(music.serverId, songUriKey) {
-            if (music.serverId == null || songUriKey == null) null
-            else OfflineDownloadManager.getRecord(songUriKey)
-        }
-        val downloadRecord by downloadRecordFlow.collectAsState(initial = initialDownloadRecord)
+        val downloadRecord = rememberMenuDownloadRecord(music)
         val isFav = FavPlayListLibrary.isFavorite(music)
-        val targetPlaylist = remember(showRemoveFromPlaylist) {
-            if (showRemoveFromPlaylist) {
-                val (playlistTitle, _) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
-                PlayListLibrary.playList.find { it.name == playlistTitle }
-            } else {
-                null
-            }
-        }
+        val targetPlaylistId = if (showRemoveFromPlaylist) LibraryObject.getTargetPlaylistId() else null
+        val playlistTitle = if (targetPlaylistId != null) LibraryObject.getTargetListWithTitle().first else null
 
         val menuItems = remember(
             music,
             isFav,
             downloadRecord,
-            targetPlaylist,
+            targetPlaylistId,
+            playlistTitle,
             showArtistMenuItem,
             showAlbumMenuItem,
             artists,
@@ -183,14 +184,9 @@ fun SongMenuIcon(
                         label = "下一首播放",
                         icon = Icons.AutoMirrored.Filled.PlaylistPlay,
                         onClick = {
-                            val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
-                            val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
-                            val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
-                            if (currentIdx < 0) return@FloatingMenuItem
-                            list.add(currentIdx + 1, music)
-                            MediaController.playingMusicList.value = list
-                            MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
-                            Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+                            MediaController.playNext(music) {
+                                Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     )
                 )
@@ -199,8 +195,7 @@ fun SongMenuIcon(
                         label = if (isFav) "从喜爱移除" else "添加到喜爱",
                         icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         onClick = {
-                            if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
-                            else FavPlayListLibrary.addMusic(music)
+                            FavPlayListLibrary.toggle(music)
                         }
                     )
                 )
@@ -280,7 +275,7 @@ fun SongMenuIcon(
                     )
                 )
 
-                if (targetPlaylist != null) {
+                if (targetPlaylistId != null) {
                     add(
                         FloatingMenuItem(
                             label = "从歌单删除",
@@ -288,13 +283,8 @@ fun SongMenuIcon(
                             isDestructive = true,
                             dividerBefore = true,
                             onClick = {
-                                PlayListLibrary.run { targetPlaylist.removeMusic(music) }
-                                val (title, list) = yos.music.player.data.objects.LibraryObject.getTargetListWithTitle()
-                                yos.music.player.data.objects.LibraryObject.setTargetListWithTitle(
-                                    title, list.filter { it.uri != music.uri },
-                                    yos.music.player.data.objects.LibraryObject.getTargetListKind()
-                                )
-                                Toast.makeText(context, "已从「${targetPlaylist.name}」删除", Toast.LENGTH_SHORT).show()
+                                PlayListLibrary.edit { removeMusic(targetPlaylistId, music) }
+                                Toast.makeText(context, "已从「$playlistTitle」删除", Toast.LENGTH_SHORT).show()
                             }
                         )
                     )
@@ -403,54 +393,49 @@ internal fun playlistPickerDialogPage(
     icon = { Spacer(Modifier.size(0.dp)) },
     content = { dismiss ->
         val playlists = PlayListLibrary.playList
-        // 预计算封面 URI，避免在 remember 中访问 MusicLibrary.songs 阻塞 UI
-        var coverUris by remember { mutableStateOf(emptyMap<String, Uri?>()) }
-        LaunchedEffect(playlists) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val allSongs = yos.music.player.data.libraries.MusicLibrary.songs
-                playlists.associate { pl ->
-                    pl.name to pl.songDataList
-                        .mapNotNull { uri -> allSongs.find { it.uri == uri } }
-                        .maxByOrNull { MusicLibrary.getPlayCount(it.uri) }
-                        ?.thumb
-                }
-            }.let { coverUris = it }
-        }
-        Column(
-            Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())
+        val songs = MusicLibrary.songs
+        val catalog = remember(LibraryRef(songs)) { PlaylistCatalog(songs) }
+        val version = MusicLibrary.playCountVersion
+        LazyColumn(
+            Modifier.heightIn(max = 300.dp)
                 .clip(YosRoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.onSecondary)
         ) {
-            Row(
-                Modifier.fillMaxWidth().clickable { onCreateClick() }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    Modifier.size(32.dp).clip(RoundedCornerShape(4.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
+            item(key = "create") {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onCreateClick() }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Filled.Add, null, Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Box(
+                        Modifier.size(32.dp).clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Add, null, Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text("新建歌单", fontSize = 15.sp)
                 }
-                Spacer(Modifier.width(12.dp))
-                Text("新建歌单", fontSize = 15.sp)
             }
             if (playlists.isEmpty()) {
-                Spacer(Modifier.fillMaxWidth().alpha(0.08f).height(0.5.dp).background(Color.Black withNight Color.White))
-                Text(
-                    "暂无歌单，先创建一个吧", fontSize = 14.sp,
-                    modifier = Modifier.alpha(0.5f).padding(16.dp)
-                )
+                item(key = "empty") {
+                    Spacer(Modifier.fillMaxWidth().alpha(0.08f).height(0.5.dp).background(Color.Black withNight Color.White))
+                    Text("暂无歌单，先创建一个吧", fontSize = 14.sp,
+                        modifier = Modifier.alpha(0.5f).padding(16.dp))
+                }
             } else {
-                playlists.forEachIndexed { index, pl ->
+                itemsIndexed(playlists, key = { _, pl -> "playlist:${pl.listID}" }, contentType = { _, _ -> "playlist" }) { index, pl ->
                     if (index > 0) Spacer(Modifier.fillMaxWidth().alpha(0.08f).height(0.5.dp).background(Color.Black withNight Color.White))
-                    val coverUri = coverUris[pl.name]
+                    val preview by produceState<PlaylistPreview?>(null, catalog, LibraryRef(pl.songDataList), version) {
+                        value = withContext(kotlinx.coroutines.Dispatchers.Default) { catalog.preview(pl) }
+                    }
+                    val coverUri = preview?.cover
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            PlayListLibrary.run { pl.addMusic(music) }
+                            PlayListLibrary.edit { pl.addMusic(music) }
                             Toast.makeText(context, "已添加到${pl.name}", Toast.LENGTH_SHORT).show()
                             dismiss()
                         }.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -504,9 +489,10 @@ internal fun createPlaylistDialogPage(
     onPositive = {
         val name = newPlaylistName.value.trim()
         if (name.isNotBlank()) {
-            PlayListLibrary.create(name)
-            PlayListLibrary.playList.firstOrNull { it.name == name }
-                ?.let { created -> PlayListLibrary.run { created.addMusic(music) } }
+            PlayListLibrary.edit {
+                create(name)
+                playList.firstOrNull { it.name == name }?.addMusic(music)
+            }
             Toast.makeText(context, "已添加到$name", Toast.LENGTH_SHORT).show()
             newPlaylistName.value = ""
         }

@@ -3,10 +3,27 @@ package yos.music.player.data.libraries
 import android.net.Uri
 import android.os.Parcelable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.funny.data_saver.core.mutableDataSaverListStateOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.parcelize.Parcelize
 import yos.music.player.data.PlayListSaver
 import java.util.UUID
+
+// DataSaver captures the immutable list at assignment. Serialize its JSON writes so an
+// older large edit cannot finish after a newer one. UI state is still published immediately.
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val playlistWriter = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+// Keep edits ordered through menu dismissal/navigation. Disk writes have their own
+// queue so a pending JSON serialization cannot stall subsequent taps.
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val playlistEdits = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
 @Stable
 @Parcelize
@@ -18,10 +35,14 @@ data class PlayList(
 
 @Stable
 object PlayListLibrary {
+    internal fun edit(block: PlayListLibrary.() -> Unit) = playlistEdits.launch {
+        block(this@PlayListLibrary)
+    }
 
-    @Stable
     var playList by mutableDataSaverListStateOf(
         dataSaverInterface = PlayListSaver,
+        async = true,
+        coroutineScope = playlistWriter,
         key = "yos_play_list",
         initialValue = listOf<PlayList>()
     )
@@ -42,17 +63,16 @@ object PlayListLibrary {
         }
     }
 
-    fun PlayList.removeMusic(music: YosMediaItem) {
+    fun PlayList.removeMusic(music: YosMediaItem) = removeMusic(listID, music)
+
+    internal fun removeMusic(listId: String, music: YosMediaItem) {
         synchronized(this@PlayListLibrary) {
-            val id = this.listID
-            val index = playList.indexOfFirst { it.listID == id }
+            val index = playList.indexOfFirst { it.listID == listId }
             if (index < 0) return
-            val new = playList.toMutableList().also {
-                it[index] = it[index].copy(songDataList = it[index].songDataList.toMutableList().apply {
-                    removeAll { it == music.uri }
-                })
-            }
-            playList = new
+            val current = playList[index]
+            val next = current.songDataList.filterNot { it == music.uri }
+            if (next.size == current.songDataList.size) return
+            playList = playList.toMutableList().also { it[index] = current.copy(songDataList = next) }
         }
     }
 
@@ -83,42 +103,47 @@ object PlayListLibrary {
 
 @Stable
 object FavPlayListLibrary {
-    @Stable
-    var favPlayList by mutableDataSaverListStateOf(
+    private var storedFavorites by mutableDataSaverListStateOf(
         dataSaverInterface = PlayListSaver,
+        async = true,
+        coroutineScope = playlistWriter,
         key = "yos_fav_play_list",
         initialValue = listOf<YosMediaItem>()
     )
-        private set
 
-    @Volatile
-    private var favUrisListRef: List<YosMediaItem>? = null
+    private class Favorites(val source: List<YosMediaItem>) {
+        val uris = source.mapTo(HashSet(source.size)) { it.uri }
+    }
+    // Publish the URI index and the ordered list together. A recomposition can
+    // always answer isFavorite without walking a newly published list.
+    private var favorites by mutableStateOf(Favorites(storedFavorites))
+    val favPlayList: List<YosMediaItem> get() = favorites.source
 
-    @Volatile
-    private var favUrisCache: Set<Uri?> = emptySet()
+    private fun publish(rows: List<YosMediaItem>) {
+        val next = Favorites(rows)
+        storedFavorites = rows
+        favorites = next
+    }
 
+    internal fun preload() { favorites.uris.size }
+
+    internal fun toggle(music: YosMediaItem) = playlistEdits.launch {
+        synchronized(this@FavPlayListLibrary) {
+            if (isFavorite(music)) removeMusic(music) else addMusic(music)
+        }
+    }
+
+    @Synchronized
     fun addMusic(music: YosMediaItem) {
         if (!isFavorite(music)) {
-            favPlayList += music
+            publish(favPlayList + music)
         }
     }
 
+    @Synchronized
     fun removeMusic(music: YosMediaItem) {
-        favPlayList = favPlayList.filterNot { it.uri == music.uri }
+        if (isFavorite(music)) publish(favPlayList.filterNot { it.uri == music.uri })
     }
 
-    fun isFavorite(music: YosMediaItem): Boolean {
-        val current = favPlayList
-        var uris = favUrisCache
-        if (favUrisListRef !== current) {
-            uris = HashSet<Uri?>(current.size * 2).apply {
-                for (item in current) {
-                    add(item.uri)
-                }
-            }
-            favUrisCache = uris
-            favUrisListRef = current
-        }
-        return music.uri in uris
-    }
+    fun isFavorite(music: YosMediaItem): Boolean = music.uri in favorites.uris
 }

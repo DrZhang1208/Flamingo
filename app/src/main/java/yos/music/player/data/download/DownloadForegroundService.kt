@@ -30,20 +30,17 @@ class DownloadForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel(this)
         when (intent?.action) {
-            ACTION_PAUSE_ALL -> {
+            ACTION_PAUSE_ALL, ACTION_CANCEL_ALL -> {
                 if (!inForeground) {
                     startForegroundSafe(buildProgressNotification(this, null, 1, 0, 1, 0))
                 }
-                OfflineDownloadManager.pauseAll()
-                stopForegroundAndSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_CANCEL_ALL -> {
-                if (!inForeground) {
-                    startForegroundSafe(buildProgressNotification(this, null, 1, 0, 1, 0))
+                // The batch may still be queued behind startup reconciliation. Keep the
+                // service alive until it is actually stopped. Do not stop a newer request.
+                OfflineDownloadManager.stopFromNotification(intent.action == ACTION_CANCEL_ALL) {
+                    if (inForeground && OfflineDownloadManager.summary.value.activeCount == 0) {
+                        stopSelfResult(startId)
+                    }
                 }
-                OfflineDownloadManager.cancelAllActive()
-                stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {

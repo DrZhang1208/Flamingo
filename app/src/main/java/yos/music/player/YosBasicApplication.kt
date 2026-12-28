@@ -16,17 +16,21 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonWriter
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
-import yos.music.player.code.MediaController.playingMusicList
+import yos.music.player.code.PlaybackThread
 import yos.music.player.code.YosPlaybackService
+import yos.music.player.code.utils.player.playbackIndex
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.libraries.PlayStatus
 import yos.music.player.data.libraries.PlayList
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
@@ -36,6 +40,7 @@ import kotlin.system.exitProcess
 
 class YosBasicApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val loadingCatalog = androidx.compose.runtime.mutableStateOf(false)
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
@@ -102,9 +107,6 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         yos.music.player.data.remote.RemoteServerManager.init(this)
         // 远程标签数据库（延迟初始化，避免二次启动崩溃）
         yos.music.player.data.remote.RemoteTagDatabase.init(this)
-        // 离线下载管理器（独立于 cacheDir，持久化于 filesDir/downloads）
-        yos.music.player.data.download.OfflineDownloadManager.init(this)
-
         val gson =
             GsonBuilder()
             //.registerTypeAdapter(Uri::class.java, UriSerializer())
@@ -137,11 +139,23 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             restore = { str -> gson.fromJson(str, YosStringWrapper::class.java) }
         )
 
-        // MusicLibrary creates ComposeDataSaver list delegates during object
-        // initialization. Existing list data can only be restored after all
-        // element converters above have been registered; accessing the object
-        // earlier makes the second launch crash on values such as `[]`.
+        // Register every element converter before starting any reader, including downloads.
         MusicLibrary.initPlaybackPersistence(this)
+        val catalogLoad = if (!recoveringFromCrash) {
+            loadingCatalog.value = true
+            appScope.launch {
+                try {
+                    MusicLibrary.preload()
+                    yos.music.player.data.libraries.PlayListLibrary.playList.size
+                    yos.music.player.data.libraries.FavPlayListLibrary.preload()
+                } finally {
+                    loadingCatalog.value = false
+                }
+                SettingsLibrary.preload()
+                yos.music.player.data.libraries.ListenStatsLibrary.preload()
+            }
+        } else null
+        if (!recoveringFromCrash) yos.music.player.data.download.OfflineDownloadManager.init(this)
         MediaViewModelObject.isPlaying.value = false
 
         if (recoveringFromCrash) {
@@ -170,10 +184,10 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         }
         cachedStatus?.let(::showStartupStatus)
         // Read current status independently of service binding and before the potentially large queue.
-        val startupStatus = appScope.async {
+        startupStatus = appScope.async {
             MusicLibrary.loadPlayStatus().also { status ->
                 withContext(Dispatchers.Main) {
-                    if (mediaControl?.currentMediaItem == null &&
+                    if (yos.music.player.code.MediaController.livePlayer()?.currentMediaItem == null &&
                         (musicPlaying.value == null || musicPlaying.value === cachedStatus?.music)) {
                         showStartupStatus(status)
                     }
@@ -181,133 +195,154 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             }
         }
 
-        // 初始化媒体控制器
-        val sessionToken = SessionToken(this, ComponentName(this, YosPlaybackService::class.java))
-        val controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
-        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        controllerFuture.addListener(
-            {
-                mediaControl = try {
-                    controllerFuture.get()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    return@addListener
-                }
-                YosPlaybackService.instance?.syncPlaybackUiState()
+        playbackEnabled = true
+        ensurePlaybackConnection()
+        appScope.launch { resumeRemoteScans(catalogLoad) }
+    }
 
-                appScope.launch {
-                    try {
-                        val playStatusData = startupStatus.await()
-                        val playListData = MusicLibrary.loadPlayList()
+    // Main-thread only. A service can disappear while this Application survives.
+    private var startupStatus: Deferred<PlayStatus>? = null
+    private var playbackEnabled = false
+    private var connecting = false
+    private var visibleActivities = 0
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
-                        val savedMusic = playStatusData.music
-                        val savedPlayingMusicList = playListData.playingMusicList
+    internal fun playerUiStarted() {
+        visibleActivities++
+        ensurePlaybackConnection()
+    }
 
-                        if (savedMusic != null) {
-                            val queue = savedPlayingMusicList?.takeIf { songs -> songs.any { it.uri == savedMusic.uri } }
-                                ?: listOf(savedMusic)
-                            val safePosition = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
-                                playStatusData.position, savedMusic.duration, androidx.media3.common.Player.STATE_READY
-                            )
-                            yos.music.player.code.MediaController.prepare(
-                                savedMusic, queue, safePosition,
-                                playStatusData.shuffleModeEnabled, playStatusData.repeatMode,
-                                play = false,
-                                sourceList = playListData.sourceMusicList,
-                                restoredPlayCounted = playStatusData.playCounted
-                            )
-                            // 漫游中断重启的恢复：漫游时持久化的播放/来源列表都只剩当前一首，
-                            // 而主列表仍是完整资料库——据此还原漫游模式，播完继续随机接续
-                            if (queue.size == 1 &&
-                                (playListData.sourceMusicList?.size ?: 0) <= 1 &&
-                                (playListData.mainMusicList?.size ?: 0) > 1
-                            ) {
-                                yos.music.player.code.MediaController.wanderMode.value = true
-                                withContext(Dispatchers.Main) {
-                                    mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
-                                }
-                            }
-                        }
+    internal fun playerUiStopped() {
+        visibleActivities--
+    }
 
-                        // 清理过期标签缓存（超过 30 天未更新的标签）
-                        try { yos.music.player.data.remote.RemoteTagDatabase.cleanup(30) } catch (_: Exception) {}
+    private val controllerListener = object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) {
+            if (mediaControl !== controller) return
+            mediaControl = null
+            if (visibleActivities > 0) retryConnection()
+        }
+    }
 
-                        // 重建远程文件夹并恢复未完成的扫描
-                        try {
-                            MusicLibrary.rebuildRemoteFolders()
-                            // 加载服务器配置并连接
-                            val savedConfigs = MusicLibrary.loadRemoteServers()
-                            if (!savedConfigs.isNullOrBlank()) {
-                                yos.music.player.data.remote.RemoteServerManager.loadConfigs(savedConfigs)
-                            }
-                            val pendingSongs = MusicLibrary.songs.filter {
-                                it.serverId != null && (it.tagScanStatus == "PENDING" ||
-                                    yos.music.player.data.remote.RemoteRetryManager.isRecoverable(it.tagScanStatus))
-                            }
-                            // 启动时恢复可重试状态
-                            pendingSongs.forEach {
-                                it.uri?.toString()?.let { uri ->
-                                    yos.music.player.data.remote.RemoteRetryManager.restoreFromTagStatus(
-                                        uri, it.serverId ?: "", it.uri?.path ?: "", it.tagScanStatus
-                                    )
-                                }
-                            }
-                            if (pendingSongs.isNotEmpty()) {
-                                val groups = pendingSongs.groupBy { it.serverId!! }
-                                for ((serverId, items) in groups) {
-                                    // 先连接服务器
-                                    try { yos.music.player.data.remote.RemoteServerManager.connect(serverId) } catch (_: Exception) {}
-                                    yos.music.player.data.remote.RemoteMetadataScanner.startBackgroundScan(
-                                        items, serverId
-                                    ) { updated ->
-                                        // 仅在提取到有效数据时才存储
-                                        if (updated.title != null) {
-                                            MusicLibrary.updateSongInFullList(updated)
-                                            yos.music.player.data.remote.RemoteTagDatabase.put(
-                                                updated.uri?.toString() ?: "", yos.music.player.data.remote.CachedTags(
-                                                    uri = updated.uri?.toString() ?: "",
-                                                    title = updated.title, artist = updated.artists,
-                                                    album = updated.album,
-                                                    albumArtist = updated.albumArtists,
-                                                    genre = updated.genre,
-                                                    year = updated.releaseYear ?: updated.recordingYear,
-                                                    duration = if (updated.duration > 0) updated.duration else null,
-                                                    trackNumber = updated.trackNumber,
-                                                    discNumber = updated.discNumber,
-                                                    composer = updated.composer,
-                                                    bitrate = updated.bitrate,
-                                                    sampleRate = updated.sampleRate,
-                                                    channels = updated.channels,
-                                                    fileSize = updated.fileSize,
-                                                    coverPath = updated.thumb?.toString()
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
+    private fun retryConnection() {
+        mainHandler.postDelayed({
+            if (visibleActivities > 0) ensurePlaybackConnection(retry = false)
+        }, 500)
+    }
+
+    private fun ensurePlaybackConnection(retry: Boolean = true) {
+        if (!playbackEnabled || connecting || mediaControl?.isConnected == true) return
+        val token = SessionToken(this, ComponentName(this, YosPlaybackService::class.java))
+        val pending = MediaController.Builder(this, token).setListener(controllerListener).buildAsync()
+        connecting = true
+        pending.addListener({
+            connecting = false
+            val next = try {
+                pending.get().takeIf { it.isConnected }
+            } catch (e: Exception) {
+                android.util.Log.w("Flamingo", "Could not connect playback controller", e)
+                null
+            }
+            if (next == null) {
+                if (retry && visibleActivities > 0) retryConnection()
+                return@addListener
+            }
+            mediaControl = next
+            val owner = YosPlaybackService.instance ?: return@addListener
+            owner.syncPlaybackUiState()
+            val initial = startupStatus
+            startupStatus = null
+            appScope.launch {
+                try {
+                    // A new session needs the most recent committed position, never
+                    // the old process-start snapshot. Leave a live queue untouched.
+                    if (needsRestore(owner)) {
+                        restorePlayback(owner, initial?.await() ?: MusicLibrary.loadPlayStatus())
                     }
+                } catch (e: Exception) {
+                    android.util.Log.e("Flamingo", "Could not restore playback", e)
                 }
-            },
-            { command -> mainHandler.post { command.run() } }  // 修复: 使用主线程 executor
-        )
+            }
+        }, { mainHandler.post(it) })
+    }
 
-        // 立即在后台线程预加载 MMKV 数据，避免主线程首次访问时触发磁盘 IO + Gson 反序列化
-        Thread {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
-            try {
-                yos.music.player.data.libraries.SettingsLibrary.preload()
-                yos.music.player.data.libraries.MusicLibrary.preload()
-            } catch (_: Exception) {}
-        }.start()
+    private suspend fun needsRestore(owner: YosPlaybackService): Boolean =
+        withContext(PlaybackThread.dispatcher) {
+            YosPlaybackService.instance === owner && owner.playerOnPlaybackThread()?.mediaItemCount == 0
+        }
+
+    private suspend fun restorePlayback(owner: YosPlaybackService, playStatusData: PlayStatus) {
+        val savedMusic = playStatusData.music
+        // There is no need to materialize a large saved queue on a
+        // fresh launch or after the user has already started playback.
+        if (savedMusic != null) {
+            val playListData = MusicLibrary.loadPlayList()
+            val savedPlayingMusicList = playListData.playingMusicList
+            val restoredIndex = playbackIndex(savedPlayingMusicList.orEmpty(),
+                playStatusData.queueIndex, savedMusic.uri) { it.uri }
+            val queue = savedPlayingMusicList?.takeIf { restoredIndex >= 0 } ?: listOf(savedMusic)
+            val source = playListData.sourceMusicList?.takeIf { restoredIndex >= 0 }
+            // Legacy saves inferred wander from a single item and repeat-off.
+            // New saves distinguish an explicitly selected single song.
+            val wander = playStatusData.wanderMode ?: (
+                restoredIndex >= 0 && queue.size == 1 && (source?.size ?: 0) <= 1 &&
+                    playStatusData.repeatMode == Player.REPEAT_MODE_OFF &&
+                    (playListData.mainMusicList?.size ?: 0) > 1
+                )
+            val safePosition = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
+                playStatusData.position, savedMusic.duration, androidx.media3.common.Player.STATE_READY
+            )
+            if (!needsRestore(owner)) return
+            yos.music.player.code.MediaController.prepare(
+                savedMusic, queue, safePosition,
+                playStatusData.shuffleModeEnabled, playStatusData.repeatMode,
+                play = false,
+                sourceList = source,
+                restoredPlayCounted = playStatusData.playCounted,
+                queueIndex = restoredIndex.coerceAtLeast(0),
+                restoredWander = wander,
+                restoreOwner = owner
+            )
+        }
+    }
+
+    private suspend fun resumeRemoteScans(catalogLoad: Job?) {
+        // 清理过期标签缓存（超过 30 天未更新的标签）
+        try { yos.music.player.data.remote.RemoteTagDatabase.cleanup(30) } catch (_: Exception) {}
+
+        // Wait for local visibility rules before resuming network work.
+        try {
+            catalogLoad?.join()
+            // 加载服务器配置并连接
+            val savedConfigs = MusicLibrary.loadRemoteServers()
+            if (!savedConfigs.isNullOrBlank()) {
+                yos.music.player.data.remote.RemoteServerManager.loadConfigs(savedConfigs)
+            }
+            val pendingSongs = MusicLibrary.songs.filter {
+                it.serverId != null && (it.tagScanStatus == "PENDING" ||
+                    yos.music.player.data.remote.RemoteRetryManager.isRecoverable(it.tagScanStatus))
+            }
+            // 启动时恢复可重试状态
+            pendingSongs.forEach {
+                it.uri?.toString()?.let { uri ->
+                    yos.music.player.data.remote.RemoteRetryManager.restoreFromTagStatus(
+                        uri, it.serverId ?: "", it.uri?.path ?: "", it.tagScanStatus
+                    )
+                }
+            }
+            if (pendingSongs.isNotEmpty()) {
+                val groups = pendingSongs.groupBy { it.serverId!! }
+                for ((serverId, items) in groups) {
+                    // 先连接服务器
+                    try { yos.music.player.data.remote.RemoteServerManager.connect(serverId) } catch (_: Exception) {}
+                    yos.music.player.data.remote.RemoteMetadataScanner.startBackgroundScan(items, serverId)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 }
-
 
 class UriTypeAdapter : TypeAdapter<Uri>() {
     override fun write(out: JsonWriter, value: Uri?) {

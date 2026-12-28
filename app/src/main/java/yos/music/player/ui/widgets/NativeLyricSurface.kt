@@ -3,6 +3,7 @@ package yos.music.player.ui.widgets
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.ComposeShader
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.graphics.Paint
@@ -66,6 +67,19 @@ internal class NativeLyricSurface(private val layout: TextLayoutResult,
     private val fieldOrigin = Matrix()
     private val fillSampler by lazy(LazyThreadSafetyMode.NONE) { MaskSampler(fill) }
     private val outlineSampler by lazy(LazyThreadSafetyMode.NONE) { MaskSampler(outline) }
+    private var flatColor = 0
+    private var cachedFlatField: Shader? = null
+
+    // drawBitmap can snap an unscaled A8 bitmap to whole pixels even with
+    // FILTER_BITMAP_FLAG. Keep fractional movement on the same filtered mask
+    // as a sweep, with a constant colour field that does not move each frame.
+    private fun flatField(color: Color): Shader {
+        val argb = color.toArgb()
+        val cached = cachedFlatField
+        if (cached != null && flatColor == argb) return cached
+        flatColor = argb
+        return LinearGradient(0f, 0f, 1f, 0f, argb, argb, Shader.TileMode.CLAMP).also { cachedFlatField = it }
+    }
 
     private class MaskSampler(val bitmap: Bitmap) {
         private val mask = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -273,8 +287,9 @@ internal class NativeLyricSurface(private val layout: TextLayoutResult,
             paint.alpha = (glow.coerceIn(0f, 1f) * accent.alpha * 255f).toInt()
             canvas.drawBitmap(part.glow, part.glowX, part.glowY - rise, paint)
         }
-        if (color != null) drawShadedMask(scope, part.sampler, color, part.x, part.y - rise)
-        else {
+        if (color != null || rise != floor(rise)) {
+            drawShadedMask(scope, part.sampler, color ?: flatField(solid), part.x, part.y - rise)
+        } else {
             paint.shader = null
             paint.color = solid.toArgb()
             canvas.drawBitmap(part.fill, part.x, part.y - rise, paint)
@@ -325,6 +340,10 @@ internal class NativeLyricSurface(private val layout: TextLayoutResult,
         if (!rasterizable) {
             scope.drawText(layout, color = color, topLeft = Offset(0f, -rise),
                 alpha = 1f, shadow = Shadow.None, drawStyle = Fill)
+            return
+        }
+        if (rise != floor(rise)) {
+            drawShadedMask(scope, fillSampler, flatField(color), -padding.toFloat(), -rise - padding)
             return
         }
         paint.shader = null

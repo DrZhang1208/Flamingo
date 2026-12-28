@@ -6,6 +6,7 @@ import com.google.gson.Gson
 import com.tencent.mmkv.MMKV
 import java.io.File
 import yos.music.player.code.AudioMetadataUtils
+import yos.music.player.data.libraries.YosMediaItem
 
 data class CachedTags(
     val uri: String,
@@ -105,6 +106,34 @@ object RemoteTagDatabase {
             gson.fromJson(json, CachedTags::class.java)
                 ?.let { it.copy(bitrate = AudioMetadataUtils.reliableBitrateKbps(it.bitrate, it.fileSize, it.duration)) }
         } catch (_: Exception) { null }
+    }
+
+    /** Both first attempts and retries persist on the extraction worker. */
+    internal fun putPlaybackTags(uri: String, item: YosMediaItem, result: RemoteTagExtractor.ExtractedResult) {
+        val existing = get(uri) ?: CachedTags(uri = uri)
+        put(
+            uri,
+            existing.copy(
+                title = result.title ?: item.title,
+                artist = result.artist ?: item.artists,
+                album = result.album ?: item.album,
+                albumArtist = result.albumArtist ?: item.albumArtists,
+                genre = result.genre ?: item.genre,
+                year = result.year ?: item.releaseYear ?: item.recordingYear,
+                duration = if ((result.duration ?: 0) > 0) result.duration else null,
+                trackNumber = result.trackNumber ?: item.trackNumber,
+                discNumber = result.discNumber ?: item.discNumber,
+                composer = result.composer ?: item.composer,
+                coverPath = result.coverUri?.toString() ?: existing.coverPath,
+                lyrics = result.lyrics ?: existing.lyrics,
+                sidecarLyrics = result.sidecarLyrics ?: existing.sidecarLyrics,
+                translationLyrics = result.translationLyrics ?: existing.translationLyrics,
+                bitrate = AudioMetadataUtils.reliableBitrateKbps(result.bitrate ?: item.bitrate, item.fileSize, result.duration ?: item.duration),
+                sampleRate = result.sampleRate ?: item.sampleRate,
+                channels = result.channels ?: item.channels,
+                fileSize = item.fileSize
+            )
+        )
     }
 
     fun put(uri: String, tags: CachedTags) {

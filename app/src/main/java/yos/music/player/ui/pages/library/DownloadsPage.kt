@@ -31,9 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,22 +60,16 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
-import com.github.promeg.pinyinhelper.Pinyin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.download.DownloadRecord
 import yos.music.player.data.download.DownloadStatus
 import yos.music.player.data.download.OfflineDownloadManager
-import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.data.libraries.artistsList
-import yos.music.player.data.libraries.defaultArtists
-import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.pages.settings.formatStorageSize
@@ -140,7 +132,6 @@ fun DownloadsPage(
 
     val offlineItems by OfflineDownloadManager.offlineMediaItems.collectAsState()
     val searchText = remember("DownloadsPage_searchText") { mutableStateOf("") }
-    val useSearch = remember { derivedStateOf { searchText.value.isNotEmpty() } }
     val sortValue = SettingsLibrary.DownloadsSongSort
     val sortDescending = SettingsLibrary.DownloadsSongDescending
 
@@ -148,23 +139,9 @@ fun DownloadsPage(
     val sortAnchor = remember { mutableStateOf(Rect.Zero) }
     val sortMenuController = rememberFloatingPopupMenuController()
 
-    val sortedDownloadedList = remember { mutableStateOf(offlineItems) }
-    LaunchedEffect(selectedTab, offlineItems, searchText.value, sortValue, sortDescending) {
-        if (selectedTab != DownloadsTab.DOWNLOADED) return@LaunchedEffect
-        val result = withContext(Dispatchers.Default) {
-            val filtered = if (useSearch.value) {
-                val query = searchText.value
-                offlineItems.filter { song ->
-                    (song.title ?: defaultTitle).contains(query, ignoreCase = true) ||
-                        (song.artistsList ?: defaultArtists).any { it.contains(query, ignoreCase = true) }
-                }
-            } else {
-                offlineItems
-            }
-            sortDownloadedItems(filtered, sortValue, sortDescending)
-        }
-        sortedDownloadedList.value = result
-    }
+    val sortedDownloadedList = if (selectedTab == DownloadsTab.DOWNLOADED) {
+        rememberDisplayedSongs(offlineItems, sortValue, sortDescending, searchText)
+    } else emptyList()
 
     val pendingTasks = if (selectedTab == DownloadsTab.ACTIVE) {
         OfflineDownloadManager.pendingTasks.collectAsState().value
@@ -266,20 +243,19 @@ fun DownloadsPage(
             if (selectedTab == DownloadsTab.DOWNLOADED) {
                 downloadedTabContent(
                     navController = navController,
-                    items = sortedDownloadedList.value,
+                    items = sortedDownloadedList,
                     hasAnyOffline = offlineItems.isNotEmpty(),
                     pendingCount = pendingCount,
-                    searchText = searchText.value,
-                    onSearchChange = { searchText.value = it },
+                    searchText = searchText,
                     onSwitchToActive = { selectedTab = DownloadsTab.ACTIVE },
-                    onPlay = { music, all ->
+                    onPlay = { index, all ->
                         scope.launch(Dispatchers.IO) {
-                            MediaController.prepare(music, all)
+                            MediaController.prepare(all[index], all, queueIndex = index)
                         }
                     },
                     onShuffle = { all ->
                         scope.launch(Dispatchers.IO) {
-                            MediaController.prepare(all.random(), all, shuffleModeEnabled = true)
+                            shuffleLibrarySongs(all)
                         }
                     }
                 )
@@ -318,10 +294,9 @@ private fun LazyListScope.downloadedTabContent(
     items: List<YosMediaItem>,
     hasAnyOffline: Boolean,
     pendingCount: Int,
-    searchText: String,
-    onSearchChange: (String) -> Unit,
+    searchText: androidx.compose.runtime.MutableState<String>,
     onSwitchToActive: () -> Unit,
-    onPlay: (YosMediaItem, List<YosMediaItem>) -> Unit,
+    onPlay: (Int, List<YosMediaItem>) -> Unit,
     onShuffle: (List<YosMediaItem>) -> Unit
 ) {
     if (!hasAnyOffline) {
@@ -370,16 +345,16 @@ private fun LazyListScope.downloadedTabContent(
     item("downloads_search") {
         val keyboardController = LocalSoftwareKeyboardController.current
         SearchTextField(
-            text = searchText,
+            text = searchText.value,
             placeholder = stringResource(id = R.string.page_library_search_songs),
-            onValueChange = onSearchChange,
+            onValueChange = { searchText.value = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
                 .padding(top = 2.dp)
                 .padding(end = LocalLandscapeEndInset.current),
             onSearch = {
-                if (searchText.isNotEmpty()) keyboardController?.hide()
+                if (searchText.value.isNotEmpty()) keyboardController?.hide()
             }
         )
     }
@@ -397,7 +372,7 @@ private fun LazyListScope.downloadedTabContent(
                 label = stringResource(id = R.string.normal_button_play),
                 modifier = Modifier.weight(1f)
             ) {
-                if (items.isNotEmpty()) onPlay(items.first(), items)
+                if (items.isNotEmpty()) onPlay(0, items)
             }
             Spacer(modifier = Modifier.width(15.dp))
             NormalButton(
@@ -412,7 +387,8 @@ private fun LazyListScope.downloadedTabContent(
 
     itemsIndexed(
         items = items,
-        key = { _, music -> music.uri?.toString() ?: music.mediaId ?: "dl" }
+        contentType = { _, _ -> "downloaded" },
+        key = { index, music -> "downloaded_${music.uri ?: music.mediaId ?: index}" }
     ) { index, music ->
         MusicList(
             music = music,
@@ -420,7 +396,7 @@ private fun LazyListScope.downloadedTabContent(
             showRemoveFromPlaylist = false,
             isDownloaded = true
         ) {
-            onPlay(music, items)
+            onPlay(index, items)
         }
         if (index < items.size - 1) {
             Spacer(
@@ -773,36 +749,4 @@ private fun DownloadQueueRow(
             }
         }
     }
-}
-
-private fun sortDownloadedItems(
-    items: List<YosMediaItem>,
-    sortValue: Int,
-    descending: Boolean
-): List<YosMediaItem> {
-    if (sortValue == SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal) {
-        return if (descending) items.reversed() else items
-    }
-    val keyed = items.map { song ->
-        val key = when (sortValue) {
-            SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal ->
-                Pinyin.toPinyin((song.title ?: defaultTitle).firstOrNull() ?: ' ')
-            SettingsLibrary.SongSortEnum.MUSIC_DURATION.ordinal -> song.duration.toString().padStart(12, '0')
-            SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal ->
-                Pinyin.toPinyin((song.artistsList ?: defaultArtists).firstOrNull()?.firstOrNull() ?: ' ')
-            SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal ->
-                (song.modifiedDate ?: 0L).toString().padStart(16, '0')
-            SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal ->
-                (song.addDate ?: 0L).toString().padStart(16, '0')
-            SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal ->
-                Pinyin.toPinyin(song.album?.firstOrNull() ?: ' ')
-            SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal ->
-                MusicLibrary.getPlayCount(song.uri).toString().padStart(10, '0')
-            else ->
-                Pinyin.toPinyin((song.title ?: defaultTitle).firstOrNull() ?: ' ')
-        }
-        song to key
-    }
-    val sorted = keyed.sortedBy { it.second }.map { it.first }
-    return if (descending) sorted.reversed() else sorted
 }

@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,7 +22,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.navigationBars
 import yos.music.player.ui.pages.rememberMainTabState
 import androidx.compose.material3.MaterialTheme
@@ -86,25 +88,24 @@ import yos.music.player.ui.widgets.basic.YosWrapper
 
 class MainActivity : ComponentActivity() {
 
+    override fun onStart() {
+        super.onStart()
+        (application as YosBasicApplication).playerUiStarted()
+    }
+
+    override fun onStop() {
+        (application as YosBasicApplication).playerUiStopped()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installSplashScreen()
         enableEdgeToEdge()
         enableHighRefreshRate()
         setContent {
-            // ARR frame-rate votes belong to the actual drawing View; setting
-            // only the Window preference does not set the Compose View's vote.
             val drawingView = LocalView.current
-            DisposableEffect(drawingView) {
-                val previousRate = if (Build.VERSION.SDK_INT >= 35) drawingView.requestedFrameRate else 0f
-                if (Build.VERSION.SDK_INT >= 35) {
-                    drawingView.requestedFrameRate = drawingView.display?.supportedModes
-                        ?.maxOfOrNull { it.refreshRate } ?: View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-                }
-                onDispose {
-                    if (Build.VERSION.SDK_INT >= 35) drawingView.requestedFrameRate = previousRate
-                }
-            }
+            HighRefreshRateVote(drawingView)
             // 横屏隐藏状态栏（滑动可短暂呼出），回竖屏恢复
             val orientation = LocalConfiguration.current.orientation
             val isLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -363,7 +364,13 @@ class MainActivity : ComponentActivity() {
                                 // 横向滚动区块不消费保持全宽
                                 CompositionLocalProvider(
                                     LocalLandscapeEndInset provides landscapeContentEndInset
-                                ) {
+                                ) content@{
+                                    if ((application as YosBasicApplication).loadingCatalog.value) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator()
+                                        }
+                                        return@content
+                                    }
                                     AppNavHost(
                                         navController = navController,
                                         tabState = tabState,
@@ -460,7 +467,7 @@ class MainActivity : ComponentActivity() {
                     runCatching { MusicLibrary.scanMedia(appContext) }
                 }
                 scanningToast.cancel()
-                if (scanned.isSuccess) {
+                if (scanned.getOrNull() != null) {
                     val size = MediaController.mainMusicList.size
                     val msg = if (size == 0) {
                         appContext.getString(R.string.tip_no_song)
@@ -471,17 +478,6 @@ class MainActivity : ComponentActivity() {
                 } else {
                     Toast.makeText(appContext, "媒体库刷新失败", Toast.LENGTH_SHORT).show()
                 }
-            }
-        }
-    }
-
-    private fun enableHighRefreshRate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val display = windowManager.defaultDisplay
-            val modes = display?.supportedModes ?: return
-            val maxRefreshRate = modes.maxOfOrNull { it.refreshRate } ?: return
-            window.attributes = window.attributes.apply {
-                preferredRefreshRate = maxRefreshRate
             }
         }
     }

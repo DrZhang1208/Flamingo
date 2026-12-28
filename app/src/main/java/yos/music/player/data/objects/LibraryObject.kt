@@ -3,6 +3,8 @@ package yos.music.player.data.objects
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
+import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.YosMediaItem
 
@@ -32,7 +34,11 @@ object LibraryObject {
     }
 
     @Stable
-    private val targetList: MutableState<List<YosMediaItem>> = mutableStateOf(emptyList())
+    private val targetList: MutableState<List<YosMediaItem>> = mutableStateOf(emptyList(), referentialEqualityPolicy())
+    private val targetFolder = mutableStateOf<Pair<String?, String>?>(null)
+    // A display name can belong to multiple playlists or match the favorites label.
+    private val targetPlaylistId = mutableStateOf<String?>(null)
+    fun getTargetPlaylistId(): String? = targetPlaylistId.value
     @Stable
     private val targetListTitle = mutableStateOf("")
     @Stable
@@ -43,26 +49,45 @@ object LibraryObject {
     fun setTargetListWithTitle(
         title: String,
         list: List<YosMediaItem>,
-        kind: LibraryListKind = LibraryListKind.SONGS
+        kind: LibraryListKind = LibraryListKind.SONGS,
+        playlistId: String? = null
     ) {
+        targetFolder.value = null
+        targetPlaylistId.value = playlistId.takeIf { kind == LibraryListKind.PLAYLIST }
         targetListTitle.value = title
-        targetList.value = list
+        // Full-library screens observe MusicLibrary directly. Never retain a second stale list.
+        targetList.value = when (kind) {
+            LibraryListKind.SONGS, LibraryListKind.PLAYLIST -> emptyList()
+            else -> list
+        }
         targetListKind.value = kind
         refreshTrigger.value++
     }
 
+    fun openFolder(folder: Folder) {
+        setTargetListWithTitle(folder.name, emptyList(), LibraryListKind.FOLDER)
+        targetFolder.value = folder.serverId to folder.path
+    }
+
     fun updateSongInTargetList(updated: YosMediaItem) {
-        val current = targetList.value.toMutableList()
+        val current = targetList.value
         val idx = current.indexOfFirst { it.uri == updated.uri }
-        if (idx >= 0) {
-            current[idx] = updated
-            targetList.value = current
+        if (idx >= 0 && current[idx] != updated) {
+            targetList.value = current.toMutableList().also { it[idx] = updated }
             refreshTrigger.value++
         }
     }
 
     fun getTargetListWithTitle(): Pair<String, List<YosMediaItem>> {
-        return Pair(targetListTitle.value, targetList.value)
+        val key = targetFolder.value
+        val tracks = when {
+            key != null -> MusicLibrary.allFolders.firstOrNull {
+                it.serverId == key.first && it.path == key.second
+            }?.songs.orEmpty()
+            targetListKind.value == LibraryListKind.SONGS -> MusicLibrary.songs
+            else -> targetList.value
+        }
+        return targetListTitle.value to tracks
     }
 
     fun getTargetListKind(): LibraryListKind {

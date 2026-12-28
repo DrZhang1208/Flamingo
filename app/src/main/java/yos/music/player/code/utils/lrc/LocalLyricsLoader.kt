@@ -49,7 +49,7 @@ class LocalLyricsLoader(
                 val selected = selectLyricSource(trackKey, audioPath, reportFailure)
                 if (selected != null) {
                     withContext(Dispatchers.Main.immediate) {
-                        val submitted = LyricsController.submitRawLyrics(
+                        val submitted = LyricsController.submitRawLyricsAsync(
                             trackKey = trackKey,
                             rawLyrics = selected.text,
                             currentPositionMs = currentPositionMs,
@@ -57,7 +57,7 @@ class LocalLyricsLoader(
                             durationMs = durationMs,
                             translationText = selected.translation
                         )
-                        if (!submitted) {
+                        if (submitted == null) {
                             LyricsController.submitNone(trackKey, currentPositionMs)
                         }
                     }

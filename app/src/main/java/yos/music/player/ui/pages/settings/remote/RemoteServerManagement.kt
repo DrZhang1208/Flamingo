@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.data.libraries.MusicLibrary
@@ -62,6 +63,7 @@ import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.ServerConfig
 import yos.music.player.data.remote.ServerType
+import yos.music.player.data.remote.ServerRemovalIncomplete
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SettingBackground
@@ -388,10 +390,8 @@ fun RemoteServerManagement(
             title = "添加 ${addType.displayLabel()} 服务器",
             type = addType,
             onDismiss = { showAddDialog = null },
-            onSave = { config, password ->
-                RemoteServerManager.addServer(config, password)
-                MusicLibrary.saveRemoteServers(RemoteServerManager.saveConfigs())
-                scope.launch(Dispatchers.IO) { RemoteServerManager.connect(config.id, password?.takeIf { it.isNotBlank() }) }
+            onSaved = { saved ->
+                scope.launch(Dispatchers.IO) { RemoteServerManager.connect(saved.id) }
                 refreshKey++
                 showAddDialog = null
             }
@@ -406,10 +406,8 @@ fun RemoteServerManagement(
             type = s.type,
             initial = s,
             onDismiss = { showEditDialog = null },
-            onSave = { config, password ->
-                RemoteServerManager.updateServer(config, password)
-                MusicLibrary.saveRemoteServers(RemoteServerManager.saveConfigs())
-                scope.launch(Dispatchers.IO) { RemoteServerManager.connect(config.id, password?.takeIf { it.isNotBlank() }) }
+            onSaved = { saved ->
+                scope.launch(Dispatchers.IO) { RemoteServerManager.connect(saved.id) }
                 refreshKey++
                 showEditDialog = null
             }
@@ -429,12 +427,18 @@ fun RemoteServerManagement(
                 deleteTarget = null
                 target?.let { s ->
                     scope.launch(Dispatchers.IO) {
-                        RemoteMetadataScanner.cancelScan()
-                        RemoteServerManager.disconnect(s.id)
-                        MusicLibrary.unmountRemoteServer(s.id)
-                        RemoteServerManager.removeServer(s.id)
-                        MusicLibrary.saveRemoteServers(RemoteServerManager.saveConfigs())
-                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        try {
+                            RemoteServerManager.removeServer(s.id)
+                        } catch (failure: Exception) {
+                            withContext(Dispatchers.Main) {
+                                val message = if (failure is ServerRemovalIncomplete) failure.message
+                                    else "删除服务器失败，请检查存储空间后重试"
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
+                            return@launch
+                        }
+                        RemoteMetadataScanner.cancelScanForServer(s.id)
+                        withContext(Dispatchers.Main) {
                             refreshKey++
                         }
                     }
@@ -474,7 +478,7 @@ private fun ServerDialog(
     type: ServerType,
     initial: ServerConfig? = null,
     onDismiss: () -> Unit,
-    onSave: (ServerConfig, String?) -> Unit
+    onSaved: (ServerConfig) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -483,7 +487,20 @@ private fun ServerDialog(
     var port by remember { mutableStateOf((initial?.port?.takeIf { type == ServerType.SMB })?.toString() ?: "") }
     var domain by remember { mutableStateOf(initial?.domain ?: "") }
     var username by remember { mutableStateOf(initial?.username ?: "") }
-    var password by remember { mutableStateOf(RemoteServerManager.getPassword(initial?.id ?: "") ?: "") }
+    var password by remember(initial?.id) { mutableStateOf("") }
+    var passwordEdited by remember(initial?.id) { mutableStateOf(false) }
+    var loadingPassword by remember(initial?.id) { mutableStateOf(initial != null) }
+    LaunchedEffect(initial?.id) {
+        if (initial == null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { runCatching { RemoteServerManager.getPassword(initial.id) } }
+        if (loaded.isFailure) {
+            Toast.makeText(context, "读取服务器凭据失败", Toast.LENGTH_LONG).show()
+            onDismiss()
+        } else {
+            if (!passwordEdited) password = loaded.getOrNull().orEmpty()
+            loadingPassword = false
+        }
+    }
     var skipSsl by remember { mutableStateOf(initial?.skipSslVerify ?: false) }
     var connecting by remember { mutableStateOf(false) }
     val isSmb = type == ServerType.SMB
@@ -512,7 +529,7 @@ private fun ServerDialog(
                 }
                 YosDialogTextField(username, { username = it }, placeholder = "用户名（可选）",
                     position = YosDialogFieldPosition.Middle)
-                YosDialogTextField(password, { password = it }, placeholder = "密码（可选）",
+                YosDialogTextField(password, { passwordEdited = true; password = it }, placeholder = "密码（可选）",
                     position = YosDialogFieldPosition.Last,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
@@ -541,10 +558,10 @@ private fun ServerDialog(
                 }
             }
         },
-        positiveContent = if (connecting) "连接中..." else "连接",
+        positiveContent = if (loadingPassword) "读取中..." else if (connecting) "连接中..." else "连接",
         dismissOnPositive = false,
         onPositive = {
-            if (connecting) return@OptionDialog
+            if (connecting || loadingPassword) return@OptionDialog
             if (host.isBlank()) {
                 Toast.makeText(context, if (isSmb) "请输入服务器地址" else "请输入 WebDAV 地址", Toast.LENGTH_SHORT).show()
                 return@OptionDialog
@@ -569,15 +586,22 @@ private fun ServerDialog(
                 )
             }
             val pwd = password.ifBlank { null }
+            val credential = if (passwordEdited) password else pwd
             connecting = true
             scope.launch(Dispatchers.IO) {
                 val result = RemoteServerManager.testConnection(cfg, pwd)
+                ensureActive()
+                val saved = if (result.startsWith("连接成功")) runCatching {
+                    if (initial == null) RemoteServerManager.addServer(cfg, pwd)
+                    else cfg.also { RemoteServerManager.updateServer(it, credential) }
+                }.getOrNull() else null
                 withContext(Dispatchers.Main) {
                     connecting = false
-                    if (result.startsWith("连接成功")) {
-                        onSave(cfg, pwd)
+                    if (saved != null) {
+                        onSaved(saved)
                     } else {
-                        Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+                        val message = if (result.startsWith("连接成功")) "服务器保存失败，请检查存储空间后重试" else result
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                     }
                 }
             }

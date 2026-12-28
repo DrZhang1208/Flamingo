@@ -97,7 +97,7 @@ val MediaItem.bitrate: Int
 
 private const val ARTIST_DELIMITERS = "、/&;；,"
 
-fun String.toMultipleArtists(): List<String> {
+private fun String.artistDelimiter(): Char? {
     // Most rows have one artist. Only allocate counts when we find a separator.
     var counts: IntArray? = null
     for (ch in this) {
@@ -106,11 +106,36 @@ fun String.toMultipleArtists(): List<String> {
         if (counts == null) counts = IntArray(ARTIST_DELIMITERS.length)
         counts[index]++
     }
-    if (counts == null) return listOf(trim())
+    if (counts == null) return null
     // Keep the original priority on ties.
     var best = 0
     for (index in 1 until counts.size) if (counts[index] > counts[best]) best = index
-    return split(ARTIST_DELIMITERS[best]).map { it.trim() }
+    return ARTIST_DELIMITERS[best]
+}
+
+fun String.toMultipleArtists(): List<String> {
+    val separator = artistDelimiter() ?: return listOf(trim())
+    return split(separator).map { it.trim() }
+}
+
+internal fun String.displayArtists(): String {
+    val separator = artistDelimiter() ?: return trim()
+    return split(separator).joinToString("、") { it.trim() }
+}
+
+/** Most artist sort keys need only the first non-space character. */
+internal fun String.firstArtistInitial(): Char? {
+    val ch = firstOrNull { !it.isWhitespace() } ?: return null
+    return if (ch in ARTIST_DELIMITERS && ch == artistDelimiter()) null else ch
+}
+
+internal fun String.containsArtist(query: String): Boolean {
+    if (!contains(query, ignoreCase = true)) return false
+    // A match cannot cross a split unless it contains a separator. Leading
+    // and trailing spaces still require the original per-artist trim.
+    if (query.isEmpty() || (!query.first().isWhitespace() && !query.last().isWhitespace() &&
+            query.none { it in ARTIST_DELIMITERS })) return true
+    return toMultipleArtists().any { it.contains(query, ignoreCase = true) }
 }
 
 fun List<String>.toArtistsString(): String {

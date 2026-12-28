@@ -22,6 +22,16 @@ interface PlaybackDao {
     @Query("SELECT * FROM playback_queue WHERE queueType = :queueType ORDER BY queueIndex")
     suspend fun getQueue(queueType: String): List<PlaybackQueueEntity>
 
+    @Query("SELECT uri FROM playback_queue WHERE queueType = :queueType AND uri IS NOT NULL ORDER BY queueIndex")
+    suspend fun getUris(queueType: String): List<String>
+
+    @Query("SELECT storageKey FROM playback_queue WHERE queueType = :queueType AND storageKey IS NOT NULL ORDER BY queueIndex")
+    suspend fun getKeys(queueType: String): List<String>
+
+    @Query("INSERT INTO playback_queue (queueType, queueIndex, storageKey, mediaId, uri) " +
+        "SELECT :toType, queueIndex, storageKey, mediaId, uri FROM playback_queue WHERE queueType = :fromType")
+    suspend fun copyQueue(fromType: String, toType: String)
+
     @Query("SELECT * FROM playback_songs WHERE storageKey IN (:keys)")
     suspend fun getSongs(keys: List<String>): List<PlaybackSongEntity>
 

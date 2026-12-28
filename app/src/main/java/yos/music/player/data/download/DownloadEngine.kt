@@ -215,13 +215,12 @@ class DownloadEngine(
             ),
             persist = true
         )
-        runCatching { repository.partFileFor(record).delete() }
         notifyActiveState(null, 0f)
         scheduleWorkersAsync()
     }
 
     fun pauseAll() {
-        val actives = repository.getAllRecords().filter { it.isActive }
+        val actives = pendingTasks.value.filter { it.isActive }
         if (actives.isEmpty()) return
         val updated = ArrayList<DownloadRecord>(actives.size)
         for (record in actives) {
@@ -239,11 +238,6 @@ class DownloadEngine(
             )
         }
         repository.upsertAll(updated, persist = true)
-        scope.launch {
-            for (record in actives) {
-                runCatching { repository.partFileFor(record).delete() }
-            }
-        }
         notifyActiveState(null, 0f)
     }
 
@@ -277,7 +271,7 @@ class DownloadEngine(
     fun retry(uri: String) = resume(uri)
 
     fun resumeAll() {
-        val candidates = repository.getAllRecords()
+        val candidates = pendingTasks.value
             .filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED }
         if (candidates.isEmpty()) return
         val waitForWifi = wifiOnlyProvider() && !backend.isWifiOrUnmeteredConnected()
@@ -305,7 +299,7 @@ class DownloadEngine(
     }
 
     fun retryAllFailed() {
-        val failed = repository.getAllRecords().filter { it.status == DownloadStatus.FAILED }
+        val failed = pendingTasks.value.filter { it.status == DownloadStatus.FAILED }
         if (failed.isEmpty()) return
         val waitForWifi = wifiOnlyProvider() && !backend.isWifiOrUnmeteredConnected()
         val updated = failed.map { record ->
@@ -346,7 +340,7 @@ class DownloadEngine(
     }
 
     fun cancelAllActive() {
-        val pending = repository.getAllRecords().filter { !it.isCompleted }
+        val pending = pendingTasks.value
         if (pending.isEmpty()) return
         for (record in pending) {
             val task = activeTasks.remove(record.uri)
@@ -356,13 +350,9 @@ class DownloadEngine(
             }
         }
         val removed = repository.removeAll(pending.map { it.uri })
-        if (removed.isNotEmpty()) {
-            scope.launch {
-                for (record in removed) {
-                    repository.deleteAssetFiles(record)
-                }
-            }
-        }
+        // File names are reused. Finish cleanup on the manager's serial IO dispatcher
+        // before a subsequent enqueue command can install a replacement.
+        removed.forEach(repository::deleteAssetFiles)
         batchCompletedCount.set(0)
         batchTotalCount.set(0)
         notifyActiveState(null, 0f)
@@ -383,22 +373,14 @@ class DownloadEngine(
     }
 
     fun clearAllDownloads() {
-        val all = repository.getAllRecords()
-        for (record in all) {
+        for (record in pendingTasks.value) {
             val task = activeTasks.remove(record.uri)
             if (task != null) {
                 task.cancelReason = CancelReason.CANCELLED
                 task.job?.cancel()
             }
         }
-        val cleared = repository.clearAll()
-        if (cleared.isNotEmpty()) {
-            scope.launch {
-                for (record in cleared) {
-                    repository.deleteAssetFiles(record)
-                }
-            }
-        }
+        repository.clearAll().forEach(repository::deleteAssetFiles)
         batchCompletedCount.set(0)
         batchTotalCount.set(0)
         notifyActiveState(null, 0f)
@@ -406,8 +388,12 @@ class DownloadEngine(
 
     fun onNetworkCapabilitiesChanged(isWifiOrUnmetered: Boolean) {
         if (!wifiOnlyProvider()) return
-        if (isWifiOrUnmetered) {
-            val waiting = repository.getAllRecords()
+        applyNetworkPolicy(isWifiOrUnmetered)
+    }
+
+    private fun applyNetworkPolicy(allowDownloads: Boolean) {
+        if (allowDownloads) {
+            val waiting = pendingTasks.value
                 .filter { it.status == DownloadStatus.PAUSED && it.errorMessage == WIFI_WAIT_REASON }
             if (waiting.isNotEmpty()) {
                 val updated = waiting.map { record ->
@@ -423,7 +409,7 @@ class DownloadEngine(
                 scheduleWorkersAsync()
             }
         } else {
-            val actives = repository.getAllRecords().filter { it.isActive }
+            val actives = pendingTasks.value.filter { it.isActive }
             if (actives.isNotEmpty()) {
                 val updated = ArrayList<DownloadRecord>(actives.size)
                 for (record in actives) {
@@ -441,18 +427,13 @@ class DownloadEngine(
                     )
                 }
                 repository.upsertAll(updated, persist = true)
-                scope.launch {
-                    for (record in actives) {
-                        runCatching { repository.partFileFor(record).delete() }
-                    }
-                }
                 notifyActiveState(null, 0f)
             }
         }
     }
 
     fun onWifiOnlySettingChanged() {
-        onNetworkCapabilitiesChanged(backend.isWifiOrUnmeteredConnected())
+        applyNetworkPolicy(!wifiOnlyProvider() || backend.isWifiOrUnmeteredConnected())
     }
 
     private fun scheduleWorkersAsync() {
@@ -466,11 +447,13 @@ class DownloadEngine(
             if (wifiOnlyProvider() && !backend.isWifiOrUnmeteredConnected()) {
                 return
             }
-            while (activeTasks.size < maxConcurrent) {
-                val next = repository.getAllRecords()
-                    .filter { it.status == DownloadStatus.QUEUED && !activeTasks.containsKey(it.uri) }
-                    .minByOrNull { it.createdAtMs }
-                    ?: break
+            while (activeTasks.size < maxConcurrent && activeTasks.size < summary.value.activeCount) {
+                // The pending snapshot already orders running and queued tasks before paused/failed ones.
+                val nextUri = pendingTasks.value.firstOrNull {
+                    it.status == DownloadStatus.QUEUED && !activeTasks.containsKey(it.uri)
+                }?.uri ?: break
+                val next = repository.getRecord(nextUri) ?: continue
+                if (next.status != DownloadStatus.QUEUED) continue
 
                 val starting = next.copy(
                     status = DownloadStatus.DOWNLOADING,
@@ -479,14 +462,19 @@ class DownloadEngine(
                 )
                 val task = ActiveTask(token = nextTaskToken.getAndIncrement())
                 activeTasks[next.uri] = task
-                repository.upsert(starting, persist = true)
+                // Restart recovery treats queued and running tasks identically. The queued
+                // record is already durable, so starting it needs no additional full write.
+                if (!repository.updateIfCurrent(next, starting, persist = false)) {
+                    activeTasks.remove(next.uri, task)
+                    continue
+                }
                 val job = scope.launch {
                     runTask(starting, task)
                 }
                 task.job = job
                 notifyActiveState(starting.title, starting.progressFraction)
             }
-            if (activeTasks.isEmpty() && repository.getAllRecords().none { it.isActive }) {
+            if (activeTasks.isEmpty() && summary.value.activeCount == 0) {
                 val completed = batchCompletedCount.get()
                 val total = batchTotalCount.get()
                 batchCompletedCount.set(0)
@@ -496,15 +484,30 @@ class DownloadEngine(
         }
     }
 
+    private inline fun updateRunning(
+        uri: String,
+        task: ActiveTask,
+        persist: Boolean,
+        update: (DownloadRecord) -> DownloadRecord
+    ): DownloadRecord? {
+        val record = repository.getRecord(uri) ?: return null
+        if (record.status != DownloadStatus.DOWNLOADING || activeTasks[uri] !== task) return null
+        val next = update(record)
+        return next.takeIf { repository.updateIfCurrent(record, it, persist) }
+    }
+
     private suspend fun runTask(initial: DownloadRecord, task: ActiveTask) {
         val uri = initial.uri
-        val partFile = repository.partFileFor(initial)
+        if (activeTasks[uri] !== task) return
+        // Pause + immediate resume can overlap a blocking backend unwinding its old attempt.
+        val partFile = File(repository.audioDir, "${initial.fileName}.${task.token}.part")
         val audioFile = repository.audioFileFor(initial)
         repository.ensureDirs()
         runCatching { partFile.delete() }
 
         val lastEmitMs = AtomicLong(0L)
         val lastEmitPct = AtomicInteger(-1)
+        val lastNotificationMs = AtomicLong(-1L)
         val isCancelledLambda: () -> Boolean = { task.cancelReason != null }
 
         try {
@@ -531,20 +534,25 @@ class DownloadEngine(
                             0
                         }
                         val elapsed = now - lastEmitMs.get()
-                        val pctDelta = kotlin.math.abs(pct - lastEmitPct.get())
-                        if (elapsed >= progressThrottleMs || pctDelta >= 2 || (effectiveTotal > 0L && downloaded >= effectiveTotal)) {
+                        val previousPct = lastEmitPct.get()
+                        val pctDelta = kotlin.math.abs(pct - previousPct)
+                        val reachedEnd = pct == 100 && previousPct < 100
+                        if (elapsed >= progressThrottleMs || pctDelta >= 2 || reachedEnd) {
                             lastEmitMs.set(now)
                             lastEmitPct.set(pct)
-                            if (activeTasks[uri] === task) {
-                                val latest = repository.getRecord(uri) ?: initial
-                                if (latest.status == DownloadStatus.DOWNLOADING) {
-                                    val updated = latest.copy(
-                                        downloadedBytes = downloaded.coerceAtLeast(0L),
-                                        totalBytes = effectiveTotal.coerceAtLeast(0L)
-                                    )
-                                    repository.upsert(updated, persist = false)
-                                    notifyActiveState(updated.title, updated.progressFraction)
-                                }
+                            val updated = updateRunning(uri, task, persist = false) {
+                                it.copy(
+                                    downloadedBytes = downloaded.coerceAtLeast(0L),
+                                    totalBytes = effectiveTotal.coerceAtLeast(0L)
+                                )
+                            }
+                            // Keep fine-grained UI progress without rebuilding an Android notification
+                            // for every two percent of a fast transfer. State changes notify separately.
+                            val last = lastNotificationMs.get()
+                            val notify = last < 0L || now < last || now - last >= progressThrottleMs || reachedEnd
+                            if (updated != null && notify && pendingTasks.value.firstOrNull()?.uri == uri) {
+                                lastNotificationMs.set(now)
+                                notifyActiveState(updated.title, updated.progressFraction)
                             }
                         }
                     }
@@ -568,14 +576,6 @@ class DownloadEngine(
             val assets = runCatching {
                 backend.hydrateOfflineAssets(initial, audioFile, repository.coversDir, repository.lyricsDir)
             }.getOrNull()
-
-            if (isCancelledLambda() || activeTasks[uri] !== task) {
-                runCatching { audioFile.delete() }
-                assets?.localCoverPath?.let { runCatching { File(it).delete() } }
-                assets?.localSidecarLyricPath?.let { runCatching { File(it).delete() } }
-                assets?.localTranslationLyricPath?.let { runCatching { File(it).delete() } }
-                throw CancellationException("Download cancelled")
-            }
 
             val completed = initial.copy(
                 title = assets?.title?.takeIf { it.isNotBlank() } ?: initial.title,
@@ -602,38 +602,26 @@ class DownloadEngine(
                 errorMessage = null,
                 completedAtMs = clockMs()
             )
-            repository.upsert(completed, persist = true)
+            if (updateRunning(uri, task, persist = true) { completed } == null) {
+                if (activeTasks[uri] == null && repository.getRecord(uri)?.isCompleted != true) {
+                    repository.deleteAssetFiles(completed)
+                }
+                throw CancellationException("Download cancelled")
+            }
             batchCompletedCount.incrementAndGet()
             runCatching { backend.onDownloadCompleted(completed) }
         } catch (_: CancellationException) {
             runCatching { partFile.delete() }
-            // Only the active owner may update state; if another attempt replaced us, leave it untouched.
-            if (task.cancelReason != null) {
-                // State was already updated synchronously by pause()/cancel()/onNetworkCapabilitiesChanged().
-            } else if (activeTasks[uri] === task) {
-                val current = repository.getRecord(uri) ?: initial
-                if (!current.isCompleted) {
-                    repository.upsert(
-                        current.copy(
-                            status = DownloadStatus.PAUSED,
-                            downloadedBytes = 0L,
-                            errorMessage = null
-                        ),
-                        persist = true
-                    )
-                }
+            updateRunning(uri, task, persist = true) {
+                it.copy(status = DownloadStatus.PAUSED, downloadedBytes = 0L, errorMessage = null)
             }
         } catch (t: Throwable) {
             runCatching { partFile.delete() }
-            if (task.cancelReason == null && activeTasks[uri] === task) {
-                val current = repository.getRecord(uri) ?: initial
-                repository.upsert(
-                    current.copy(
-                        status = DownloadStatus.FAILED,
-                        downloadedBytes = 0L,
-                        errorMessage = t.message?.takeIf { it.isNotBlank() } ?: "下载失败"
-                    ),
-                    persist = true
+            updateRunning(uri, task, persist = true) {
+                it.copy(
+                    status = DownloadStatus.FAILED,
+                    downloadedBytes = 0L,
+                    errorMessage = t.message?.takeIf { message -> message.isNotBlank() } ?: "下载失败"
                 )
             }
         } finally {
@@ -643,10 +631,9 @@ class DownloadEngine(
     }
 
     private fun notifyActiveState(currentTitle: String?, currentProgress: Float) {
-        val all = repository.getAllRecords()
-        val activeCount = all.count { it.isActive }
-        val activeDownload = all.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
-        val title = currentTitle ?: activeDownload?.title
+        val activeCount = summary.value.activeCount
+        val activeDownload = pendingTasks.value.firstOrNull()?.takeIf { it.status == DownloadStatus.DOWNLOADING }
+        val title = activeDownload?.title ?: currentTitle
         val pct = ((activeDownload?.progressFraction ?: currentProgress) * 100f).toInt().coerceIn(0, 100)
         backend.onActiveCountChanged(
             activeCount = activeCount,

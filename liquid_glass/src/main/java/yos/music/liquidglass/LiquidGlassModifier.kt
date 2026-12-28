@@ -2220,20 +2220,10 @@ private class LiquidGlassProgressiveBlurNode(
             val dirFlag = if (direction == LiquidGlassBlurDirection.TOP_TO_BOTTOM) 0f else 1f
             val vc = if (veilColor != Color.Unspecified) veilColor else Color.Transparent
 
-            val shPreH = ((ringPreH as? RuntimeShaderRing)
-                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_H_SHADER).also { ringPreH = it }).next()
-            val shPreV = ((ringPreV as? RuntimeShaderRing)
-                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_V_SHADER).also { ringPreV = it }).next()
             val shH = ((ringH as? RuntimeShaderRing)
                 ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_BLUR_H_SHADER).also { ringH = it }).next()
             val shV = ((ringV as? RuntimeShaderRing)
                 ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_BLUR_V_SHADER).also { ringV = it }).next()
-
-            shPreH.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-            shPreH.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
-
-            shPreV.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-            shPreV.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
 
             shH.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
             shH.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
@@ -2242,11 +2232,26 @@ private class LiquidGlassProgressiveBlurNode(
             shV.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
             shV.setFloatUniform("uVeil", vc.red, vc.green, vc.blue, effectiveVeilAlpha)
 
-            val effectPreH = RenderEffect.createRuntimeShaderEffect(shPreH, "uContent")
-            val effectPreV = RenderEffect.createRuntimeShaderEffect(shPreV, "uPreH")
-            val prefiltered = RenderEffect.createChainEffect(effectPreV, effectPreH)
             val effectH = RenderEffect.createRuntimeShaderEffect(shH, "uContent")
-            val passH = RenderEffect.createChainEffect(effectH, prefiltered)
+            // Both prefilters are identity when even their largest possible fineSigma
+            // is below the shader's cutoff. Do not allocate two extra render passes.
+            val passH = if (maxSigmaPx * 2.20f / 8f * 0.90f <= 0.48f) {
+                effectH
+            } else {
+                val shPreH = ((ringPreH as? RuntimeShaderRing)
+                    ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_H_SHADER).also { ringPreH = it }).next()
+                val shPreV = ((ringPreV as? RuntimeShaderRing)
+                    ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_V_SHADER).also { ringPreV = it }).next()
+                shPreH.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
+                shPreH.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
+                shPreV.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
+                shPreV.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
+                val prefiltered = RenderEffect.createChainEffect(
+                    RenderEffect.createRuntimeShaderEffect(shPreV, "uPreH"),
+                    RenderEffect.createRuntimeShaderEffect(shPreH, "uContent")
+                )
+                RenderEffect.createChainEffect(effectH, prefiltered)
+            }
             val effectV = RenderEffect.createRuntimeShaderEffect(shV, "uPassH")
             RenderEffect.createChainEffect(effectV, passH).asComposeRenderEffect().also {
                 cachedEffectKey = key
@@ -3234,6 +3239,9 @@ private class DockGlassRendererNode(
         val hazeDiv = if (useDualHaze) computeBlurDownscaleDivisor(hazePx) else 1
         val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
         val backdropAlreadyBlurred = useDualHaze || useDownscaledBase
+        val crop = postBlurCropPx(effectiveDockStyle, barBleedPx, density, backdropAlreadyBlurred)
+        val paneSize = IntSize(barLayerW - 2 * crop, barLayerH - 2 * crop)
+        val paneBleedPx = barBleedPx - crop
         val dockTransform = computeAlignedAppBackdropTransform(
             dockSize, source, restBounds, frame.barSwellX, frame.barSwellY, frame.barTranslateX, barBleedPx, barBleedPx
         )
@@ -3253,8 +3261,7 @@ private class DockGlassRendererNode(
             transform = dockTransform
         )
         val canReuseDockBackdrop = dockSliceKey.matches(cachedDockSliceKey) &&
-            dLayer.size.width == barLayerW &&
-            dLayer.size.height == barLayerH
+            dLayer.size == paneSize
 
         if (!canReuseDockBackdrop) {
             if (backdropAlreadyBlurred) {
@@ -3288,17 +3295,19 @@ private class DockGlassRendererNode(
                     val s = hazePx / dockHazeBlurSlot.lastDivisor.toFloat()
                     dockHazeBlurSlot.applyBlur(hLayer, s, s)
                 }
-                recordLayerSafely(dLayer, IntSize(barLayerW, barLayerH)) {
+                recordLayerSafely(dLayer, paneSize) {
                     if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
-                    if (useDownscaledBase) {
-                        if (shared != null) shared.draw(this, dockTransform)
-                        else dockBaseBlurSlot.drawUpscaledTo(this)
-                    } else {
-                        drawAlignedAppBackdrop(dockSize, source, restBounds, frame.barSwellX, frame.barSwellY, frame.barTranslateX, barBleedPx, barBleedPx)
-                    }
-                    if (useDualHaze) {
-                        if (shared != null) shared.draw(this, dockTransform)
-                        else dockHazeBlurSlot.drawUpscaledTo(this)
+                    translate(left = -crop.toFloat(), top = -crop.toFloat()) {
+                        if (useDownscaledBase) {
+                            if (shared != null) shared.draw(this, dockTransform)
+                            else dockBaseBlurSlot.drawUpscaledTo(this)
+                        } else {
+                            drawAlignedAppBackdrop(dockSize, source, restBounds, frame.barSwellX, frame.barSwellY, frame.barTranslateX, barBleedPx, barBleedPx)
+                        }
+                        if (useDualHaze) {
+                            if (shared != null) shared.draw(this, dockTransform)
+                            else dockHazeBlurSlot.drawUpscaledTo(this)
+                        }
                     }
                 }
             } else {
@@ -3332,9 +3341,9 @@ private class DockGlassRendererNode(
         val barCorners = CornerRadiiDp(dockRadiusDp, dockRadiusDp, dockRadiusDp, dockRadiusDp)
 
         val dockEffectKey = EffectCacheKey(
-            layerWidth = barLayerW,
-            layerHeight = barLayerH,
-            bleedPx = barBleedPx,
+            layerWidth = paneSize.width,
+            layerHeight = paneSize.height,
+            bleedPx = paneBleedPx,
             paneWidth = size.width,
             paneHeight = size.height,
             density = density,
@@ -3360,9 +3369,9 @@ private class DockGlassRendererNode(
                 ?: RuntimeShaderRing(LIQUID_GLASS_CORE_SHADER).also { dockShaderRing = it }
             buildLiquidGlassCoreRenderEffect(
                 shaderRing = ring,
-                backdropWidthPx = barLayerW.toFloat(),
-                backdropHeightPx = barLayerH.toFloat(),
-                bleedPx = barBleedPx,
+                backdropWidthPx = paneSize.width.toFloat(),
+                backdropHeightPx = paneSize.height.toFloat(),
+                bleedPx = paneBleedPx,
                 widthDp = widthDp,
                 heightDp = heightDp,
                 density = density,
@@ -3387,7 +3396,7 @@ private class DockGlassRendererNode(
         if (!isLifted) {
             // Fast resting path: draw Layer 0 + resting platter directly to screen.
             clipPath(pillPath) {
-                translate(left = -barBleedPx, top = -barBleedPx) {
+                translate(left = -paneBleedPx, top = -paneBleedPx) {
                     drawLayer(dLayer)
                 }
             }
@@ -3411,7 +3420,7 @@ private class DockGlassRendererNode(
         baked.renderEffect = null
         recordLayerSafely(baked, IntSize(barWInt, barHInt)) {
             clipPath(pillPath) {
-                translate(left = -barBleedPx, top = -barBleedPx) {
+                translate(left = -paneBleedPx, top = -paneBleedPx) {
                     drawLayer(dLayer)
                 }
                 drawRestingPlatter(
@@ -4233,6 +4242,9 @@ private class MorphingLiquidGlassNode(
         val hazeDiv = if (useDualHaze) computeBlurDownscaleDivisor(hazePx) else 1
         val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
         val backdropAlreadyBlurred = useDualHaze || useDownscaledBase
+        val crop = postBlurCropPx(effectiveStyle, bleedPx, density, backdropAlreadyBlurred)
+        val paneSize = IntSize(quantW - 2 * crop, quantH - 2 * crop)
+        val paneBleedPx = bleedPx - crop
         val placement = placementProvider(this, size)
         val transform = computeTransform(source, placement, bleedPx)
 
@@ -4252,8 +4264,7 @@ private class MorphingLiquidGlassNode(
             transform = transform
         )
         val canReuseBackdrop = sliceKey.matches(cachedSliceKey) &&
-            gLayer.size.width == quantW &&
-            gLayer.size.height == quantH
+            gLayer.size == paneSize
 
         if (!canReuseBackdrop) {
             if (backdropAlreadyBlurred) {
@@ -4287,17 +4298,19 @@ private class MorphingLiquidGlassNode(
                     val s = hazePx / hazeBlurSlot.lastDivisor.toFloat()
                     hazeBlurSlot.applyBlur(hLayer, s, s)
                 }
-                recordLayerSafely(gLayer, IntSize(quantW, quantH)) {
+                recordLayerSafely(gLayer, paneSize) {
                     if (fallbackColor.alpha > 0f) drawRect(color = fallbackColor)
-                    if (useDownscaledBase) {
-                        if (shared != null) shared.draw(this, transform)
-                        else baseBlurSlot.drawUpscaledTo(this)
-                    } else {
-                        drawAlignedSource(source, transform)
-                    }
-                    if (useDualHaze) {
-                        if (shared != null) shared.draw(this, transform)
-                        else hazeBlurSlot.drawUpscaledTo(this)
+                    translate(left = -crop.toFloat(), top = -crop.toFloat()) {
+                        if (useDownscaledBase) {
+                            if (shared != null) shared.draw(this, transform)
+                            else baseBlurSlot.drawUpscaledTo(this)
+                        } else {
+                            drawAlignedSource(source, transform)
+                        }
+                        if (useDualHaze) {
+                            if (shared != null) shared.draw(this, transform)
+                            else hazeBlurSlot.drawUpscaledTo(this)
+                        }
                     }
                 }
             } else {
@@ -4315,9 +4328,9 @@ private class MorphingLiquidGlassNode(
         val corners = CornerRadiiDp(radiusDp, radiusDp, radiusDp, radiusDp)
 
         val effectKey = EffectCacheKey(
-            layerWidth = quantW,
-            layerHeight = quantH,
-            bleedPx = bleedPx,
+            layerWidth = paneSize.width,
+            layerHeight = paneSize.height,
+            bleedPx = paneBleedPx,
             paneWidth = rect.width,
             paneHeight = rect.height,
             density = density,
@@ -4343,9 +4356,9 @@ private class MorphingLiquidGlassNode(
                 ?: RuntimeShaderRing(LIQUID_GLASS_CORE_SHADER).also { shaderRing = it }
             buildLiquidGlassCoreRenderEffect(
                 shaderRing = ring,
-                backdropWidthPx = quantW.toFloat(),
-                backdropHeightPx = quantH.toFloat(),
-                bleedPx = bleedPx,
+                backdropWidthPx = paneSize.width.toFloat(),
+                backdropHeightPx = paneSize.height.toFloat(),
+                bleedPx = paneBleedPx,
                 widthDp = widthDp,
                 heightDp = heightDp,
                 density = density,
@@ -4365,7 +4378,7 @@ private class MorphingLiquidGlassNode(
         gLayer.renderEffect = renderEffect
         gLayer.alpha = glassAlpha
 
-        translate(left = rect.left - bleedPx, top = rect.top - bleedPx) {
+        translate(left = rect.left - paneBleedPx, top = rect.top - paneBleedPx) {
             drawLayer(gLayer)
         }
     }

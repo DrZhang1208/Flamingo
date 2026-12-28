@@ -7,6 +7,8 @@ import yos.music.player.data.SettingsSaver
 
 @Stable
 object SettingsLibrary {
+    // Mutable snapshot-backed preferences must not mark their getters @Stable: doing so
+    // lets the Compose compiler omit these values from remember invalidation checks.
 
     /**
      * 一次性预加载所有设置值到内存。
@@ -84,7 +86,6 @@ object SettingsLibrary {
     /**
      * 是否显示音量条
      */
-    @Stable
     var NowPlayingShowVolumeBar by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_nowplaying_show_volume_bar",
@@ -94,7 +95,6 @@ object SettingsLibrary {
     /**
      * 定时关闭"延长到整首歌曲播完"的最近选择，弹窗默认跟随该状态
      */
-    @Stable
     var SleepTimerExtendToSongEnd by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_sleep_timer_extend_to_song_end",
@@ -104,7 +104,6 @@ object SettingsLibrary {
     /**
      * 应用主题
      */
-    @Stable
     var CustomTheme by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_theme",
@@ -114,7 +113,6 @@ object SettingsLibrary {
     /**
      * 是否已设置过屏幕圆角大小
      */
-    @Stable
     var ScreenCornerSet by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_corner_set",
@@ -124,7 +122,6 @@ object SettingsLibrary {
     /**
      * 屏幕圆角大小
      */
-    @Stable
     var ScreenCorner by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_corner",
@@ -148,8 +145,6 @@ object SettingsLibrary {
         ORIGINAL_ORDER
     }
 
-    // Mutable snapshot-backed preferences must not mark their getters @Stable: doing so
-    // lets the Compose compiler omit these values from remember invalidation checks.
     var ArtistSortMode by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_artist_sort", initialValue = 0)
 
     var ArtistSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_artist_descending", initialValue = false)
@@ -207,7 +202,6 @@ object SettingsLibrary {
     /**
      * 逐字歌词
      */
-    @Stable
     var EnableWordByWordLyric by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "yos_player_word_by_word_lyric",
@@ -237,7 +231,6 @@ object SettingsLibrary {
     /**
      * 每次启动时刷新媒体库
      */
-    @Stable
     var RefreshEveryTime by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_library_refresh_everytime",
@@ -247,7 +240,6 @@ object SettingsLibrary {
     /**
      * 歌词字体字重
      */
-    @Stable
     var LyricFontWeight by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_font_weight",
@@ -255,7 +247,6 @@ object SettingsLibrary {
     )
 
     /** APK-compatible lyric font multiplier. Renderers clamp it to 0.8..1.2. */
-    @Stable
     var LyricFontScale by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_font_scale",
@@ -265,7 +256,6 @@ object SettingsLibrary {
     /**
      * 歌词字体大小
      */
-    @Stable
     var LyricFontSize by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_font_size",
@@ -275,7 +265,6 @@ object SettingsLibrary {
     /**
      * 翻译字体大小
      */
-    @Stable
     var TranslationFontSize by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_translation_font_size",
@@ -285,7 +274,6 @@ object SettingsLibrary {
     /**
      * 歌词平衡行模式
      */
-    @Stable
     var LyricLineBalance by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_line_balance",
@@ -295,7 +283,6 @@ object SettingsLibrary {
     /**
      * 歌词模糊效果
      */
-    @Stable
     var LyricBlurEffect by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_blur_effect",
@@ -303,42 +290,36 @@ object SettingsLibrary {
     )
 
     /** 全局歌词校时，正值提前、负值延后，单位毫秒。 */
-    @Stable
     var LyricTimingOffsetMs by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_gradient_timing_offset_ms",
         initialValue = 0
     )
 
-    @Stable
     var LyricPreferEmbedded by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_prefer_embedded",
         initialValue = true
     )
 
-    @Stable
     var LyricCustomFontEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_custom_font_enabled",
         initialValue = false
     )
 
-    @Stable
     var LyricCustomFontPath by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_custom_font_path",
         initialValue = ""
     )
 
-    @Stable
     var LyricCustomFontName by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_lyric_custom_font_name",
         initialValue = ""
     )
 
-    @Stable
     var MssGpuAccelerationEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_mss_gpu_acceleration_enabled",
@@ -348,7 +329,6 @@ object SettingsLibrary {
     /**
      * 播放界面背景动态效果
      */
-    @Stable
     var NowplayingBackgroundEffect by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_nowplaying_background_effect",
@@ -358,7 +338,6 @@ object SettingsLibrary {
     /**
      * 界面工具栏模糊效果（旧版开关，与 LiquidGlassMode 联动兼容）
      */
-    @Stable
     var BarBlurEffect by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_blur_effect",
@@ -368,7 +347,6 @@ object SettingsLibrary {
     /**
      * 界面视觉材质模式（液态玻璃-极致 / 液态玻璃-标准 / 传统模糊 / 关闭）
      */
-    @Stable
     var LiquidGlassMode by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_liquid_glass_mode",
@@ -386,7 +364,6 @@ object SettingsLibrary {
     /**
      * 主界面底栏 Tab 切换动画模式（渐变 / 平移，默认渐变）
      */
-    @Stable
     var TabTransitionStyle by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_tab_transition_style",
@@ -404,7 +381,6 @@ object SettingsLibrary {
     /**
      * 歌词页自动隐藏控制按钮
      */
-    @Stable
     var LyricsHideControls by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_lyrics_hide_controls",
@@ -414,7 +390,6 @@ object SettingsLibrary {
     /**
      * 媒体通知-额外的媒体图标
      */
-    @Stable
     var NotificationEnableIcon by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_notification_enable_icon",
@@ -424,7 +399,6 @@ object SettingsLibrary {
     /**
      * 媒体通知-小一号图标
      */
-    @Stable
     var NotificationSmallerIcon by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_notification_smaller_icon",
@@ -434,7 +408,6 @@ object SettingsLibrary {
     /**
      * 渐入渐出播放
      */
-    @Stable
     var FadePlay by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_audio_fade_in_out",
@@ -444,7 +417,6 @@ object SettingsLibrary {
     /**
      * 播放历史
      */
-    @Stable
     var ListenHistory by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_play_history",
@@ -454,7 +426,6 @@ object SettingsLibrary {
     /**
      * 状态栏歌词
      */
-    @Stable
     var StatusBarLyricEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "lyricGetterAPIEnabled",
@@ -464,63 +435,54 @@ object SettingsLibrary {
     /**
      * 状态栏歌词 Hook 状态
      */
-    @Stable
     var StatusBarLyricHooked by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "lyricGetterAPIHooked",
         initialValue = false
     )
 
-    @Stable
     var SuperLyricAPIEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "superLyricAPIEnabled",
         initialValue = false
     )
 
-    @Stable
     var SuperLyricAPIHooked by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "superLyricAPIHooked",
         initialValue = false
     )
 
-    @Stable
     var TickerLyricEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "ticker_lyric_enabled",
         initialValue = false
     )
 
-    @Stable
     var LyriconEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "lyriconEnabled",
         initialValue = false
     )
 
-    @Stable
     var MediaSessionLyricEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "media_session_lyric_enabled",
         initialValue = false
     )
 
-    @Stable
     var MediaSessionLyricTranslationEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "media_session_lyric_trans_enabled",
         initialValue = false
     )
 
-    @Stable
     var ColorOsLockScreenLyricEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "coloros_lock_screen_lyric_enabled",
         initialValue = false
     )
 
-    @Stable
     var ColorOsLockScreenLyricProviderEnabled by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "coloros_lock_screen_lyric_provider_enabled",
@@ -530,7 +492,6 @@ object SettingsLibrary {
     /**
      * ExoPlayer行为 - 音频属性
      */
-    @Stable
     var AudioAttributes by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_audio_exoplayer_audio_attributes",
@@ -540,7 +501,6 @@ object SettingsLibrary {
     /**
      * ExoPlayer解码 - 编解码器
      */
-    @Stable
     var Codec by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_audio_exoplayer_codec",
@@ -550,7 +510,6 @@ object SettingsLibrary {
     /**
      * ExoPlayer解码 - 硬件音频轨道播放参数
      */
-    @Stable
     var HardwareAudioTrackPlayBackParams by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_audio_exoplayer_hardware_audio_track_playback_params",
@@ -560,21 +519,18 @@ object SettingsLibrary {
     /**
      * ExoPlayer解码 - 音频浮点输出
      */
-    @Stable
     var AudioFloatOutput by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_audio_exoplayer_audio_float_output",
         initialValue = false
     )
 
-    @Stable
     var RemoteCacheSizeMB by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "remote_cache_size_mb",
         initialValue = 512
     )
 
-    @Stable
     var DownloadWifiOnly by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_download_wifi_only",
@@ -582,7 +538,6 @@ object SettingsLibrary {
         async = false
     )
 
-    @Stable
     var DownloadsSongSort by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "downloads_song_sort",
@@ -590,7 +545,6 @@ object SettingsLibrary {
         async = false
     )
 
-    @Stable
     var DownloadsSongDescending by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "downloads_song_descending",
@@ -601,7 +555,6 @@ object SettingsLibrary {
     /**
      * 排除一分钟以内的歌曲
      */
-    @Stable
     var EnableExcludeSongsUnderOneMinute by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_library_enable_exclude_songs_under_one_minute",
@@ -615,7 +568,6 @@ object SettingsLibrary {
     /**
      * Debug: 启用逐字高光绘制。关闭则当前行只显示暗色底图，便于观察上浮/EMA 等基础层。
      */
-    @Stable
     var DebugLyricEnableHighlight by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "debug_lyric_enable_highlight",
@@ -625,7 +577,6 @@ object SettingsLibrary {
     /**
      * Debug: 启用高光右侧光晕羽化。关闭则只剩硬边遮罩，无渐变拖尾。
      */
-    @Stable
     var DebugLyricEnableGlow by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "debug_lyric_enable_glow",
@@ -635,7 +586,6 @@ object SettingsLibrary {
     /**
      * Debug: 启用逐字上浮。关闭则全行不再做 Y 位移（仍走 per-char 裁剪逻辑）。
      */
-    @Stable
     var DebugLyricEnableUplift by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "debug_lyric_enable_uplift",
@@ -645,7 +595,6 @@ object SettingsLibrary {
     /**
      * Debug: 启用 Hermite 平滑变速。关闭则字内进度走线性，便于核对原始时间映射。
      */
-    @Stable
     var DebugLyricEnableSmoothVelocity by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "debug_lyric_enable_smooth_velocity",
@@ -655,7 +604,6 @@ object SettingsLibrary {
     /**
      * Debug: 启用 EMA 平滑光晕宽度。关闭则光晕宽度直接采用瞬时值。
      */
-    @Stable
     var DebugLyricEnableEmaGlow by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "debug_lyric_enable_ema_glow",

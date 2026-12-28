@@ -166,7 +166,7 @@ fun Mine(
     val listenStats = rememberListenStatsUiData()
     val appVersion = remember { runCatching { AppUtils.getAppVersionName() }.getOrDefault("1.0") }
 
-    val remoteSongCount = remember(songs.size) { songs.count { !it.serverId.isNullOrBlank() } }
+    val remoteSongCount = MusicLibrary.remoteSongCount
     val localSongCount = (songs.size - remoteSongCount).coerceAtLeast(0)
 
     var serverCount by remember {
@@ -249,12 +249,12 @@ fun Mine(
         val scanningToast = Toast.makeText(context, R.string.tip_scanning, Toast.LENGTH_SHORT)
         scanningToast.show()
         scope.launch {
-            withContext(Dispatchers.IO) {
-                MusicLibrary.scanMedia(context)
-            }
+            val scanned = MusicLibrary.scanMedia(context)
             scanningToast.cancel()
             val count = MediaController.mainMusicList.size
-            val doneMsg = if (count == 0) {
+            val doneMsg = if (scanned == null) {
+                "媒体库刷新失败"
+            } else if (count == 0) {
                 context.getString(R.string.tip_no_song)
             } else {
                 context.getString(R.string.tip_scan_finished, count)

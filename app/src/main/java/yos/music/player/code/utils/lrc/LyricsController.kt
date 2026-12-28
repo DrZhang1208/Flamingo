@@ -1,5 +1,12 @@
 package yos.music.player.code.utils.lrc
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.objects.NowPlayingLyricState
@@ -49,8 +56,8 @@ data class LyricLineResolution(
 }
 
 /**
- * APK timeline resolver: cached-index walk for nearby positions, binary search for
- * distant seeks, and a bounded +/-8 scan for simultaneous/background vocal rows.
+ * Reuse the previous anchor while it still brackets playback. Binary search
+ * bounds the work even for dense simultaneous rows or a distant seek.
  */
 class LyricLineResolver(entries: List<YosLyricLine>) {
     private val begins = LongArray(entries.size) { entries[it].startMs.toLong() }
@@ -59,30 +66,26 @@ class LyricLineResolver(entries: List<YosLyricLine>) {
         val childMaxEnd = line.otherLrcEntries.maxOfOrNull { it.endMs } ?: line.endMs
         maxOf(line.endMs, childMaxEnd).toLong()
     }
-    private val boundaries = (begins.asSequence() + ends.asSequence())
-        .distinct()
-        .sorted()
-        .toList()
-        .toLongArray()
+    // Duplicate times are intentional. An upper bound skips every tie without
+    // boxing timestamps, building a distinct set, or walking dense duet rows.
+    private val boundaries = (begins + ends).apply { sort() }
+
+    private fun LongArray.after(time: Long): Int {
+        var low = 0
+        var high = size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (this[middle] <= time) low = middle + 1 else high = middle
+        }
+        return low
+    }
 
     fun resolve(positionMs: Long, cachedIndex: Int): LyricLineResolution {
         if (begins.isEmpty()) return LyricLineResolution(-1, emptySet(), Long.MAX_VALUE)
 
-        var anchor = cachedIndex
-        if (anchor !in begins.indices || abs(begins[anchor] - positionMs) > CACHE_WALK_LIMIT_MS) {
-            anchor = begins.binarySearch(positionMs).let { hit ->
-                if (hit >= 0) {
-                    var lastEqual = hit
-                    while (lastEqual < begins.lastIndex && begins[lastEqual + 1] == positionMs) lastEqual++
-                    lastEqual
-                } else {
-                    -hit - 2
-                }
-            }
-        } else {
-            while (anchor < begins.lastIndex && begins[anchor + 1] <= positionMs) anchor++
-            while (anchor >= 0 && begins[anchor] > positionMs) anchor--
-        }
+        val anchor = if (cachedIndex in begins.indices && begins[cachedIndex] <= positionMs &&
+            (cachedIndex == begins.lastIndex || begins[cachedIndex + 1] > positionMs)
+        ) cachedIndex else begins.after(positionMs) - 1
 
         val active = LinkedHashSet<Int>()
         val scanStart = (anchor - ACTIVE_SCAN_RADIUS).coerceAtLeast(0)
@@ -98,7 +101,7 @@ class LyricLineResolver(entries: List<YosLyricLine>) {
             positionMs >= ends[anchor] && anchor < begins.lastIndex -> anchor + 1
             else -> anchor
         }
-        val boundaryIndex = boundaries.binarySearch(positionMs).let { if (it >= 0) it + 1 else -it - 1 }
+        val boundaryIndex = boundaries.after(positionMs)
         return LyricLineResolution(
             anchorIndex = resolvedAnchor,
             activeIndexes = active,
@@ -107,7 +110,6 @@ class LyricLineResolver(entries: List<YosLyricLine>) {
     }
 
     private companion object {
-        const val CACHE_WALK_LIMIT_MS = 15_000L
         const val ACTIVE_SCAN_RADIUS = 8
     }
 }
@@ -130,30 +132,52 @@ object LyricsController {
         val identity: LyricDocumentIdentity,
         val entries: List<YosLyricLine>,
         val source: LyricSource
-    )
+    ) {
+        // Construct on the parsing worker. Reactivating a prefetched song is O(1).
+        val resolver = LyricLineResolver(entries)
+    }
 
     private val cache = object : LinkedHashMap<String, CachedDocument>(CACHE_LIMIT, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDocument>?): Boolean =
             size > CACHE_LIMIT
     }
     private val lock = Any()
+    private val parserScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val pending = mutableMapOf<LyricSource, Job>()
+    private var cacheEpoch = 0L
+    private var positionRevision = 0L
+    private var latestPositionMs = 0L
 
     @Volatile private var activeTrackKey: String? = null
     @Volatile private var activeDurationMs: Long = 0L
     @Volatile private var activeDocument: CachedDocument? = null
-    @Volatile private var resolver: LyricLineResolver? = null
     @Volatile private var generation: Int = 0
 
     fun activateTrack(trackKey: String?, currentPositionMs: Int = 0, durationMs: Long = 0L) {
-        val changed = trackKey != activeTrackKey || (durationMs > 0 && durationMs != activeDurationMs)
-        activeTrackKey = trackKey
-        if (durationMs > 0) activeDurationMs = durationMs
+        synchronized(lock) {
+            val changed = trackKey != activeTrackKey
+            if (changed) {
+                cancelPending()
+                activeDurationMs = 0L
+            }
+            val cached = trackKey?.let(cache::get) ?: activeDocument.takeUnless { changed }
+            if (changed || (durationMs > 0 && durationMs != activeDurationMs) || cached !== activeDocument) {
+                generation++
+            }
+            activeTrackKey = trackKey
+            if (durationMs > 0) activeDurationMs = durationMs
+            else if (changed) activeDurationMs = cached?.identity?.mediaDurationMs ?: 0L
+            activeDocument = cached
+            positionRevision++
+            latestPositionMs = currentPositionMs.toLong()
+            publish(cached, latestPositionMs, loading = cached == null && trackKey != null)
+        }
+    }
 
-        val cached = synchronized(lock) { trackKey?.let(cache::get) }
-        activeDocument = cached
-        resolver = cached?.entries?.let(::LyricLineResolver)
-        if (changed) generation++
-        publish(cached, currentPositionMs.toLong(), loading = cached == null && trackKey != null)
+    private fun cancelPending() {
+        val jobs = pending.values.toList()
+        pending.clear()
+        jobs.forEach { it.cancel() }
     }
 
     fun isCached(trackKey: String?): Boolean =
@@ -172,27 +196,85 @@ object LyricsController {
         translationText: String? = null
     ): Boolean {
         val content = rawLyrics.takeIf { it.isNotBlank() } ?: return false
-        if (isCached(trackKey)) return true
-        val parsed = runCatching {
-            val parser = YosLrcFactory()
-            parseLyrics(parser, content, translationText)
-        }.getOrElse {
-            return false
+        val epoch = synchronized(lock) {
+            if (cache.containsKey(trackKey)) return true
+            cacheEpoch
         }
-        if (parsed.isEmpty()) return false
-        val normalized = parsed.sortedWith(compareBy<YosLyricLine> { it.startMs }.thenBy { it.endMs })
-        val document = CachedDocument(
-            LyricDocumentIdentity(trackKey, durationMs.coerceAtLeast(0L), identityContent(content, translationText)),
-            normalized,
-            source
-        )
+        val document = parseDocument(trackKey, content, translationText, durationMs, source) ?: return false
         synchronized(lock) {
+            if (epoch != cacheEpoch) return false
             // Another producer may have filled the slot while we were parsing.
             if (cache.containsKey(trackKey)) return true
             cache[trackKey] = document
         }
         return true
     }
+
+    /**
+     * Keep the expensive parse, normalization and timeline construction off the
+     * player callback. Replace only the same source, so a valid lower-priority
+     * fallback can still win if the preferred document fails to parse.
+     */
+    fun submitRawLyricsAsync(
+        trackKey: String?,
+        rawLyrics: String?,
+        currentPositionMs: Int,
+        source: LyricSource,
+        durationMs: Long = activeDurationMs,
+        translationText: String? = null
+    ): Job? {
+        if (trackKey == null || rawLyrics.isNullOrBlank()) return null
+        val job: Job
+        synchronized(lock) {
+            if (trackKey != activeTrackKey || !canReplaceActiveSource(source)) return null
+            val current = activeDocument
+            val revision = positionRevision
+            job = parserScope.launch(start = CoroutineStart.LAZY) {
+                val request = coroutineContext[Job]!!
+                try {
+                    val document = withContext(Dispatchers.Default) {
+                        parseDocument(trackKey, rawLyrics, translationText, durationMs, source, current)
+                    }
+                    synchronized(lock) {
+                        // Job identity also protects A → B → A and clearing the cache
+                        // while a parser that cannot be interrupted is still running.
+                        if (pending[source] !== request || trackKey != activeTrackKey) return@launch
+                        val position = if (positionRevision == revision) currentPositionMs.toLong() else latestPositionMs
+                        if (document == null) {
+                            if (activeDocument == null && pending.size == 1) publish(null, position, loading = false)
+                        } else if (document !== activeDocument && canReplaceActiveSource(source)) {
+                            install(document, position)
+                        }
+                    }
+                } finally {
+                    synchronized(lock) {
+                        if (pending[source] === request) pending.remove(source)
+                    }
+                }
+            }
+            pending.put(source, job)?.cancel()
+        }
+        job.start()
+        return job
+    }
+
+    private fun parseDocument(
+        trackKey: String,
+        content: String,
+        translationText: String?,
+        durationMs: Long,
+        source: LyricSource,
+        current: CachedDocument? = null
+    ): CachedDocument? {
+        val identity = LyricDocumentIdentity(trackKey, durationMs.coerceAtLeast(0L), identityContent(content, translationText))
+        if (current != null && identity == current.identity) return current
+        val entries = runCatching {
+            parseLyrics(YosLrcFactory(), content, translationText)
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        return CachedDocument(identity, entries.sortedWith(lineOrder), source)
+    }
+
+    private val lineOrder = compareBy<YosLyricLine> { it.startMs }.thenBy { it.endMs }
 
     fun submitRawLyrics(
         trackKey: String?,
@@ -205,17 +287,10 @@ object LyricsController {
         val content = rawLyrics?.takeIf { it.isNotBlank() } ?: return false
         if (trackKey == null || trackKey != activeTrackKey) return false
 
-        val identity = LyricDocumentIdentity(trackKey, durationMs.coerceAtLeast(0L), identityContent(content, translationText))
-        if (identity == activeDocument?.identity) return true
         if (!canReplaceActiveSource(source)) return false
-
-        val parsed = runCatching {
-            val parser = YosLrcFactory()
-            parseLyrics(parser, content, translationText)
-        }.getOrElse {
-            return false
-        }
-        return submitDocument(identity, parsed, currentPositionMs, source)
+        val document = parseDocument(trackKey, content, translationText, durationMs, source, activeDocument)
+            ?: return false
+        return submitDocument(document, currentPositionMs)
     }
 
     /** 统一解析入口：可选的独立翻译文本在主文档解析后合并 */
@@ -231,9 +306,10 @@ object LyricsController {
 
     /** 该曲目确认无任何可用歌词源：结束 loading 状态，UI 不再等待歌词 */
     fun submitNone(trackKey: String?, currentPositionMs: Int) {
-        if (trackKey == null || trackKey != activeTrackKey) return
-        if (activeDocument != null) return // 已有缓存文档，早已 settle
-        publish(null, currentPositionMs.toLong(), loading = false)
+        synchronized(lock) {
+            if (trackKey == null || trackKey != activeTrackKey || activeDocument != null || pending.isNotEmpty()) return
+            publish(null, currentPositionMs.toLong(), loading = false)
+        }
     }
 
     fun submitParsedLyrics(
@@ -249,16 +325,14 @@ object LyricsController {
                 append('|').append(line.text).append('|').append(line.translation)
             }
         }
-        return submitDocument(
-            LyricDocumentIdentity(trackKey, activeDurationMs, syntheticContent),
-            entries,
-            currentPositionMs,
-            source
-        )
+        val identity = LyricDocumentIdentity(trackKey, activeDurationMs, syntheticContent)
+        return submitDocument(CachedDocument(identity, entries.sortedWith(lineOrder), source), currentPositionMs)
     }
 
-    fun updatePosition(trackKey: String?, currentPositionMs: Float) {
+    fun updatePosition(trackKey: String?, currentPositionMs: Float): Unit = synchronized(lock) {
         if (trackKey == null || trackKey != activeTrackKey) return
+        latestPositionMs = currentPositionMs.toLong()
+        positionRevision++
         val state = MediaViewModelObject.nowPlayingLyrics.value
         if (state.trackKey != trackKey || state.entries.isEmpty()) return
 
@@ -275,7 +349,7 @@ object LyricsController {
             return
         }
 
-        val resolution = resolver?.resolve(effective, state.currentLineIndex)
+        val resolution = activeDocument?.resolver?.resolve(effective, state.currentLineIndex)
             ?: LyricLineResolution(-1, emptySet(), Long.MAX_VALUE)
         MediaViewModelObject.nowPlayingLyrics.value = state.copy(
             currentLineIndex = resolution.displayIndex,
@@ -288,35 +362,35 @@ object LyricsController {
     fun currentState(): NowPlayingLyricState = MediaViewModelObject.nowPlayingLyrics.value
 
     fun clearCache() {
-        synchronized(lock) { cache.clear() }
-        activeDocument = null
-        resolver = null
-        generation++
-        publish(null, 0L, loading = activeTrackKey != null)
+        synchronized(lock) {
+            cacheEpoch++
+            cancelPending()
+            cache.clear()
+            activeDocument = null
+            generation++
+            publish(null, 0L, loading = activeTrackKey != null)
+        }
     }
 
-    private fun submitDocument(
-        identity: LyricDocumentIdentity,
-        entries: List<YosLyricLine>,
-        currentPositionMs: Int,
-        source: LyricSource
-    ): Boolean {
-        if (identity.mediaUri != activeTrackKey || entries.isEmpty() || !canReplaceActiveSource(source)) return false
-        val normalized = entries.sortedWith(compareBy<YosLyricLine> { it.startMs }.thenBy { it.endMs })
-        val document = CachedDocument(identity, normalized, source)
-        activeDurationMs = identity.mediaDurationMs
+    private fun submitDocument(document: CachedDocument, currentPositionMs: Int): Boolean = synchronized(lock) {
+        if (document.identity.mediaUri != activeTrackKey || !canReplaceActiveSource(document.source)) return false
+        pending.remove(document.source)?.cancel()
+        if (activeDocument !== document) install(document, currentPositionMs.toLong())
+        true
+    }
+
+    private fun install(document: CachedDocument, positionMs: Long) {
+        activeDurationMs = document.identity.mediaDurationMs
         activeDocument = document
-        resolver = LyricLineResolver(normalized)
         generation++
-        synchronized(lock) { cache[identity.mediaUri!!] = document }
-        publish(document, currentPositionMs.toLong(), loading = false)
-        return true
+        cache[document.identity.mediaUri!!] = document
+        publish(document, positionMs, loading = false)
     }
 
     private fun publish(document: CachedDocument?, positionMs: Long, loading: Boolean) {
         val entries = document?.entries.orEmpty()
         val effective = positionMs + effectiveLyricTimingOffsetMs()
-        val resolution = resolver?.resolve(effective, -1)
+        val resolution = document?.resolver?.resolve(effective, -1)
             ?: LyricLineResolution(-1, emptySet(), Long.MAX_VALUE)
         MediaViewModelObject.nowPlayingLyrics.value = NowPlayingLyricState(
             trackKey = activeTrackKey,

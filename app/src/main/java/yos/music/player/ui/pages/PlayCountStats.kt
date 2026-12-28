@@ -18,6 +18,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
@@ -47,10 +49,11 @@ import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.ui.pages.library.LibraryRef
+import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
@@ -83,36 +86,24 @@ internal data class PlayCountSummary(
 )
 
 @Stable
-internal data class CachedPlayCountData(
+internal class CachedPlayCountData(
     val entries: List<SongPlayCountEntry>,
-    val summary: PlayCountSummary,
-    val queue: List<YosMediaItem>
-)
+    val summary: PlayCountSummary
+) {
+    // Materialize the playback list once, only if the user starts this ranking.
+    val queue: List<YosMediaItem> by lazy { entries.map { it.song } }
+}
 
 internal object PlayCountStatsCache {
-    @Volatile
-    private var cache: CachedPlayCountData? = null
+    private class Snapshot(val key: StatsKey, val data: CachedPlayCountData)
 
     @Volatile
-    private var cachedSongsRef: List<YosMediaItem>? = null
+    private var cache: Snapshot? = null
 
-    @Volatile
-    private var cachedSongsSize: Int = -1
+    fun peek(key: StatsKey): CachedPlayCountData? = cache?.takeIf { it.key == key }?.data
 
-    @Volatile
-    private var cachedVersion: Int = Int.MIN_VALUE
-
-    fun peek(songs: List<YosMediaItem>, version: Int): CachedPlayCountData? {
-        return if (
-            cachedVersion == version &&
-            cachedSongsRef === songs &&
-            cachedSongsSize == songs.size
-        ) {
-            cache
-        } else {
-            null
-        }
-    }
+    fun peek(songs: List<YosMediaItem>, version: Int, countVersion: Long = 0L) =
+        peek(StatsKey(songs, version, countVersion))
 
     fun warm(
         songs: List<YosMediaItem>,
@@ -120,34 +111,103 @@ internal object PlayCountStatsCache {
         playCounts: Map<String, Int>,
         durations: Map<String, Long>,
         keyOf: (YosMediaItem) -> String? = { it.uri?.toString() }
-    ): CachedPlayCountData {
-        peek(songs, version)?.let { return it }
-        val entries = buildSongPlayCountRanking(songs, playCounts, durations, keyOf = keyOf)
-        val summary = computePlayCountSummary(songs, playCounts, keyOf = keyOf)
-        val built = CachedPlayCountData(
-            entries = entries,
-            summary = summary,
-            queue = entries.map { it.song }
-        )
-        cache = built
-        cachedSongsRef = songs
-        cachedSongsSize = songs.size
-        cachedVersion = version
+    ): CachedPlayCountData = checkNotNull(warm(StatsKey(songs, version, 0L), { true }) {
+        rankSongs(songs, playCounts, durations, keyOf)
+    })
+
+    // The UI only peeks. Recheck after acquiring the lock and again after ranking:
+    // a cancelled or superseded request must never evict the latest result.
+    @Synchronized
+    fun warm(
+        key: StatsKey,
+        isCurrent: () -> Boolean,
+        build: () -> CachedPlayCountData
+    ): CachedPlayCountData? {
+        peek(key)?.let { return it }
+        if (!isCurrent()) return null
+        val built = build()
+        if (!isCurrent()) return null
+        cache = Snapshot(key, built)
         return built
     }
 
+    @Synchronized
     fun clear() {
         cache = null
-        cachedSongsRef = null
-        cachedSongsSize = -1
-        cachedVersion = Int.MIN_VALUE
     }
 }
 
-/**
- * Pure JVM-testable ranking builder for the play-count list.
- * Sorts ALL songs deterministically first so search filtering preserves global rank.
- */
+private class RankingCandidate(
+    val song: YosMediaItem,
+    val count: Int,
+    val durationMs: Long,
+    val key: String
+) {
+    val title = song.title.orEmpty().lowercase(Locale.ROOT)
+}
+
+// Avoid boxing numeric keys or lowercasing titles on every comparison.
+private val rankingOrder = Comparator<RankingCandidate> { a, b ->
+    var order = b.count.compareTo(a.count)
+    if (order == 0) order = b.durationMs.compareTo(a.durationMs)
+    if (order == 0) order = a.title.compareTo(b.title)
+    if (order == 0) order = a.key.compareTo(b.key)
+    order
+}
+
+private fun rankSongs(
+    songs: List<YosMediaItem>,
+    playCounts: Map<String, Int>,
+    durations: Map<String, Long>,
+    keyOf: (YosMediaItem) -> String?
+): CachedPlayCountData {
+    val candidates = ArrayList<RankingCandidate>(songs.size)
+    val summary = summarizePlays(songs, playCounts, keyOf) { song, key, count ->
+        val duration = (key?.let(durations::get) ?: 0L).coerceAtLeast(0L)
+        candidates.add(RankingCandidate(song, count, duration, key.orEmpty()))
+    }
+    candidates.sortWith(rankingOrder)
+    val entries = candidates.mapIndexed { index, candidate ->
+        SongPlayCountEntry(index + 1, candidate.song, candidate.count, candidate.durationMs)
+    }
+    return CachedPlayCountData(entries, summary)
+}
+
+internal fun computePlayCountSummary(
+    songs: List<YosMediaItem>,
+    playCounts: Map<String, Int>,
+    keyOf: (YosMediaItem) -> String? = { it.uri?.toString() }
+): PlayCountSummary = summarizePlays(songs, playCounts, keyOf) { _, _, _ -> }
+
+private inline fun summarizePlays(
+    songs: List<YosMediaItem>,
+    playCounts: Map<String, Int>,
+    keyOf: (YosMediaItem) -> String?,
+    accept: (YosMediaItem, String?, Int) -> Unit
+): PlayCountSummary {
+    var playedSongs = 0
+    var totalPlays = 0
+    for (song in songs) {
+        val key = keyOf(song)
+        val count = (key?.let(playCounts::get) ?: 0).coerceAtLeast(0)
+        if (count > 0) {
+            playedSongs++
+            totalPlays += count
+        }
+        accept(song, key, count)
+    }
+    return PlayCountSummary(songs.size, playedSongs, totalPlays)
+}
+
+private fun matchesRanking(entry: SongPlayCountEntry, query: String): Boolean {
+    val song = entry.song
+    // Individual artists are trimmed substrings of the original artist field.
+    return song.title?.contains(query, ignoreCase = true) == true ||
+        song.album?.contains(query, ignoreCase = true) == true ||
+        song.artists?.contains(query, ignoreCase = true) == true
+}
+
+/** Filtering preserves each song's global rank. */
 internal fun buildSongPlayCountRanking(
     songs: List<YosMediaItem>,
     playCounts: Map<String, Int>,
@@ -155,78 +215,9 @@ internal fun buildSongPlayCountRanking(
     query: String = "",
     keyOf: (YosMediaItem) -> String? = { it.uri?.toString() }
 ): List<SongPlayCountEntry> {
-    if (songs.isEmpty()) return emptyList()
-
-    val sorted = songs.asSequence()
-        .map { song ->
-            val key = keyOf(song)
-            val count = (if (key != null) playCounts[key] ?: 0 else 0).coerceAtLeast(0)
-            val durationMs = (if (key != null) durations[key] ?: 0L else 0L).coerceAtLeast(0L)
-            Triple(song, count, durationMs)
-        }
-        .sortedWith(
-            compareByDescending<Triple<YosMediaItem, Int, Long>> { it.second }
-                .thenByDescending { it.third }
-                .thenBy { (it.first.title ?: "").lowercase(Locale.ROOT) }
-                .thenBy { keyOf(it.first) ?: "" }
-        )
-        .mapIndexed { index, (song, count, durationMs) ->
-            SongPlayCountEntry(
-                rank = index + 1,
-                song = song,
-                playCount = count,
-                listenDurationMs = durationMs
-            )
-        }
-
-    val normalizedQuery = query.trim()
-    if (normalizedQuery.isEmpty()) return sorted.toList()
-
-    return sorted.filter { entry ->
-        val song = entry.song
-        (song.title?.contains(normalizedQuery, ignoreCase = true) == true) ||
-            (song.album?.contains(normalizedQuery, ignoreCase = true) == true) ||
-            (song.artistsList?.any { it.contains(normalizedQuery, ignoreCase = true) } == true) ||
-            (song.artists?.contains(normalizedQuery, ignoreCase = true) == true)
-    }.toList()
-}
-
-internal fun computePlayCountSummary(
-    songs: List<YosMediaItem>,
-    playCounts: Map<String, Int>,
-    keyOf: (YosMediaItem) -> String? = { it.uri?.toString() }
-): PlayCountSummary {
-    var playedSongs = 0
-    var totalPlays = 0
-    for (song in songs) {
-        val key = keyOf(song) ?: continue
-        val count = (playCounts[key] ?: 0).coerceAtLeast(0)
-        if (count > 0) {
-            playedSongs++
-            totalPlays += count
-        }
-    }
-    return PlayCountSummary(
-        totalSongs = songs.size,
-        playedSongs = playedSongs,
-        totalPlays = totalPlays
-    )
-}
-
-private fun filterSongPlayCountRanking(
-    fullRanking: List<SongPlayCountEntry>,
-    query: String
-): List<SongPlayCountEntry> {
-    val normalizedQuery = query.trim()
-    if (normalizedQuery.isEmpty()) return fullRanking
-
-    return fullRanking.filter { entry ->
-        val song = entry.song
-        (song.title?.contains(normalizedQuery, ignoreCase = true) == true) ||
-            (song.album?.contains(normalizedQuery, ignoreCase = true) == true) ||
-            (song.artistsList?.any { it.contains(normalizedQuery, ignoreCase = true) } == true) ||
-            (song.artists?.contains(normalizedQuery, ignoreCase = true) == true)
-    }
+    val entries = rankSongs(songs, playCounts, durations, keyOf).entries
+    val text = query.trim()
+    return if (text.isEmpty()) entries else entries.filter { matchesRanking(it, text) }
 }
 
 @Composable
@@ -234,8 +225,8 @@ fun PlayCountStatsPage(
     navController: NavController,
     onBack: () -> Unit
 ) {
-    val songs = MusicLibrary.songs
-    val statsVersion = ListenStatsLibrary.version
+    val stats = currentStatsKey()
+    val noSongs = stats.songs.isEmpty()
     val completedUris by OfflineDownloadManager.completedUris.collectAsState()
     val landscapeEndInset = LocalLandscapeEndInset.current
     val isDark = isFlamingoInDarkMode()
@@ -243,62 +234,30 @@ fun PlayCountStatsPage(
 
     var searchText by rememberSaveable { mutableStateOf("") }
 
-    val cachedHit = PlayCountStatsCache.peek(songs, statsVersion)
-    val dataState by produceState<CachedPlayCountData?>(
-        initialValue = cachedHit,
-        key1 = songs,
-        key2 = songs.size,
-        key3 = statsVersion
-    ) {
-        val hit = PlayCountStatsCache.peek(songs, statsVersion)
-        if (hit != null) {
-            value = hit
-            return@produceState
+    val dataState by produceState(PlayCountStatsCache.peek(stats), stats) {
+        val loaded = PlayCountStatsCache.peek(stats) ?: withContext(Dispatchers.Default) {
+            PlayCountStatsCache.warm(stats, { isActive && stats == currentStatsKey() }) {
+                rankSongs(
+                    stats.songs, MusicLibrary.getPlayCountSnapshot(),
+                    ListenStatsLibrary.getDurationSnapshot()
+                ) { it.uri?.toString() }
+            }
         }
-        value = withContext(Dispatchers.Default) {
-            val counts = MusicLibrary.getPlayCountSnapshot()
-            val durations = ListenStatsLibrary.getDurationSnapshot()
-            PlayCountStatsCache.warm(songs, statsVersion, counts, durations)
-        }
+        if (stats == currentStatsKey()) value = loaded
     }
-
-    val isSearching = searchText.isNotBlank()
-    val filteredResult by produceState<Pair<List<SongPlayCountEntry>, List<YosMediaItem>>>(
-        initialValue = emptyList<SongPlayCountEntry>() to emptyList(),
-        key1 = dataState,
-        key2 = searchText
-    ) {
-        val data = dataState
-        if (!isSearching || data == null) {
-            value = emptyList<SongPlayCountEntry>() to emptyList()
-            return@produceState
-        }
-        value = withContext(Dispatchers.Default) {
-            val matched = filterSongPlayCountRanking(data.entries, query = searchText)
-            matched to matched.map { it.song }
-        }
+    val query = remember { derivedStateOf { searchText.trim() } }
+    val data = dataState
+    val filtered = rememberLibrarySearch(data?.entries.orEmpty(), query, ::matchesRanking)
+    val visible = remember(data, LibraryRef(filtered)) {
+        if (data == null || filtered === data.entries) data else CachedPlayCountData(filtered, data.summary)
     }
-
-    val displayedEntries: List<SongPlayCountEntry>
-    val playQueue: List<YosMediaItem>
-    if (isSearching) {
-        displayedEntries = filteredResult.first
-        playQueue = filteredResult.second
-    } else if (dataState != null) {
-        val data = dataState!!
-        displayedEntries = data.entries
-        playQueue = data.queue
-    } else {
-        displayedEntries = emptyList()
-        playQueue = emptyList()
-    }
-    val summary = dataState?.summary
+    val summary = data?.summary
 
     Title(
         title = stringResource(id = R.string.listen_stats_title),
         onBack = onBack
     ) {
-        if (songs.isEmpty()) {
+        if (noSongs) {
             item("play_count_no_song") {
                 Text(
                     text = stringResource(id = R.string.tip_no_song),
@@ -378,7 +337,8 @@ fun PlayCountStatsPage(
             )
         }
 
-        if (dataState != null && displayedEntries.isEmpty()) {
+        val displayedEntries = visible?.entries.orEmpty()
+        if (visible != null && displayedEntries.isEmpty()) {
             item("play_count_empty_filtered") {
                 Text(
                     text = stringResource(id = R.string.play_count_empty_search),
@@ -390,23 +350,25 @@ fun PlayCountStatsPage(
                     textAlign = TextAlign.Center
                 )
             }
-        } else {
+        } else if (visible != null) {
             itemsIndexed(
                 items = displayedEntries,
-                key = { _, entry -> entry.song.uri?.toString() ?: entry.song.hashCode() },
+                key = { _, entry -> entry.rank },
                 contentType = { _, _ -> "play_count_song" }
             ) { index, entry ->
-                PlayCountSongRow(
-                    entry = entry,
-                    isDownloaded = entry.song.uri?.toString() in completedUris,
-                    navController = navController,
-                    isDark = isDark,
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            MediaController.prepare(entry.song, playQueue)
+                key(entry.song.uri ?: entry.song.mediaId) {
+                    PlayCountSongRow(
+                        entry = entry,
+                        isDownloaded = entry.song.uri?.toString() in completedUris,
+                        navController = navController,
+                        isDark = isDark,
+                        onClick = {
+                            scope.launch(Dispatchers.Default) {
+                                MediaController.prepare(entry.song, visible.queue, queueIndex = index)
+                            }
                         }
-                    }
-                )
+                    )
+                }
                 if (index < displayedEntries.lastIndex) {
                     Spacer(
                         Modifier
@@ -435,7 +397,7 @@ private fun PlayCountSongRow(
     }
     val highlightColor = MaterialTheme.colorScheme.primary
     val normalColor = Color.Black withNight Color.White
-    val subtitleText = remember(entry.song.artistsName, entry.song.album) {
+    val subtitleText = remember(entry.song.artists, entry.song.album) {
         buildString {
             append(entry.song.artistsName ?: defaultArtistsName)
             entry.song.album?.let { append(" · $it") }

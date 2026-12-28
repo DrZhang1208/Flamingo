@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -258,11 +260,12 @@ object SleepTimerManager {
         MediaViewModelObject.isPlaying.value = false
         cancelTimer(context, silent = true)
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-        Handler(Looper.getMainLooper()).post {
-            // 强杀进程不会触发 Service.onDestroy()/onTaskRemoved()，退出前必须同步落盘
-            runCatching { yos.music.player.code.MediaController.mediaControl?.pause() }
+        // A forced exit cannot rely on onDestroy. Finish the writes on the
+        // playback looper without blocking the UI or waiting for a controller round trip.
+        CoroutineScope(PlaybackThread.dispatcher).launch {
+            runCatching { MediaController.livePlayer()?.pause() }
             runCatching { yos.music.player.data.libraries.ListenStatsLibrary.flush() }
-            runCatching { yos.music.player.code.YosPlaybackService.instance?.saveDataSync() }
+            runCatching { YosPlaybackService.instance?.saveDataSync() }
             exitProcessNow()
         }
     }

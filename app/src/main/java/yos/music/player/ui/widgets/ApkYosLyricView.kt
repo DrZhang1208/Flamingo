@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -28,6 +29,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,8 @@ import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.NowPlayingLyricState
 import kotlin.math.abs
+
+private const val MAX_INLINE_LYRIC_LINES = 512
 
 /** Native lyrics page. Parsing belongs to the controller; presentation owns its clock and motion. */
 @Composable
@@ -79,13 +83,23 @@ fun YosLyricView(
     }
     val lyricState = presentationState.value
     val entries = lyricState.entries
-    val renderCache = LocalNativeLyricRenderCache.current
-    val preparedDocument = remember(entries, renderCache) {
-        renderCache?.document ?: PreparedLyricDocument(entries).also { renderCache?.document = it }
-    }
+    val renderCache = LocalNativeLyricRenderCache.current ?: remember { NativeLyricRenderCache() }
+    val preparedDocument = if (entries.size > MAX_INLINE_LYRIC_LINES) {
+        val prepared = remember(entries, renderCache) { mutableStateOf(renderCache.documentFor(entries)) }
+        val ready = prepared.value
+        if (ready == null) {
+            // Large transcripts can take longer than a frame to index on first open.
+            // Keep the pane measured without showing the empty-lyrics message.
+            LaunchedEffect(prepared) { prepared.value = renderCache.prepare(entries) }
+            Box(modifier.fillMaxSize())
+            return
+        }
+        ready
+    } else remember(entries, renderCache) { renderCache.prepareNow(entries) }
     val document = preparedDocument.rows
     val documentLines = preparedDocument.lines
     val followTargets = preparedDocument.followTargets
+    val followTimeline = preparedDocument.followTimeline
     val seekTimeline = preparedDocument.seekTimeline
     val context = LocalContext.current
     val mainColor = Color(uiConfig.mainTextBasicColor)
@@ -110,7 +124,7 @@ fun YosLyricView(
     }
 
     val columnState = remember(lyricState.trackKey, entries) {
-        WavyLyricsColumnState(document.indices.filter { document[it].line.isCountdown }.toSet())
+        WavyLyricsColumnState(preparedDocument.countdownIndexes)
     }
     val pressedRows = remember(columnState) { androidx.compose.runtime.mutableStateMapOf<YosLyricLine, Boolean>() }
     val holdingLyric = renderActive && pressedRows.isNotEmpty()
@@ -133,7 +147,7 @@ fun YosLyricView(
     val seekRevision = remember(lyricState.trackKey) { mutableIntStateOf(0) }
     val previewStateRef = androidx.compose.runtime.rememberUpdatedState(seekPreviewState)
     val isSeekPreview by remember(seekPreviewState) {
-        derivedStateOf { seekPreviewState?.positionMs != null }
+        derivedStateOf(structuralEqualityPolicy()) { seekPreviewState?.positionMs != null }
     }
     val seekToLyric: (Float) -> Unit = seek@{ startMs ->
         if (!interactionAllowed.value) return@seek
@@ -145,7 +159,7 @@ fun YosLyricView(
         // Updating playback first can collapse that slot during measurement,
         // leaving the later follow effect with zero distance to animate.
         val presentationTime = (target + effectiveLyricTimingOffsetMs()).toFloat()
-        followTargets[lyricVisualFollowIndex(entries, presentationTime)]?.let {
+        followTargets[followTimeline.resolve(presentationTime)]?.let {
             columnState.jumpTo(it, animateRows = columnState.waveAnchorIndex >= 0)
         }
         clock.seek(presentationTime, now)
@@ -191,11 +205,11 @@ fun YosLyricView(
                     if (previewPosition != null) {
                         seekTimeline.resolve(previewPosition)?.let(columnState::previewAt)
                     } else if (columnState.isSeekScrollActive) {
-                        followTargets[lyricVisualFollowIndex(entries, position).coerceAtLeast(0)]?.let {
+                        followTargets[followTimeline.resolve(position).coerceAtLeast(0)]?.let {
                             columnState.settleSeekPreviewTo(it, frameTime)
                         }
                     } else if (pressedRows.isEmpty() && abs(position - framePosition.floatValue) > SEEK_BACKWARD_JITTER_MS) {
-                        followTargets[lyricVisualFollowIndex(entries, position)]?.let {
+                        followTargets[followTimeline.resolve(position)]?.let {
                             columnState.jumpTo(it, animateRows = columnState.waveAnchorIndex >= 0)
                         }
                     }
@@ -217,7 +231,7 @@ fun YosLyricView(
         // 预热句柄在文档就绪后才发布，先观察句柄再跟随合成窗口。
         snapshotFlow { state.value }.collectLatest { warmup ->
             if (warmup == null || !renderActive) return@collectLatest
-            var lastRequested = Int.MIN_VALUE
+            var lastRequested = -2
             snapshotFlow {
                 val visible = columnState.visibleIndexes(0f)
                 if (visible.isEmpty()) -1 else if (columnState.isUserScrolling) {
@@ -236,16 +250,20 @@ fun YosLyricView(
                 if (anchor >= 0) {
                     if (abs(anchor - lastRequested) >= 2) {
                         lastRequested = anchor
-                        warmup.requestAround(anchor, radius = 60)
+                        // Up to 33 main rows, leaving room for backing vocals in the 64-entry cache.
+                        warmup.requestAround(anchor, radius = 16)
                     }
-                } else warmup.cancelRequests()
+                } else {
+                    lastRequested = -2
+                    warmup.cancelRequests()
+                }
             }
         }
     }
     // Follow the same frame clock and preroll as the highlight, rather than
     // waiting for the service's later current-line notification.
-    val followIndex by remember(entries, framePosition) {
-        derivedStateOf { lyricVisualFollowIndex(entries, framePosition.floatValue) }
+    val followIndex by remember(followTimeline, framePosition) {
+        derivedStateOf(structuralEqualityPolicy()) { followTimeline.resolve(framePosition.floatValue) }
     }
     val fontFamily = rememberLyricFontFamily()
     val showTranslation = translationLambda()
@@ -293,10 +311,8 @@ fun YosLyricView(
         userScrollEnabled = userScrollEnabled && canInteract,
         renderActive = renderActive,
         animationsEnabled = !isSeekPreview && !columnState.isSeekScrollActive,
-        itemKey = { index ->
-            val line = document[index].line
-            "${lyricState.trackKey}|$index|${line.agent}|${line.startMs}|${line.endMs}|${line.text}"
-        },
+        // key(columnState) already isolates documents. Index keys stay unique even
+        // for duets and avoid rebuilding every line's text on a track change.
         rowSpringParams = { index -> wavySpringParams(documentLines, index) },
         modifier = modifier
             .fillMaxSize()
@@ -315,23 +331,22 @@ fun YosLyricView(
         val line = row.line
         val nextLine = remember(entries, row.sourceIndex) { nextDistinctLyricLine(entries, row.sourceIndex) }
         val nextStart = nextLine?.startMs
+        val endMs = remember(line) { nativeLyricEffectiveEndMs(line) }
+        val hasWordTiming = remember(line) { line.hasWordTiming }
         val lineState by remember(line, row.sourceIndex, followIndex, isSeekPreview, framePosition) {
-            derivedStateOf {
+            derivedStateOf(structuralEqualityPolicy()) {
                 resolveNativeLyricRowState(
                     index = row.sourceIndex,
                     line = line,
                     followIndex = followIndex,
                     positionMs = framePosition.floatValue,
-                    isSeekPreview = isSeekPreview
+                    isSeekPreview = isSeekPreview,
+                    endMs = endMs,
+                    hasWordTiming = hasWordTiming
                 )
             }
         }
         val active = lineState == LineState.Active
-        val displayEnd = maxOf(
-            line.endMs + lyricBoundaryExtraMs(line.tokens),
-            nextStart ?: (line.startMs + LAST_LINE_DURATION_MS),
-            line.startMs + 1f
-        )
         val browsing = isSeekPreview || columnState.isUserScrolling || columnState.isPreviewing || holdingLyric
         val blur = if (browsing || !blurLambda() || !supportsBlur || active) 0f
         else (abs(row.sourceIndex - followIndex) * 2.5f).coerceAtMost(8f)
@@ -350,7 +365,6 @@ fun YosLyricView(
                     seekRevision = seekRevision.intValue,
                     focused = index == followTargets[followIndex],
                     staticText = row.staticText,
-                    displayEnd = displayEnd,
                     blur = blur,
                     browsing = browsing,
                     animationsEnabled = rowAnimationsEnabled,
@@ -380,13 +394,15 @@ fun YosLyricView(
                 line.otherLrcEntries.forEach { background ->
                     val bgHasOwnEnd = background.endMs > background.startMs
                     val bgNextStart = if (bgHasOwnEnd) background.endMs else nextStart
+                    val bgEndMs = remember(background) { nativeLyricEffectiveEndMs(background) }
                     val bgLineState by remember(background, lineState, isSeekPreview, framePosition) {
-                        derivedStateOf {
+                        derivedStateOf(structuralEqualityPolicy()) {
                             resolveNativeBackgroundRowState(
                                 background = background,
                                 parentState = lineState,
                                 positionMs = framePosition.floatValue,
-                                isSeekPreview = isSeekPreview
+                                isSeekPreview = isSeekPreview,
+                                endMs = bgEndMs
                             )
                         }
                     }
@@ -401,7 +417,6 @@ fun YosLyricView(
                         active = bgActive,
                         focused = false,
                         seekRevision = seekRevision.intValue,
-                        displayEnd = maxOf(background.endMs, displayEnd),
                         blur = bgBlur,
                         browsing = browsing,
                         animationsEnabled = rowAnimationsEnabled,
@@ -437,7 +452,6 @@ private fun RenderNativeLyricRow(
     focused: Boolean,
     seekRevision: Int,
     staticText: Boolean = false,
-    displayEnd: Float,
     blur: Float,
     browsing: Boolean,
     animationsEnabled: Boolean,
@@ -476,14 +490,14 @@ private fun RenderNativeLyricRow(
     }
     val liveTimeRef = androidx.compose.runtime.rememberUpdatedState(liveTime)
     val rowTime = remember(renderWindow, lineHighlight) {
-        derivedStateOf {
+        derivedStateOf(structuralEqualityPolicy()) {
             val time = liveTimeRef.value()
             lineHighlight?.renderTime(time, renderWindow) ?: time.coerceIn(renderWindow.first, renderWindow.second)
         }
     }
     NativeLyricRow(
         line = line, tokens = displayTokens, staticText = staticText,
-        active = active, focused = focused, past = lineState == LineState.Past, seekRevision = seekRevision, blur = if (browsing) 0f else committedBlur, nextStart = nextStart, nextIsCountdown = nextIsCountdown,
+        active = active, focused = focused, past = lineState == LineState.Past, seekRevision = seekRevision, blur = { if (browsing) 0f else committedBlur }, nextStart = nextStart, nextIsCountdown = nextIsCountdown,
         animationsEnabled = animationsEnabled,
         seekPreview = seekPreview,
         time = { rowTime.value }, showTranslation = showTranslation, showRomaji = showRomaji,
@@ -493,11 +507,13 @@ private fun RenderNativeLyricRow(
     )
 }
 
-private const val LAST_LINE_DURATION_MS = 4_000f
 internal fun shouldRenderStaticLyric(line: YosLyricLine, documentSize: Int): Boolean {
     if (line.isCountdown) return false
-    val timedWords = line.tokens.count { it.text.isNotBlank() && it.endMs > it.startMs }
-    return timedWords <= 1 && (documentSize == 1 || line.text.length > 160)
+    var timedWords = 0
+    for (token in line.tokens) {
+        if (token.endMs > token.startMs && token.text.isNotBlank() && ++timedWords > 1) return false
+    }
+    return documentSize == 1 || line.text.length > 160
 }
 /**
  * A line whose timeline truly interleaves with the held one — it begins before
@@ -557,14 +573,15 @@ internal fun resolveNativeLyricRowState(
     line: YosLyricLine,
     followIndex: Int,
     positionMs: Float,
-    isSeekPreview: Boolean
+    isSeekPreview: Boolean,
+    endMs: Float = nativeLyricEffectiveEndMs(line),
+    hasWordTiming: Boolean = line.hasWordTiming
 ): LineState {
-    val endMs = nativeLyricEffectiveEndMs(line)
     val active = index == followIndex ||
         (!isSeekPreview && !line.isCountdown && positionMs >= line.startMs && positionMs < endMs)
     return when {
         active -> LineState.Active
-        index < followIndex || (line.hasWordTiming && positionMs >= endMs) -> LineState.Past
+        index < followIndex || (hasWordTiming && positionMs >= endMs) -> LineState.Past
         else -> LineState.Future
     }
 }
@@ -577,9 +594,9 @@ internal fun resolveNativeBackgroundRowState(
     background: YosLyricLine,
     parentState: LineState,
     positionMs: Float,
-    isSeekPreview: Boolean
+    isSeekPreview: Boolean,
+    endMs: Float = nativeLyricEffectiveEndMs(background)
 ): LineState {
-    val endMs = nativeLyricEffectiveEndMs(background)
     if (endMs <= background.startMs) return parentState
     if (isSeekPreview) {
         return when {

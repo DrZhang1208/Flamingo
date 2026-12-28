@@ -174,7 +174,14 @@ fun ShadowImageWithCache(
                 )
             }
         }
-    if (thumbnail != null) {
+    if (url == null) {
+        Image(
+            painter = androidx.compose.ui.res.painterResource(R.drawable.placeholder_music_default_artwork),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = coverModifier
+        )
+    } else if (thumbnail != null) {
         Image(
             bitmap = thumbnail,
             contentDescription = contentDescription,

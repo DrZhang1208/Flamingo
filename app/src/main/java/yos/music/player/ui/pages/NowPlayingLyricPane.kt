@@ -17,7 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import yos.music.player.R
-import yos.music.player.code.MediaController.mediaControl
+import yos.music.player.code.MediaController
 import yos.music.player.code.utils.lrc.YosMediaEvent
 import yos.music.player.code.utils.lrc.YosUIConfig
 import yos.music.player.data.libraries.SettingsLibrary
@@ -69,14 +69,14 @@ internal fun Lyric(
                 YosLyricView(
                     lyricStateLambda = lyricState,
                     liveTimeLambda = {
-                        (mediaControl?.currentPosition ?: 0).toInt()
+                        MediaController.playbackProgress().positionMs.toInt()
                     },
                     userScrollEnabled = userScrollEnabled,
                     interactionEnabled = userScrollEnabled,
                     renderActive = renderActive,
                     mediaEvent = object : YosMediaEvent {
                         override fun onSeek(position: Int) {
-                            mediaControl?.seekTo(position.toLong())
+                            MediaController.commandPlayer()?.seekTo(position.toLong())
                         }
                     },
                     translationLambda = translationLambda,

@@ -12,7 +12,7 @@ import yos.music.player.data.objects.MediaViewModelObject.isPlaying
 object FadeExo {
     private var fadeVolumeAnimator: ValueAnimator? = null
     private var fadeAnimationDuration: Long = 200L
-    @Volatile var targetStatus: Int = 0
+    private var targetStatus: Int = 0
 
     val isFadeRunning: Boolean
         get() = fadeVolumeAnimator?.isRunning == true
@@ -51,7 +51,6 @@ object FadeExo {
     }
 
     fun Player.fadePause() {
-        targetStatus = 0
         setPlaying(0)
         // SessionMediaController -> PlaybackForwardingPlayer.pause() executes the single
         // authoritative fade on ExoPlayer; never start a duplicate controller-side fade.
@@ -59,6 +58,7 @@ object FadeExo {
             this.pause()
             return
         }
+        targetStatus = 0
         if (!yos.music.player.data.libraries.SettingsLibrary.FadePlay || !this.isPlaying || this.volume <= 0.01f) {
             cancelAnimator()
             this.pause()
@@ -72,12 +72,16 @@ object FadeExo {
 
     fun Player.fadePlay() {
         if (mediaItemCount <= 0) {
-            cancelAnimator()
-            targetStatus = 0
+            // Only the ExoPlayer application looper owns the animator. A UI
+            // controller may still be waiting for its first timeline update.
+            if (this is ExoPlayer) {
+                cancelAnimator()
+                targetStatus = 0
+            }
             setPlaying(0)
             return
         }
-        targetStatus = 1
+        if (this is ExoPlayer) targetStatus = 1
         setPlaying(1)
         if (playbackState == Player.STATE_ENDED) {
             seekToDefaultPosition()

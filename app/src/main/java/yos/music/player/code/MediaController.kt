@@ -2,12 +2,14 @@ package yos.music.player.code
 
 import android.content.Context
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.session.MediaController as SessionMediaController
-import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,22 +24,20 @@ import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.code.utils.lrc.chooseLyricCandidate
 import yos.music.player.code.utils.player.FadeExo.fadePlay
 import yos.music.player.code.utils.player.PlaybackProgressSnapshot
+import yos.music.player.code.utils.player.naturalQueueIndex
 import yos.music.player.code.utils.player.optionalPlaybackTask
 import yos.music.player.code.utils.player.playbackProgressSnapshot
 import yos.music.player.code.utils.player.playbackTail
+import yos.music.player.code.utils.player.playbackIndex
+import yos.music.player.code.utils.player.pickUnplayed
 import yos.music.player.code.utils.player.postPlaybackUpdate
-import yos.music.player.code.utils.player.sanitizePersistedPositionMs
+import yos.music.player.code.utils.player.shuffleSource
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
-import yos.music.player.data.libraries.MusicLibrary.toYosMediaItem
-import yos.music.player.data.libraries.PlayListV1
 import yos.music.player.data.libraries.PlayStatus
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.data.libraries.toUriStrings
 import yos.music.player.data.libraries.uri
 import yos.music.player.data.objects.MediaViewModelObject
-import yos.music.player.data.remote.CachedTags
-import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.RemoteTagExtractor
 import yos.music.player.ui.widgets.effects.preloadNowPlayingBackground
 
@@ -47,19 +47,18 @@ object MediaController {
     val mainMusicList: List<YosMediaItem>
         get() = MusicLibrary.songs
 
-    @Stable
-    var playingMusicList = mutableStateOf<List<YosMediaItem>?>(null)
+    // Queue edits always replace the list. Comparing two large queues while
+    // publishing a snapshot must not walk every item on the player thread.
+    val playingMusicList = mutableStateOf<List<YosMediaItem>?>(null, referentialEqualityPolicy())
+    internal val currentQueueIndex = mutableIntStateOf(-1)
 
-    @Stable
+    @Volatile
     var mediaControl: SessionMediaController? = null
 
     @Stable
     var musicPlaying = mutableStateOf<YosMediaItem?>(null)
 
-    @Stable
-    var mediaSession: MediaSession? = null
-
-    @Stable
+    @Volatile
     var appContext: Context? = null
 
     /** 全局 UI 刷新计数器——扫描器/播放回调更新标签/歌词/封面后自增 */
@@ -69,16 +68,17 @@ object MediaController {
     @Stable
     var shuffleEnabled = mutableStateOf(false)
 
-    /** 漫游模式：队列只保留当前一首，下一首由随机算法产生（不重复），禁用上一首。 */
+    /** 漫游中优先播放手工插入的下一首，随后继续随机选曲，禁用上一首。 */
     val wanderMode = mutableStateOf(false)
 
     /** 漫游会话中已播放过的 URI，全部播完后重新开始一轮 */
     private val wanderPlayedUris = mutableSetOf<String>()
 
-    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val controllerScope by lazy { CoroutineScope(SupervisorJob() + PlaybackThread.dispatcher) }
 
     /** 原始播放列表（未打乱），用于关闭随机时恢复自然顺序 */
-    var sourceMusicList: List<YosMediaItem>? = null
+    @Volatile var sourceMusicList: List<YosMediaItem>? = null
+        private set
 
     internal val restoredPlayStatus = mutableStateOf<PlayStatus?>(null)
 
@@ -89,38 +89,37 @@ object MediaController {
         val songs = MusicLibrary.songs
         if (songs.isEmpty()) return null
         currentUri?.let { wanderPlayedUris.add(it) }
-        val candidates = songs.filter { it.uri?.toString() !in wanderPlayedUris }
-        val pool = if (candidates.isEmpty()) {
+        return pickUnplayed(songs) { it.uri?.toString() in wanderPlayedUris } ?: run {
             wanderPlayedUris.clear()
-            songs
-        } else candidates
-        return pool.random()
+            songs.random()
+        }
     }
 
     /** 开始漫游：随机选一首立即播放 */
     suspend fun startWander() {
         prepareMutex.withLock {
-            val songs = MusicLibrary.songs
-            if (songs.isEmpty()) return@withLock
-            wanderMode.value = true
-            wanderPlayedUris.clear()
-            val first = songs.random()
-            first.uri?.toString()?.let { wanderPlayedUris.add(it) }
-            shuffleEnabled.value = false
-            sourceMusicList = listOf(first)
-            val item = first.toMediaItem()
-            withContext(Dispatchers.Main) {
-                playingMusicList.value = listOf(first)
-                mediaControl?.shuffleModeEnabled = false
-                mediaControl?.repeatMode = REPEAT_MODE_OFF
+            val (first, item) = withContext(Dispatchers.Default) {
+                MusicLibrary.songs.randomOrNull()?.let { it to it.toMediaItem() }
+            } ?: return@withLock
+            withContext(PlaybackThread.dispatcher) {
+                val mc = commandPlayer() ?: return@withContext
+                wanderMode.value = true
+                wanderPlayedUris.clear()
+                first.uri?.toString()?.let { wanderPlayedUris.add(it) }
+                shuffleEnabled.value = false
+                sourceMusicList = listOf(first)
+                playingMusicList.value = sourceMusicList
+                currentQueueIndex.intValue = 0
+                mc.shuffleModeEnabled = false
+                mc.repeatMode = REPEAT_MODE_OFF
                 YosPlaybackService.instance?.beginPlayCount(first.uri)
-                mediaControl?.setMediaItems(listOf(item), 0, 0L)
-                mediaControl?.prepare()
-                mediaControl?.fadePlay()
+                mc.setMediaItems(listOf(item), 0, 0L)
+                mc.prepare()
+                mc.fadePlay()
                 musicPlaying.value = first
-                mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
+                YosPlaybackService.instance?.setCustomButtons()
+                syncState()
             }
-            syncState()
         }
     }
 
@@ -130,7 +129,7 @@ object MediaController {
             wanderSkipToNext()
         } else {
             controllerScope.launch {
-                mediaControl?.seekToNextMediaItem()
+                commandPlayer()?.seekToNextMediaItem()
             }
         }
     }
@@ -140,26 +139,63 @@ object MediaController {
         controllerScope.launch {
             prepareMutex.withLock {
                 if (!wanderMode.value) return@withLock
-                val next = pickNextWanderTrack(musicPlaying.value?.uri?.toString()) ?: return@withLock
+                val target = commandPlayer() ?: return@withLock
+                val pending = target.currentMediaItemIndex + 1
+                if (pending in 1 until target.mediaItemCount) {
+                    val next = playingMusicList.value?.getOrNull(pending) ?: return@withLock
+                    seekQueueItem(target, pending, next)
+                    return@withLock
+                }
+                val uri = target.currentMediaItem?.localConfiguration?.uri?.toString()
+                val queue = playingMusicList.value
+                val (next, item) = withContext(Dispatchers.Default) {
+                    queue?.forEach { track -> track.uri?.toString()?.let(wanderPlayedUris::add) }
+                    pickNextWanderTrack(uri)?.let { it to it.toMediaItem() }
+                } ?: return@withLock
+                if (commandPlayer() !== target) return@withLock
                 next.uri?.toString()?.let { wanderPlayedUris.add(it) }
-                val mc = mediaControl ?: return@withLock
                 YosPlaybackService.instance?.beginPlayCount(next.uri)
-                mc.addMediaItem(next.toMediaItem())
-                if (mc.mediaItemCount > 1) mc.removeMediaItem(0)
-                mc.prepare()
-                mc.fadePlay()
-                playingMusicList.value = listOf(next)
+                target.setMediaItem(item)
+                target.prepare()
+                target.fadePlay()
                 sourceMusicList = listOf(next)
+                playingMusicList.value = sourceMusicList
+                currentQueueIndex.intValue = 0
                 musicPlaying.value = next
                 syncState()
             }
         }
     }
 
-    internal fun livePlayer(): Player? =
-        YosPlaybackService.instance?.currentPlayerForUi() ?: mediaControl
+    // The UI owns Media3's controller mirror. Queue mutations and service
+    // callbacks use the authoritative player only from its application looper.
+    internal fun commandPlayer(): Player? = if (PlaybackThread.isCurrent()) {
+        YosPlaybackService.instance?.sessionPlayerForCommands()
+    } else {
+        mediaControl?.takeIf { it.applicationLooper == android.os.Looper.myLooper() && it.isConnected }
+    }
 
-    internal fun isActivelyPlaying(player: Player? = livePlayer()): Boolean =
+    internal fun livePlayer(): Player? = if (PlaybackThread.isCurrent()) {
+        YosPlaybackService.instance?.playerOnPlaybackThread()
+    } else commandPlayer()
+
+    // Main's controller receives a timeline asynchronously. A transition may have
+    // already published the new song on PlaybackThread (including a duplicate URI).
+    internal fun playerForCurrentTrack(song: YosMediaItem? = musicPlaying.value): Player? {
+        if (song == null) return null
+        val player = livePlayer() ?: return null
+        val index = currentQueueIndex.intValue
+        if (index >= 0 && player.currentMediaItemIndex != index) return null
+        val item = player.currentMediaItem ?: return null
+        val uri = item.localConfiguration?.uri
+        return when {
+            uri != null && uri != song.uri -> null
+            item.mediaId != (song.mediaId ?: song.uri?.toString()) -> null
+            else -> player
+        }
+    }
+
+    internal fun isActivelyPlaying(player: Player?): Boolean =
         player?.isPlaying == true && YosPlaybackService.instance?.isPlaybackStalled != true
 
     internal fun playbackProgress(
@@ -167,9 +203,12 @@ object MediaController {
         bufferedFraction: Double? = null,
         sampledPositionMs: Long? = null
     ): PlaybackProgressSnapshot {
-        val live = livePlayer()?.takeIf { it.currentMediaItem != null }
         val song = musicPlaying.value
-        val restored = restoredPlayStatus.value?.takeIf { it.music?.uri == song?.uri }
+        val live = playerForCurrentTrack(song)
+        val restored = restoredPlayStatus.value?.takeIf {
+            it.music?.uri == song?.uri && (currentQueueIndex.intValue < 0 ||
+                it.queueIndex == null || it.queueIndex == currentQueueIndex.intValue)
+        }
         val duration = live?.duration?.takeIf { it > 0L } ?: song?.duration ?: 0L
         val bufferedMs = when {
             bufferKey == null || bufferKey != song?.uri?.toString() -> null
@@ -177,7 +216,7 @@ object MediaController {
             else -> live?.bufferedPosition
         }
         return playbackProgressSnapshot(
-            sampledPositionMs ?: live?.currentPosition, duration, restored?.position ?: 0L, song?.duration ?: 0L,
+            live?.let { sampledPositionMs ?: it.currentPosition }, duration, restored?.position ?: 0L, song?.duration ?: 0L,
             playerBufferedPositionMs = bufferedMs
         )
     }
@@ -190,142 +229,173 @@ object MediaController {
         repeatMode: Int = REPEAT_MODE_ALL,
         play: Boolean = true,
         sourceList: List<YosMediaItem>? = null,
-        restoredPlayCounted: Boolean? = null
-    ) {
+        restoredPlayCounted: Boolean? = null,
+        queueIndex: Int? = null,
+        restoredWander: Boolean = false,
+        restoreOwner: YosPlaybackService? = null
+    ) = withContext(PlaybackThread.dispatcher) {
         prepareMutex.withLock {
-            if (!play && withContext(Dispatchers.Main) { (mediaControl?.mediaItemCount ?: 0) > 0 }) return@withLock
-            wanderMode.value = false
+            if (restoreOwner != null && YosPlaybackService.instance !== restoreOwner) return@withLock
+            val target = commandPlayer() ?: return@withLock
+            if (!play && target.mediaItemCount > 0) return@withLock
+            val currentQueue = playingMusicList.value
+            val canSeek = play && !wanderMode.value && shuffleModeEnabled == shuffleEnabled.value &&
+                target.mediaItemCount == thisMusicList.size && thisMusicList.isNotEmpty()
+            if (canSeek) {
+                val index = if (thisMusicList === currentQueue && queueIndex != null &&
+                    queueIndex in thisMusicList.indices && thisMusicList[queueIndex].uri == music.uri
+                ) queueIndex else withContext(Dispatchers.Default) {
+                    if (thisMusicList == currentQueue) {
+                        playbackIndex(thisMusicList, queueIndex, music.uri) { it.uri }
+                    } else -1
+                }
+                if (index >= 0 && commandPlayer() === target) {
+                    seekQueueItem(target, index, music)
+                    return@withLock
+                }
+            }
+            // No player or shared UI state is mutated during queue construction.
+            val (queue, index, items, original) = withContext(Dispatchers.Default) {
+                val ordered = if (shuffleModeEnabled && play) {
+                    listOf(music) + playbackTail(thisMusicList, null, music.uri, true, queueIndex) { it.uri }
+                } else thisMusicList
+                val start = playbackIndex(ordered, if (play && shuffleModeEnabled) 0 else queueIndex, music.uri) { it.uri }
+                val selected = if (start < 0) listOf(music) else ordered
+                val source = when {
+                    !play -> sourceList ?: selected
+                    shuffleModeEnabled && queueIndex != null && thisMusicList.getOrNull(queueIndex)?.uri == music.uri ->
+                        shuffleSource(thisMusicList, queueIndex) { it.uri }
+                    else -> thisMusicList
+                }
+                val initial = start.coerceAtLeast(0)
+                val mediaItems = selected.mapIndexed { i, song ->
+                    song.toMediaItem(loadRemoteTags = i == initial)
+                }
+                PreparedQueue(selected, initial, mediaItems, source)
+            }
+            if (commandPlayer() !== target || (!play && target.mediaItemCount > 0)) return@withLock
+            if (play) restoredPlayStatus.value = null
+            wanderMode.value = !play && restoredWander
+            if (wanderMode.value) wanderPlayedUris.clear()
             shuffleEnabled.value = shuffleModeEnabled
+            sourceMusicList = original
+            playingMusicList.value = queue
+            currentQueueIndex.intValue = index
+            target.shuffleModeEnabled = false
+            YosPlaybackService.instance?.beginPlayCount(
+                music.uri, position, if (play) false else restoredPlayCounted
+            )
+            target.setMediaItems(items, index, position)
+            target.prepare()
+            musicPlaying.value = music
+            if (!play) {
+                MediaViewModelObject.isPlaying.value = false
+                refresh(music)
+            }
+            target.repeatMode = repeatMode
+            YosPlaybackService.instance?.setCustomButtons()
+            if (play) target.fadePlay()
+            syncState()
+        }
+    }
 
-            if (!play || thisMusicList != playingMusicList.value) {
-                val playbackList: List<YosMediaItem>
-                val actualSourceList: List<YosMediaItem>
+    private data class PreparedQueue(
+        val songs: List<YosMediaItem>,
+        val index: Int,
+        val items: List<MediaItem>,
+        val source: List<YosMediaItem>
+    )
 
-                if (!play && sourceList != null) {
-                    actualSourceList = sourceList
-                    playbackList = thisMusicList
-                } else if (shuffleModeEnabled) {
-                    actualSourceList = thisMusicList
-                    val others = thisMusicList.filter { it.uri != music.uri }.shuffled()
-                    playbackList = listOf(music) + others
-                } else {
-                    actualSourceList = thisMusicList
-                    playbackList = thisMusicList
-                }
+    /** A stale row click must not select an unrelated song after a shuffle or edit. */
+    internal fun playQueueItem(index: Int, expected: YosMediaItem) {
+        controllerScope.launch {
+            prepareMutex.withLock {
+                val target = commandPlayer() ?: return@withLock
+                if (playingMusicList.value?.getOrNull(index) !== expected) return@withLock
+                seekQueueItem(target, index, expected)
+            }
+        }
+    }
 
-                sourceMusicList = actualSourceList
+    private fun seekQueueItem(target: Player, index: Int, song: YosMediaItem) {
+        if (index !in 0 until target.mediaItemCount) return
+        restoredPlayStatus.value = null
+        // Selecting the current item again may only emit a seek.
+        YosPlaybackService.instance?.beginPlayCount(song.uri)
+        currentQueueIndex.intValue = index
+        target.seekToDefaultPosition(index)
+        target.fadePlay()
+        YosPlaybackService.instance?.setCustomButtons()
+    }
 
-                val startIndex = if (shuffleModeEnabled && play) {
-                    0
-                } else {
-                    playbackList.indexOfFirst { it.uri == music.uri }.coerceAtLeast(0)
-                }
-
-                val itemList = playbackList.map { it.toMediaItem() }
-
-                withContext(Dispatchers.Main) {
-                    playingMusicList.value = playbackList
-                    mediaControl?.shuffleModeEnabled = false
-                    YosPlaybackService.instance?.beginPlayCount(
-                        music.uri, position, if (play) false else restoredPlayCounted
-                    )
-                    mediaControl?.setMediaItems(itemList, startIndex, position)
-                    mediaControl?.prepare()
-                }
-
-                if (!play) {
-                    withContext(Dispatchers.Main) {
-                        MediaViewModelObject.isPlaying.value = false
-                        musicPlaying.value = music
+    internal fun playNext(music: YosMediaItem, onAdded: () -> Unit) {
+        controllerScope.launch {
+            prepareMutex.withLock {
+                val target = commandPlayer() ?: return@withLock
+                val queue = playingMusicList.value ?: return@withLock
+                val source = sourceMusicList ?: queue
+                while (commandPlayer() === target) {
+                    val index = target.currentMediaItemIndex
+                    val current = queue.getOrNull(index) ?: return@withLock
+                    if (current.uri != target.currentMediaItem?.localConfiguration?.uri) return@withLock
+                    val (updated, ordered, item) = withContext(Dispatchers.Default) {
+                        val next = queue.toMutableList().apply { add(index + 1, music) }
+                        val original = if (source === queue) next else source.toMutableList().apply {
+                            val anchor = naturalQueueIndex(queue, source, index) { it.uri }
+                            add(if (anchor < 0) size else anchor + 1, music)
+                        }
+                        Triple(next, original, music.toMediaItem())
                     }
-                    refresh(music)
-                } else {
-                    withContext(Dispatchers.Main) {
-                        musicPlaying.value = music
-                    }
-                }
-
-                withContext(Dispatchers.Main) {
-                    mediaControl?.repeatMode = repeatMode
-                    mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
-                }
-
-                if (play) {
-                    withContext(Dispatchers.Main) {
-                        mediaControl?.fadePlay()
-                    }
-                }
-
-                syncState()
-            } else {
-                val index = thisMusicList.indexOfFirst { it.uri == music.uri }
-                withContext(Dispatchers.Main) {
-                    val mc = mediaControl
-                    // Selecting the current item again may only emit a seek.
-                    if (mc != null) YosPlaybackService.instance?.beginPlayCount(music.uri)
-                    if (mc != null && index in 0 until mc.mediaItemCount) {
-                        mc.seekToDefaultPosition(index)
-                        mc.fadePlay()
-                        YosPlaybackService.instance?.setCustomButtons(mc)
-                    } else if (mc != null) {
-                        val itemList = thisMusicList.map { it.toMediaItem() }
-                        val safeIdx = index.coerceAtLeast(0)
-                        mc.setMediaItems(itemList, safeIdx, position)
-                        mc.prepare()
-                        mc.fadePlay()
-                        YosPlaybackService.instance?.setCustomButtons(mc)
-                    }
+                    if (index != target.currentMediaItemIndex) continue
+                    if (commandPlayer() !== target) return@withLock
+                    target.addMediaItem(index + 1, item)
+                    sourceMusicList = ordered
+                    playingMusicList.value = updated
+                    controllerScope.launch(Dispatchers.Main.immediate) { onAdded() }
+                    syncState()
+                    break
                 }
             }
         }
     }
 
-    suspend fun syncState() {
-        val service = YosPlaybackService.instance
-        if (service != null) {
-            service.saveDataNow()
-            return
-        }
-        val music = musicPlaying.value ?: return
-        val control = mediaControl ?: return
-        val playlist = playingMusicList.value ?: listOf(music)
-        val (pos, repeat) = withContext(Dispatchers.Main) {
-            val rawPos = control.currentPosition
-            val duration = control.duration.takeIf { it > 0L } ?: music.duration
-            val safePos = sanitizePersistedPositionMs(
-                rawPos, duration, control.playbackState
-            )
-            safePos to control.repeatMode
-        }
-        val shuffle = shuffleEnabled.value
-        val mainUris = mainMusicList.toUriStrings()
-        val srcList = sourceMusicList
-        withContext(Dispatchers.IO) {
-            MusicLibrary.updatePlayStatus(PlayStatus(music, pos, shuffle, repeat))
-            MusicLibrary.updatePlayList(PlayListV1(mainUris, playlist, srcList))
-        }
+    private fun syncState() {
+        YosPlaybackService.instance?.saveDataNow()
     }
 
     fun toggleShuffle() {
         controllerScope.launch {
             prepareMutex.withLock {
                 if (wanderMode.value) return@withLock
-                val mc = mediaControl ?: return@withLock
-                if (!mc.isConnected) return@withLock
-                val actual = mc.currentMediaItem ?: return@withLock
-                val uri = actual.localConfiguration?.uri ?: return@withLock
+                val target = commandPlayer() ?: return@withLock
                 val queue = playingMusicList.value ?: return@withLock
-                val current = queue.firstOrNull { it.uri == uri } ?: actual.toYosMediaItem()
                 val enabled = !shuffleEnabled.value
-                val tail = playbackTail(queue, sourceMusicList, uri, enabled) { it.uri }
-                val tailItems = tail.map { it.toMediaItem() }
-                val index = mc.currentMediaItemIndex
-                if (index > 0) mc.moveMediaItem(index, 0)
-                if (mc.mediaItemCount > 1) mc.removeMediaItems(1, mc.mediaItemCount)
-                if (tailItems.isNotEmpty()) mc.addMediaItems(1, tailItems)
-                playingMusicList.value = listOf(current) + tail
+                val source = if (enabled) queue else sourceMusicList ?: queue
+                while (true) {
+                    val index = target.currentMediaItemIndex
+                    val current = queue.getOrNull(index) ?: return@withLock
+                    if (current.uri != target.currentMediaItem?.localConfiguration?.uri) return@withLock
+                    val (updated, tailItems, original) = withContext(Dispatchers.Default) {
+                        val preferred = if (enabled) index else naturalQueueIndex(queue, source, index) { it.uri }
+                        val tail = playbackTail(queue, source, current.uri, enabled, preferred) { it.uri }
+                        val next = listOf(current) + tail
+                        val original = if (enabled) shuffleSource(queue, index) { it.uri } else next
+                        Triple(next, tail.map { it.toMediaItem(loadRemoteTags = false) }, original)
+                    }
+                    if (commandPlayer() !== target) return@withLock
+                    // Automatic playback can advance while a large shuffle is prepared.
+                    if (target.currentMediaItemIndex != index) continue
+                    if (index > 0) target.moveMediaItem(index, 0)
+                    if (target.mediaItemCount > 1 || tailItems.isNotEmpty()) {
+                        target.replaceMediaItems(1, target.mediaItemCount, tailItems)
+                    }
+                    sourceMusicList = original
+                    playingMusicList.value = updated
+                    currentQueueIndex.intValue = 0
+                    break
+                }
                 shuffleEnabled.value = enabled
-                YosPlaybackService.instance?.setCustomButtons(mc)
+                YosPlaybackService.instance?.setCustomButtons()
                 optionalPlaybackTask(
                     onFailure = { android.util.Log.e("Flamingo", "随机播放状态保存失败", it) }
                 ) { syncState() }
@@ -337,39 +407,20 @@ object MediaController {
         refresh(mediaItem)
     }
 
+    /** Only the selected, successfully scanned track can update live metadata. */
+    internal fun onTrackScanned(uri: String, result: RemoteTagExtractor.ExtractedResult) {
+        if (musicPlaying.value?.uri?.toString() != uri) return
+        controllerScope.launch { applyExtractedTags(uri, result, updateLibrary = false) }
+    }
+
     /** RemoteRetryManager 回调：应用已提取的标签 */
-    fun applyExtractedTags(
+    internal fun applyExtractedTags(
         uri: String,
-        serverId: String,
-        remotePath: String,
-        result: RemoteTagExtractor.ExtractedResult
+        result: RemoteTagExtractor.ExtractedResult,
+        updateLibrary: Boolean = true
     ) {
         val cur = musicPlaying.value ?: return
-        if (cur.uri?.toString() != uri) return
-        RemoteTagDatabase.put(
-            uri,
-            CachedTags(
-                uri = uri,
-                title = result.title ?: cur.title,
-                artist = result.artist ?: cur.artists,
-                album = result.album ?: cur.album,
-                albumArtist = result.albumArtist ?: cur.albumArtists,
-                genre = result.genre ?: cur.genre,
-                year = result.year ?: cur.releaseYear ?: cur.recordingYear,
-                duration = if ((result.duration ?: 0) > 0) result.duration else null,
-                trackNumber = result.trackNumber ?: cur.trackNumber,
-                discNumber = result.discNumber ?: cur.discNumber,
-                composer = result.composer ?: cur.composer,
-                coverPath = result.coverUri?.toString(),
-                lyrics = result.lyrics,
-                sidecarLyrics = result.sidecarLyrics,
-                translationLyrics = result.translationLyrics,
-                bitrate = AudioMetadataUtils.reliableBitrateKbps(result.bitrate ?: cur.bitrate, cur.fileSize, result.duration ?: cur.duration),
-                sampleRate = result.sampleRate ?: cur.sampleRate,
-                channels = result.channels ?: cur.channels,
-                fileSize = cur.fileSize
-            )
-        )
+        if (cur.uri?.toString() != uri || livePlayer()?.currentMediaItem?.localConfiguration?.uri != cur.uri) return
         val reliableBitrate = AudioMetadataUtils.reliableBitrateKbps(result.bitrate ?: cur.bitrate, cur.fileSize, result.duration ?: cur.duration)
         val newDuration = result.duration
         val u = cur.copy(
@@ -396,22 +447,22 @@ object MediaController {
             MediaViewModelObject.updateNowPlayingBackgroundIfCurrent(u.uri?.toString(), u.thumb)
         }
         if (u.thumb != cur.thumb || u.title != cur.title || u.artists != cur.artists || u.album != cur.album) {
-            val mc = mediaControl
+            val mc = commandPlayer()
             val idx = mc?.currentMediaItemIndex
             if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
                 mc.currentMediaItem?.localConfiguration?.uri == u.uri
             ) {
-                mc.replaceMediaItem(idx, u.toMediaItem())
+                mc.replaceMediaItem(idx, u.toMediaItem(loadRemoteTags = false))
             }
         }
-        MusicLibrary.updateSongInFullList(u)
+        if (updateLibrary) MusicLibrary.postSongUpdate(u)
         uiRefreshTrigger++
         val lyricCandidate = chooseLyricCandidate(result.lyrics, result.sidecarLyrics)
         if (lyricCandidate != null) {
-            LyricsController.submitRawLyrics(
+            LyricsController.submitRawLyricsAsync(
                 trackKey = uri,
                 rawLyrics = lyricCandidate.first,
-                currentPositionMs = mediaControl?.currentPosition?.toInt() ?: 0,
+                currentPositionMs = livePlayer()?.currentPosition?.toInt() ?: 0,
                 source = LyricSource.REMOTE_SCAN,
                 translationText = result.translationLyrics
             )
@@ -424,14 +475,14 @@ object MediaController {
         refreshJob = job
         postPlaybackUpdate(job, { controllerScope.launch { it() } }) {
             val trackKey = music.uri?.toString()
-            val actualKey = mediaControl?.currentMediaItem?.localConfiguration?.uri?.toString()
+            val actualKey = livePlayer()?.currentMediaItem?.localConfiguration?.uri?.toString()
             if (actualKey != null && actualKey != trackKey) return@postPlaybackUpdate
             musicPlaying.value = music
             MediaViewModelObject.setNowPlayingBackground(trackKey, music.thumb)
             appContext?.let {
                 preloadNowPlayingBackground(it, trackKey, music.thumb)
             }
-            LyricsController.activateTrack(trackKey, mediaControl?.currentPosition?.toInt() ?: 0)
+            LyricsController.activateTrack(trackKey, livePlayer()?.currentPosition?.toInt() ?: 0)
         }
     }
 }

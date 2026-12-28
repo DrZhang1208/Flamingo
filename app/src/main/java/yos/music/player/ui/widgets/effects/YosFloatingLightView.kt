@@ -63,7 +63,7 @@ fun YosFloatingLight(
     val trackKey = background.trackKey
     val requestKey = background.requestKey
     val settledFrame = remember {
-        mutableStateOf(requestKey?.let { key -> backgroundAssetCache.peek(key)?.let {
+        mutableStateOf(requestKey?.let { key -> backgroundAssetCache.peek(background.artworkUri.toString())?.let {
             BackgroundRenderFrame.asset(trackKey, key, it)
         } } ?: BackgroundRenderFrame.fallback(trackKey))
     }
@@ -74,11 +74,7 @@ fun YosFloatingLight(
             return@LaunchedEffect
         }
 
-        val result = loadBackgroundAssets(
-            context = context,
-            uri = background.artworkUri,
-            key = requestKey
-        )
+        val result = loadBackgroundAssets(context, background.artworkUri)
 
         if (result != null) {
             settledFrame.value = BackgroundRenderFrame.asset(trackKey, requestKey, result)
@@ -176,7 +172,6 @@ private fun FallbackLayer() {
 }
 
 private data class BackgroundAssets(
-    val key: String? = null,
     val flow: Bitmap,
     val brightnessGain: Float = 0.88f
 )
@@ -187,6 +182,7 @@ private val backgroundAssetScope = CoroutineScope(Dispatchers.Default + Supervis
 private val backgroundAssetCache = BackgroundAssetStore<BackgroundAssets>(16, backgroundAssetScope)
 private val backgroundPreloadLock = Any()
 private var backgroundPreloadJob: Job? = null
+private var backgroundPreloadUri: Uri? = null
 
 /**
  * 切歌后预热动态背景纹理：打开播放页时直接命中缓存，避免现场解码+生成
@@ -195,17 +191,23 @@ private var backgroundPreloadJob: Job? = null
 internal fun preloadNowPlayingBackground(context: Context, trackKey: String?, artworkUri: Uri?) {
     val appContext = context.applicationContext
     synchronized(backgroundPreloadLock) {
+        if (trackKey != null && artworkUri == backgroundPreloadUri && backgroundPreloadJob?.isActive == true) return
         // Also cancel stale preloads when the new item is cached or has no artwork.
         backgroundPreloadJob?.cancel()
         backgroundPreloadJob = null
+        backgroundPreloadUri = artworkUri
         if (trackKey == null || artworkUri == null) return
-        val requestKey = "$trackKey|$artworkUri"
-        if (backgroundAssetCache.peek(requestKey) != null) return
+        if (backgroundAssetCache.peek(artworkUri.toString()) != null) return
         backgroundPreloadJob = backgroundAssetScope.launch {
             kotlinx.coroutines.delay(400)
-            loadBackgroundAssets(appContext, artworkUri, requestKey)
+            loadBackgroundAssets(appContext, artworkUri)
         }
     }
+}
+
+/** Owned by the service's single pending prefetch. Never cancel the current artwork request. */
+internal suspend fun prefetchQueuedBackground(context: Context, artworkUri: Uri) {
+    loadBackgroundAssets(context, artworkUri)
 }
 
 private data class BackgroundRenderFrame(
@@ -232,12 +234,13 @@ private data class BackgroundRenderFrame(
 
 private suspend fun loadBackgroundAssets(
     context: Context,
-    uri: Uri,
-    key: String
+    uri: Uri
 ): BackgroundAssets? {
     val appContext = context.applicationContext
     val targetSize = ARTWORK_TEXTURE_SIZE
-    return backgroundAssetCache.getOrLoad(key) {
+    // Two songs can share one album cover. Keep track identity for animation,
+    // but share the expensive pixel conversion and pending work by asset URI.
+    return backgroundAssetCache.getOrLoad(uri.toString()) {
         val request = ImageRequest.Builder(appContext)
             .data(uri)
             .size(targetSize)
@@ -252,11 +255,11 @@ private suspend fun loadBackgroundAssets(
         if (Build.VERSION.SDK_INT >= 33) {
             val prepared = prepareKawarpTexture(source)
             prepared.bitmap.prepareToDraw()
-            BackgroundAssets(key = key, flow = prepared.bitmap, brightnessGain = prepared.brightnessGain)
+            BackgroundAssets(flow = prepared.bitmap, brightnessGain = prepared.brightnessGain)
         } else {
             val texture = prepareFlowTexture(source)
             texture.prepareToDraw()
-            BackgroundAssets(key = key, flow = texture)
+            BackgroundAssets(flow = texture)
         }
     }
 }
@@ -275,7 +278,7 @@ internal fun rememberFrostedBackdrop(backgroundState: () -> NowPlayingBackground
     LaunchedEffect(requestKey) {
         frosted.value = null
         if (requestKey == null || artworkUri == null) return@LaunchedEffect
-        val assets = loadBackgroundAssets(context, artworkUri, requestKey) ?: return@LaunchedEffect
+        val assets = loadBackgroundAssets(context, artworkUri) ?: return@LaunchedEffect
         val texture = assets.flow
         frosted.value = withContext(Dispatchers.Default) {
             runCatching {

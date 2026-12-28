@@ -77,7 +77,7 @@ private sealed interface LibraryPane {
     data object Albums : LibraryPane
     data object Songs : LibraryPane
     data object Downloads : LibraryPane
-    data class PlaylistSongs(val title: String) : LibraryPane
+    data class PlaylistSongs(val title: String, val id: String?) : LibraryPane
     data class Artist(val name: String) : LibraryPane
     data class Album(val name: String) : LibraryPane
 }
@@ -104,7 +104,7 @@ fun Library(
             when (initialPane) {
                 LibrarySectionPane.Artists -> initialDetail?.let { st.add(LibraryPane.Artist(it)) }
                 LibrarySectionPane.Albums -> initialDetail?.let { st.add(LibraryPane.Album(it)) }
-                LibrarySectionPane.Playlists -> initialDetail?.let { st.add(LibraryPane.PlaylistSongs(it)) }
+                LibrarySectionPane.Playlists -> initialDetail?.let { st.add(LibraryPane.PlaylistSongs(it, LibraryObject.getTargetPlaylistId())) }
                 LibrarySectionPane.Songs, LibrarySectionPane.Downloads -> {}
             }
         }
@@ -210,7 +210,8 @@ private fun LibraryLandscape(
     // 其他入口可能在分栏隐藏时切换全局歌单，不把新歌单挂到旧的详情下。
     val detail = stack.last()
     val targetChanged = detail is LibraryPane.PlaylistSongs &&
-        detail.title != LibraryObject.getTargetListWithTitle().first
+        (detail.title != LibraryObject.getTargetListWithTitle().first ||
+            detail.id != LibraryObject.getTargetPlaylistId())
     if (targetChanged) {
         SideEffect {
             if (stack.last() == detail) stack.removeAt(stack.lastIndex)
@@ -327,9 +328,8 @@ private fun LibraryLandscape(
                 when (pane) {
                     LibraryPane.Playlists -> PlayLists(
                         navController,
-                        onOpenPlaylist = { title, list ->
-                            LibraryObject.setTargetListWithTitle(title, list, LibraryListKind.PLAYLIST)
-                            pushDetail(LibraryPane.PlaylistSongs(title))
+                        onOpenPlaylist = { title, id ->
+                            pushDetail(LibraryPane.PlaylistSongs(title, id))
                         }
                     )
                     LibraryPane.Artists -> LocalArtists(

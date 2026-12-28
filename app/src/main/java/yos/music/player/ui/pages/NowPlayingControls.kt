@@ -88,7 +88,6 @@ import yos.music.player.code.MediaController
 import yos.music.player.ui.widgets.LocalPlaybackFrameSampler
 import yos.music.player.ui.widgets.PlaybackFrameSampler
 import yos.music.player.ui.widgets.PlaybackFrameSample
-import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.PlaybackAudioOutput
 import yos.music.player.code.VolumeChangeReceiver
@@ -99,7 +98,6 @@ import yos.music.player.code.utils.player.FadeExo.fadePlay
 import yos.music.player.code.utils.player.playbackBufferKey
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.FavPlayListLibrary
-import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
@@ -129,6 +127,7 @@ import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.FloatingMenuItem
 import yos.music.player.ui.widgets.basic.FloatingPopupMenu
 import yos.music.player.ui.widgets.basic.PopupTriggerScrollDelayMs
+import yos.music.player.ui.widgets.basic.rememberMenuDownloadRecord
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.liquidglass.LocalLiquidGlassBackdrop
@@ -164,11 +163,7 @@ internal fun ActionButtonsRow(
                         val musicPlaying = musicPlayingLambda()
                         if (musicPlaying != null) {
                             Vibrator.click(context)
-                            if (musicPlaying.let { FavPlayListLibrary.isFavorite(it) }) {
-                                FavPlayListLibrary.removeMusic(musicPlaying)
-                            } else {
-                                FavPlayListLibrary.addMusic(musicPlaying)
-                            }
+                            FavPlayListLibrary.toggle(musicPlaying)
                         }
                     },
                     indication = null,
@@ -256,7 +251,7 @@ internal fun ActionButtonsRow(
         // 浮动菜单弹出
         val music = musicPlayingLambda()
         if (music != null && showMoreMenu.value) {
-            val downloadRecords by OfflineDownloadManager.records.collectAsState()
+            val downloadRecord = rememberMenuDownloadRecord(music)
             val isFav = FavPlayListLibrary.isFavorite(music)
             val sleepLabel = if (yos.music.player.code.SleepTimerManager.isActive.value) {
                 if (yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value &&
@@ -285,13 +280,7 @@ internal fun ActionButtonsRow(
                         label = "下一首播放",
                         icon = Icons.AutoMirrored.Filled.PlaylistPlay,
                         onClick = {
-                            val currentMusic = MediaController.musicPlaying.value ?: return@FloatingMenuItem
-                            val list = MediaController.playingMusicList.value?.toMutableList() ?: return@FloatingMenuItem
-                            val currentIdx = list.indexOfFirst { it.uri == currentMusic.uri }
-                            if (currentIdx >= 0) {
-                                list.add(currentIdx + 1, music)
-                                MediaController.playingMusicList.value = list
-                                MediaController.mediaControl?.addMediaItem(currentIdx + 1, music.toMediaItem())
+                            MediaController.playNext(music) {
                                 Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -302,14 +291,13 @@ internal fun ActionButtonsRow(
                         label = if (isFav) "从喜爱移除" else "添加到喜爱",
                         icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         onClick = {
-                            if (FavPlayListLibrary.isFavorite(music)) FavPlayListLibrary.removeMusic(music)
-                            else FavPlayListLibrary.addMusic(music)
+                            FavPlayListLibrary.toggle(music)
                         }
                     )
                 )
                 yos.music.player.ui.widgets.basic.buildSongDownloadMenuItem(
                     music = music,
-                    record = downloadRecords[music.uri?.toString()],
+                    record = downloadRecord,
                     context = context
                 )?.let { add(it) }
                 add(
@@ -830,7 +818,7 @@ internal fun PlayerControl(
                                         interactionSource = remember { MutableInteractionSource() }
                                     ) {
                                         onSlider()
-                                        val mc = mediaControl
+                                        val mc = MediaController.commandPlayer()
                                         val nowPlaying = isPlayingLambda() || MediaViewModelObject.isBuffering.value
                                         if (nowPlaying) {
                                             if (mc != null) mc.fadePause() else isPlayingOnChanged(false)

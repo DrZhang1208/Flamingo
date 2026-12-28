@@ -1,7 +1,6 @@
 package yos.music.player.ui.pages.library
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,25 +17,19 @@ import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.LocalTransitionWork
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
@@ -47,31 +40,29 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import com.github.promeg.pinyinhelper.Pinyin
+import com.cormor.overscroll.core.OverscrollController
+import com.cormor.overscroll.core.rememberOverscrollController
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
-import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.libraries.FavPlayListLibrary
+import yos.music.player.data.libraries.PlayListLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.data.libraries.artistsList
-import yos.music.player.data.libraries.defaultArtists
-import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.albums.NormalButton
+import yos.music.player.ui.pages.library.playlists.PlaylistCatalog
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import androidx.compose.ui.geometry.Rect
-import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
-import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.ui.widgets.basic.prefetchSongThumbnail
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
@@ -79,8 +70,6 @@ import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
-import yos.music.player.ui.widgets.basic.YosWrapper
-import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 
 /** 各列表来源对应的独立排序偏好：互不共享，改一个不影响其它入口 */
 private fun sortPrefOf(kind: LibraryListKind): Pair<Int, Boolean> = when (kind) {
@@ -121,6 +110,30 @@ private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean)
     }
 }
 
+// Resolve only the active playlist. Reopening a different playlist (even one
+// with the same title) cancels old results and never exposes its removal action.
+@Composable
+internal fun rememberPlaylistSongs(id: String?): List<YosMediaItem>? {
+    if (id == null) return FavPlayListLibrary.favPlayList
+    // Capture the same snapshots in both the effect keys and its remembered lambda.
+    val playlists = LibraryRef(PlayListLibrary.playList)
+    val songs = LibraryRef(MusicLibrary.songs)
+    val rows = remember(id) {
+        mutableStateOf<List<YosMediaItem>?>(null, referentialEqualityPolicy())
+    }
+    LaunchedEffect(id, playlists, songs) {
+        val previous = rows.value
+        rows.value = withContext(Dispatchers.Default) {
+            val target = playlists.source.firstOrNull { it.listID == id }
+            if (target == null || target.songDataList.isEmpty()) return@withContext emptyList()
+            val updated = PlaylistCatalog(songs.source).tracks(target)
+            // Unrelated edits must not restart sorting or search on this playlist.
+            if (updated == previous) previous else updated
+        }
+    }
+    return rows.value
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun NormalMusic(
@@ -128,7 +141,6 @@ fun NormalMusic(
     allSongs: Boolean = false,
     onBack: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     // 捕获首次进入时的标题和列表来源类别，后续 refreshTrigger 变化不改变这两者
     // （类别决定用哪一套独立排序偏好，不随同一次停留在页面内的刷新而改变）
     val pageTitle = if (allSongs) stringResource(R.string.page_library_songs)
@@ -141,24 +153,21 @@ fun NormalMusic(
         /*.statusBarsPadding()*/
     ) {
         val completedUris by OfflineDownloadManager.completedUris.collectAsState()
-        val currentList = if (allSongs) {
-            MusicLibrary.songs
-        } else if (listKind == LibraryListKind.DOWNLOADS) {
-            remember(completedUris) { OfflineDownloadManager.getOfflineMediaItems() }
-        } else {
-            LibraryObject.getTargetListWithTitle().second
+        val playlistId = if (listKind == LibraryListKind.PLAYLIST) LibraryObject.getTargetPlaylistId() else null
+        val currentList = when (listKind) {
+            LibraryListKind.SONGS -> MusicLibrary.songs
+            LibraryListKind.PLAYLIST -> rememberPlaylistSongs(playlistId)
+            LibraryListKind.DOWNLOADS -> OfflineDownloadManager.offlineMediaItems.collectAsState().value
+            else -> LibraryObject.getTargetListWithTitle().second
         }
 
         val searchText = remember("NormalMusic_searchText") {
             mutableStateOf("")
         }
 
-        val showMusic = remember(currentList) {
-            derivedStateOf {
-                currentList.isEmpty()
-            }
-        }
-        if (showMusic.value) {
+        if (currentList == null) {
+            Title(title = pageTitle, onBack = onBack) {}
+        } else if (currentList.isEmpty()) {
             val message = if (listKind == LibraryListKind.DOWNLOADS) {
                 "暂无已下载的离线歌曲"
             } else {
@@ -187,65 +196,15 @@ fun NormalMusic(
                 }
             }
         } else {
-            val trigger = LibraryObject.refreshTrigger.value
             val (sortValue, sortDescending) = sortPrefOf(listKind)
-            // 优先命中进程级排序缓存：返回歌曲页首帧直接渲染有序列表，避免过渡中段重排卡顿
-            val initialSorted = remember(currentList, sortValue, sortDescending) {
-                LibraryIndexCache.peekSortedSongs(currentList, sortValue, sortDescending) ?: currentList
-            }
-            val list: MutableState<List<YosMediaItem>> =
-                remember { mutableStateOf(initialSorted) }
-
-            // 加入排序和搜索关键字作为 key，确保这些变更时立即重新过滤/排序；
-            // 排序偏好按 listKind 各自独立读取，不同入口互不影响
-            LaunchedEffect(trigger, currentList, searchText.value, sortValue, sortDescending) {
-                val currentMusicList = currentList
-                val query = searchText.value
-                if (query.isEmpty()) {
-                    val cached = LibraryIndexCache.peekSortedSongs(currentMusicList, sortValue, sortDescending)
-                    if (cached != null) {
-                        list.value = cached
-                        return@LaunchedEffect
-                    }
-                }
-                val sorted = withContext(Dispatchers.Default) {
-                    val filteredList = if (query.isNotEmpty()) {
-                        currentMusicList.asSequence().filter { song ->
-                            (song.title ?: defaultTitle).contains(query, ignoreCase = true) ||
-                            (song.artistsList ?: defaultArtists).any { it.contains(query, ignoreCase = true) }
-                        }.toList()
-                    } else {
-                        currentMusicList
-                    }
-                    filteredList.sortX(sortValue, sortDescending)
-                }
-                if (query.isEmpty()) {
-                    LibraryIndexCache.putSortedSongs(currentMusicList, sortValue, sortDescending, sorted)
-                }
-                list.value = sorted
-            }
-
+            val displayedSongs = rememberDisplayedSongs(currentList, sortValue, sortDescending, searchText)
             val scope = rememberCoroutineScope()
 
             val showSortDialog = remember { mutableStateOf(false) }
-            val showBatchConfirm = remember { mutableStateOf(false) }
             val sortAnchor = remember { mutableStateOf(Rect.Zero) }
             val sortMenuController = rememberFloatingPopupMenuController()
 
-            val hasRemoteSongs = remember(list.value) { list.value.any { it.serverId != null } }
-            val allRemoteDownloaded = remember(list.value, completedUris) {
-                hasRemoteSongs && list.value.all { it.serverId == null || it.uri?.toString() in completedUris }
-            }
-
             Box(Modifier.fillMaxSize()) {
-                if (showBatchConfirm.value) {
-                    val pendingBatch = list.value.filter { it.serverId != null && it.uri?.toString() !in completedUris }
-                    BatchDownloadConfirmDialog(
-                        pendingCount = pendingBatch.size,
-                        onConfirm = { triggerBatchDownloadWithFeedback(pendingBatch, context) },
-                        onDismiss = { showBatchConfirm.value = false }
-                    )
-                }
                 if (showSortDialog.value) {
                     // 「最近播放」额外提供“最近播放时间”选项，「已下载」提供“下载时间”选项
                     val sortOptions = remember(listKind) {
@@ -277,10 +236,11 @@ fun NormalMusic(
                 }
 
                 val listState = rememberTransitionListState()
-                val displayedSongs = list.value
-                PrefetchSongCovers(listState, displayedSongs)
+                val overscrollController = rememberOverscrollController()
+                PrefetchSongCovers(listState, overscrollController, displayedSongs)
                 Title(
                     state = listState,
+                    overscrollController = overscrollController,
                     title = pageTitle, onBack = onBack,
                     rightBarIcon = {
                         if (listKind == LibraryListKind.DOWNLOADS) {
@@ -289,20 +249,8 @@ fun NormalMusic(
                                 onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
                             )
                             Spacer(Modifier.width(8.dp))
-                        } else if (hasRemoteSongs) {
-                            TitleBarIcon(
-                                icon = if (allRemoteDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                onBack = {
-                                    val pendingBatch = list.value.filter { it.serverId != null && it.uri?.toString() !in completedUris }
-                                    if (pendingBatch.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
-                                        showBatchConfirm.value = true
-                                    } else {
-                                        val target = if (pendingBatch.isNotEmpty()) pendingBatch else list.value.filter { it.serverId != null }
-                                        triggerBatchDownloadWithFeedback(target, context)
-                                    }
-                                }
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        } else {
+                            LibraryDownloadButton(displayedSongs, completedUris, addSpacing = true)
                         }
                         TitleBarIcon(
                             modifier = Modifier.floatingPopupMenuTrigger(
@@ -312,7 +260,7 @@ fun NormalMusic(
                                 onOpen = { showSortDialog.value = true },
                                 useInitialPass = true
                             ),
-                            icon = Icons.Rounded.Sort,
+                            icon = Icons.AutoMirrored.Rounded.Sort,
                             onBack = {
                                 showSortDialog.value = true
                             }
@@ -354,13 +302,10 @@ fun NormalMusic(
                                 label = stringResource(id = R.string.normal_button_play),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                val items = list.value
+                                val items = displayedSongs
                                 if (items.isNotEmpty()) {
                                     scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(
-                                            items.first(),
-                                            items
-                                        )
+                                        MediaController.prepare(items.first(), items, queueIndex = 0)
                                     }
                                 }
                             }
@@ -370,14 +315,10 @@ fun NormalMusic(
                                 label = stringResource(id = R.string.normal_button_shuffle),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                val items = list.value
+                                val items = displayedSongs
                                 if (items.isNotEmpty()) {
                                     scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(
-                                            items.random(),
-                                            items,
-                                            shuffleModeEnabled = true
-                                        )
+                                        shuffleLibrarySongs(items)
                                     }
                                 }
                             }
@@ -392,14 +333,11 @@ fun NormalMusic(
                             MusicList(
                                 music,
                                 navController,
-                                showRemoveFromPlaylist = listKind == LibraryListKind.PLAYLIST,
+                                showRemoveFromPlaylist = playlistId != null,
                                 isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                             ) {
                                 scope.launch(Dispatchers.IO) {
-                                    MediaController.prepare(
-                                        music,
-                                        list.value
-                                    )
+                                    MediaController.prepare(music, displayedSongs, queueIndex = index)
                                 }
                             }
 
@@ -425,64 +363,44 @@ fun NormalMusic(
 
 /** Keep one sequential, cancellable prefetch just ahead of the visible song rows. */
 @Composable
-private fun PrefetchSongCovers(state: LazyListState, songs: List<YosMediaItem>) {
+private fun PrefetchSongCovers(
+    state: LazyListState,
+    controller: OverscrollController,
+    songs: List<YosMediaItem>
+) {
     val context = LocalContext.current
     val work = LocalTransitionWork.current
-    LaunchedEffect(state, songs, context, work) {
-        var previousFirst = -1
+    LaunchedEffect(state, controller, LibraryRef(songs), context, work) {
+        var previousFirst: Int? = null
         var backward = false
-        snapshotFlow {
-            if (work?.moving == true) return@snapshotFlow null
+        fun visibleRange(): IntRange? {
             val layout = state.layoutInfo
             // Title adds one trailing navbar item. The number of heading rows varies by orientation.
             val start = layout.totalItemsCount - songs.size - 1
             val visible = layout.visibleItemsInfo
-            if (start < 0 || visible.isEmpty()) null else
-                ((visible.first().index - start)..(visible.last().index - start)) to state.isScrollInProgress
-        }.collectLatest { window ->
-            val (visible, scrolling) = window ?: return@collectLatest
-            if (previousFirst >= 0 && visible.first != previousFirst) backward = visible.first < previousFirst
-            previousFirst = visible.first
-            // A new gesture or transition cancels this batch, including in-flight Coil work.
+            return if (start < 0 || visible.isEmpty()) null else
+                (visible.first().index - start)..(visible.last().index - start)
+        }
+        snapshotFlow {
+            if (work?.moving == true) null else state.isScrollInProgress || controller.isFlingInProgress
+        }.collectLatest { scrolling ->
+            if (scrolling == null) return@collectLatest
             if (!scrolling) repeat(2) { withFrameNanos { } }
-            for (distance in 1..(if (scrolling) 3 else 6)) {
-                if (distance == 3) withFrameNanos { }
-                val index = if (backward) visible.first - distance else visible.last + distance
-                val thumb = songs.getOrNull(index)?.thumb ?: continue
-                prefetchSongThumbnail(context, thumb)
+            // Finish the current thumbnail when rows move, then jump straight to the latest window.
+            // A transition or change of scroll mode can still cancel in-flight Coil work.
+            snapshotFlow { visibleRange() }.conflate().collect { visible ->
+                if (visible == null) return@collect
+                val previous = previousFirst
+                if (previous != null && visible.first != previous) backward = visible.first < previous
+                previousFirst = visible.first
+                for (distance in 1..(if (scrolling) 3 else 6)) {
+                    if (distance == 3) withFrameNanos { }
+                    if (visibleRange() != visible) break
+                    val index = if (backward) visible.first - distance else visible.last + distance
+                    val thumb = songs.getOrNull(index)?.thumb ?: continue
+                    prefetchSongThumbnail(context, thumb)
+                }
             }
         }
     }
-}
-
-private fun List<YosMediaItem>.sortX(sortValue: Int, descending: Boolean): List<YosMediaItem> {
-    // 「保持原始顺序」：不参与字段排序，仅按需整体反转（如「最近播放」默认已是时间倒序，
-    // 反转即改为正序），用于没有可比较字段、顺序本身就是意义所在的列表
-    if (sortValue == SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal) {
-        return if (descending) this.reversed() else this
-    }
-    // Compute each key once. Comparisons must not split artist strings, run
-    // pinyin conversion or acquire the play-count lock repeatedly.
-    val counts = if (sortValue == SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal)
-        MusicLibrary.getPlayCountSnapshot() else emptyMap()
-    val keyed = map { song ->
-        val key = when (sortValue) {
-            SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal -> Pinyin.toPinyin(
-                (song.title ?: defaultTitle).firstOrNull() ?: ' '
-            )
-
-            SettingsLibrary.SongSortEnum.MUSIC_DURATION.ordinal -> song.duration
-            SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> Pinyin.toPinyin(
-                (song.artistsList ?: defaultArtists).firstOrNull()?.firstOrNull() ?: ' '
-            )
-
-            SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal -> song.modifiedDate ?: 0
-            SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal -> song.addDate ?: 0
-            SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> Pinyin.toPinyin((song.album?.firstOrNull()) ?: ' ')
-            SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal -> counts[song.uri?.toString()] ?: 0
-            else -> Pinyin.toPinyin((song.title ?: defaultTitle).firstOrNull() ?: ' ')
-        }.toString()
-        key to song
-    }.sortedBy { it.first }
-    return (if (descending) keyed.asReversed() else keyed).map { it.second }
 }

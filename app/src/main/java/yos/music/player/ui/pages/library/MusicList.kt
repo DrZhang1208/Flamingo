@@ -33,7 +33,7 @@ import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
-import yos.music.player.ui.widgets.basic.songMenuTrigger
+import androidx.compose.foundation.clickable
 import yos.music.player.ui.theme.withNight
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -46,7 +46,7 @@ fun MusicList(
     itemClick: () -> Unit
 ) {
     val isPlaying by remember(music.uri) {
-        derivedStateOf { MediaController.musicPlaying.value?.uri == music.uri }
+        derivedStateOf { music.uri != null && MediaController.musicPlaying.value?.uri == music.uri }
     }
     val highlightColor = MaterialTheme.colorScheme.primary
     val normalColor = Color.Black withNight Color.White
@@ -60,7 +60,7 @@ fun MusicList(
     Row(
         modifier = Modifier
             .height(64.dp).fillMaxWidth()
-            .songMenuTrigger(onClick = itemClick, onLongClick = {})
+            .clickable(onClick = itemClick)
             .padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

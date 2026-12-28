@@ -55,6 +55,49 @@ internal fun DownloadStatus.queueSortRank(): Int = when (this) {
     DownloadStatus.COMPLETED -> 4
 }
 
+// Both views share a flat immutable patch of downloading rows, not a chain of snapshots.
+// A structural change builds fresh bases. Keeping equality local avoids StateFlow scanning
+// the whole library when the active URI happens to be the last record.
+private class RecordSnapshot(
+    private val base: Map<String, DownloadRecord>,
+    private val progress: Map<String, DownloadRecord>
+) : AbstractMap<String, DownloadRecord>() {
+    override val size get() = base.size
+    override fun get(key: String) = progress[key] ?: base[key]
+    override fun containsKey(key: String) = base.containsKey(key)
+    override val keys get() = base.keys
+    override val entries: Set<Map.Entry<String, DownloadRecord>>
+        get() = if (progress.isEmpty()) base.entries else object : AbstractSet<Map.Entry<String, DownloadRecord>>() {
+            override val size get() = base.size
+            override fun iterator() = base.entries.asSequence().map { entry ->
+                progress[entry.key]?.let { java.util.AbstractMap.SimpleImmutableEntry(entry.key, it) } ?: entry
+            }.iterator()
+        }
+
+    override fun equals(other: Any?): Boolean =
+        if (other is RecordSnapshot && base === other.base) progress == other.progress
+        else super.equals(other)
+
+    override fun hashCode() = super.hashCode()
+}
+
+private class PendingSnapshot(
+    private val base: List<DownloadRecord>,
+    private val progress: Map<String, DownloadRecord>
+) : AbstractList<DownloadRecord>(), RandomAccess {
+    override val size get() = base.size
+    override fun get(index: Int): DownloadRecord {
+        val row = base[index]
+        return progress[row.uri] ?: row
+    }
+
+    override fun equals(other: Any?): Boolean =
+        if (other is PendingSnapshot && base === other.base) progress == other.progress
+        else super.equals(other)
+
+    override fun hashCode() = super.hashCode()
+}
+
 class DownloadRepository(
     private val kv: DownloadKeyValueStore,
     val rootDir: File
@@ -72,8 +115,9 @@ class DownloadRepository(
     private val _records = MutableStateFlow<Map<String, DownloadRecord>>(emptyMap())
     val records: StateFlow<Map<String, DownloadRecord>> = _records.asStateFlow()
 
-    private val pendingList = ArrayList<DownloadRecord>()
-    private val pendingIndexByUri = HashMap<String, Int>()
+    private var baseRecords: Map<String, DownloadRecord> = emptyMap()
+    private var basePending: List<DownloadRecord> = emptyList()
+    private var progress: Map<String, DownloadRecord> = emptyMap()
     private val _pendingTasks = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val pendingTasks: StateFlow<List<DownloadRecord>> = _pendingTasks.asStateFlow()
 
@@ -144,7 +188,6 @@ class DownloadRepository(
             if (changed) {
                 persistLocked()
             }
-            rebuildPendingLocked()
             publishLocked(emitCompleted = true, emitSummary = true)
         }
 
@@ -173,39 +216,51 @@ class DownloadRepository(
 
     fun isDownloaded(uri: String?): Boolean = getCompletedFile(uri) != null
 
+    internal fun updateIfCurrent(
+        expected: DownloadRecord,
+        updated: DownloadRecord,
+        persist: Boolean
+    ): Boolean = synchronized(lock) {
+        require(expected.uri == updated.uri)
+        if (recordsMap[expected.uri] !== expected) return@synchronized false
+        upsert(updated, persist)
+        true
+    }
+
+    private fun staysInPosition(old: DownloadRecord, record: DownloadRecord): Boolean {
+        if (record.status != DownloadStatus.DOWNLOADING || old.createdAtMs != record.createdAtMs) return false
+        if (old.status == DownloadStatus.DOWNLOADING) return true
+        if (old.status != DownloadStatus.QUEUED) return false
+        // Only the queue head can become active in place. Re-sort ties to keep insertion order.
+        for (row in _pendingTasks.value) {
+            if (row.status != DownloadStatus.DOWNLOADING) return row.uri == record.uri
+            if (row.createdAtMs >= record.createdAtMs) return false
+        }
+        return false
+    }
+
     fun upsert(record: DownloadRecord, persist: Boolean = true) {
         synchronized(lock) {
             val prev = recordsMap[record.uri]
-            recordsMap[record.uri] = record
-            val prevCompleted = prev?.status == DownloadStatus.COMPLETED && !prev.localAudioPath.isNullOrBlank()
-            val nextCompleted = record.status == DownloadStatus.COMPLETED && !record.localAudioPath.isNullOrBlank()
-            if (nextCompleted) {
-                completedFiles[record.uri] = File(record.localAudioPath!!)
-            } else {
-                completedFiles.remove(record.uri)
+            if (!persist && prev != null && staysInPosition(prev, record)) {
+                if (prev == record) return
+                recordsMap[record.uri] = record
+                progress = if (record == baseRecords[record.uri]) progress - record.uri
+                    else progress + (record.uri to record)
+                _records.value = RecordSnapshot(baseRecords, progress)
+                _pendingTasks.value = PendingSnapshot(basePending, progress)
+                return
             }
+            recordsMap[record.uri] = record
+            val prevCompleted = prev?.isCompleted == true
+            val nextCompleted = updateCompletedFile(record)
             if (persist) {
                 persistLocked()
             }
             val completedChanged = prevCompleted != nextCompleted ||
                 (nextCompleted && prev?.localAudioPath != record.localAudioPath)
-            val summaryChanged = prev?.status != record.status ||
-                (nextCompleted && prev?.totalBytes != record.totalBytes)
-            val isProgressTick = prev != null &&
-                !prev.isCompleted &&
-                !record.isCompleted &&
-                prev.status == record.status
-            if (isProgressTick) {
-                val idx = pendingIndexByUri[record.uri]
-                if (idx != null && idx in pendingList.indices) {
-                    pendingList[idx] = record
-                    _pendingTasks.value = pendingList.toList()
-                } else {
-                    rebuildPendingLocked()
-                }
-            } else {
-                rebuildPendingLocked()
-            }
+            val summaryChanged = prev?.status != record.status || prevCompleted != nextCompleted ||
+                (nextCompleted && prev.totalBytes != record.totalBytes)
             publishLocked(emitCompleted = completedChanged, emitSummary = summaryChanged)
         }
     }
@@ -218,26 +273,31 @@ class DownloadRepository(
             for (record in records) {
                 val prev = recordsMap[record.uri]
                 recordsMap[record.uri] = record
-                val prevCompleted = prev?.status == DownloadStatus.COMPLETED && !prev.localAudioPath.isNullOrBlank()
-                val nextCompleted = record.status == DownloadStatus.COMPLETED && !record.localAudioPath.isNullOrBlank()
-                if (nextCompleted) {
-                    completedFiles[record.uri] = File(record.localAudioPath!!)
-                } else {
-                    completedFiles.remove(record.uri)
-                }
+                val prevCompleted = prev?.isCompleted == true
+                val nextCompleted = updateCompletedFile(record)
                 if (prevCompleted != nextCompleted || (nextCompleted && prev?.localAudioPath != record.localAudioPath)) {
                     completedChanged = true
                 }
-                if (prev?.status != record.status || (nextCompleted && prev?.totalBytes != record.totalBytes)) {
+                if (prev?.status != record.status || prevCompleted != nextCompleted ||
+                    (nextCompleted && prev.totalBytes != record.totalBytes)
+                ) {
                     summaryChanged = true
                 }
             }
             if (persist) {
                 persistLocked()
             }
-            rebuildPendingLocked()
             publishLocked(emitCompleted = completedChanged, emitSummary = summaryChanged)
         }
+    }
+
+    private fun updateCompletedFile(record: DownloadRecord): Boolean {
+        if (record.isCompleted) {
+            completedFiles[record.uri] = File(requireNotNull(record.localAudioPath))
+            return true
+        }
+        completedFiles.remove(record.uri)
+        return false
     }
 
     fun remove(uri: String): DownloadRecord? {
@@ -245,7 +305,6 @@ class DownloadRepository(
             val removed = recordsMap.remove(uri) ?: return@synchronized null
             completedFiles.remove(uri)
             persistLocked()
-            rebuildPendingLocked()
             publishLocked(emitCompleted = true, emitSummary = true)
             removed
         }
@@ -264,7 +323,6 @@ class DownloadRepository(
             }
             if (removed.isNotEmpty()) {
                 persistLocked()
-                rebuildPendingLocked()
                 publishLocked(emitCompleted = true, emitSummary = true)
             }
             removed
@@ -276,9 +334,6 @@ class DownloadRepository(
             val all = recordsMap.values.toList()
             recordsMap.clear()
             completedFiles.clear()
-            pendingList.clear()
-            pendingIndexByUri.clear()
-            _pendingTasks.value = emptyList()
             kv.remove(RECORDS_KEY)
             publishLocked(emitCompleted = true, emitSummary = true)
             all
@@ -311,27 +366,18 @@ class DownloadRepository(
 
     private fun persistLocked() {
         runCatching {
-            kv.putString(RECORDS_KEY, gson.toJson(recordsMap.values.toList()))
+            kv.putString(RECORDS_KEY, gson.toJson(recordsMap.values, listType))
         }
-    }
-
-    private fun rebuildPendingLocked() {
-        pendingList.clear()
-        pendingIndexByUri.clear()
-        for (record in recordsMap.values) {
-            if (!record.isCompleted) {
-                pendingList.add(record)
-            }
-        }
-        pendingList.sortWith(compareBy<DownloadRecord>({ it.status.queueSortRank() }, { it.createdAtMs }))
-        for (i in pendingList.indices) {
-            pendingIndexByUri[pendingList[i].uri] = i
-        }
-        _pendingTasks.value = pendingList.toList()
     }
 
     private fun publishLocked(emitCompleted: Boolean, emitSummary: Boolean) {
-        _records.value = recordsMap.toMap()
+        baseRecords = recordsMap.toMap()
+        basePending = recordsMap.values.filterNotTo(ArrayList()) { it.isCompleted }.apply {
+            sortWith(pendingOrder)
+        }
+        progress = emptyMap()
+        _records.value = RecordSnapshot(baseRecords, progress)
+        _pendingTasks.value = PendingSnapshot(basePending, progress)
         if (emitCompleted) {
             _completedUris.value = completedFiles.keys.toSet()
         }
@@ -342,5 +388,9 @@ class DownloadRepository(
 
     companion object {
         const val RECORDS_KEY = "records_v1"
+        private val pendingOrder = Comparator<DownloadRecord> { a, b ->
+            val rank = a.status.queueSortRank().compareTo(b.status.queueSortRank())
+            if (rank != 0) rank else a.createdAtMs.compareTo(b.createdAtMs)
+        }
     }
 }

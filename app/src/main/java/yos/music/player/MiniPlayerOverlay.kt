@@ -47,6 +47,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -178,6 +180,32 @@ internal class PlayerSheetState(
         get() = screenCorner == 0
 }
 
+/** Recover only a stranded sheet. Let the normal release handler start its velocity-aware spring first. */
+@Composable
+internal fun SettleInterruptedPlayerSheet(
+    progress: Animatable<Float, AnimationVector1D>,
+    dragging: State<Boolean>,
+    animationSpec: AnimationSpec<Float>
+) {
+    LaunchedEffect(progress, dragging, animationSpec) {
+        // Keying the effect on isRunning would cancel the recovery spring as soon as it starts.
+        snapshotFlow {
+            !dragging.value && !progress.isRunning && progress.value > 0f && progress.value < 1f
+        }.collect { stranded ->
+            if (!stranded) return@collect
+            withFrameNanos { }
+            if (dragging.value || progress.isRunning) return@collect
+            val position = progress.value
+            if (position > 0f && position < 1f) {
+                // A new gesture can cancel the animation without stopping the observer.
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    progress.animateTo(if (position < 0.5f) 0f else 1f, animationSpec)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun MiniPlayerOverlay(
     sheetState: PlayerSheetState,
@@ -279,31 +307,19 @@ internal fun MiniPlayerOverlay(
                     LiquidGlassShadow.dockShadows(isDark)
                 }
 
-                var isUserDragging by remember { mutableStateOf(false) }
+                val isUserDragging = remember { mutableStateOf(false) }
 
                 val dragState = rememberDraggableState { delta ->
                     val h = parentHeight.intValue
                     if (h > 0) {
-                        isUserDragging = true
+                        isUserDragging.value = true
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             sheetProgress.snapTo((sheetProgress.value + delta / h).coerceIn(0f, 1f))
                         }
                     }
                 }
 
-                // 兜底保护：若三指截屏、边缘返回手势或弹窗打断导致 ACTION_CANCEL 中途取消拖拽，
-                // 确保松手静止后 sheetProgress 绝不会停留在 0..1 之间的半展开中间态（避免露出底层背景）
-                LaunchedEffect(isUserDragging, sheetProgress.isRunning) {
-                    if (!isUserDragging && !sheetProgress.isRunning) {
-                        val v = sheetProgress.value
-                        if (v > 0f && v < 1f) {
-                            sheetProgress.animateTo(
-                                targetValue = if (v < 0.5f) 0f else 1f,
-                                animationSpec = playerDragSpec
-                            )
-                        }
-                    }
-                }
+                SettleInterruptedPlayerSheet(sheetProgress, isUserDragging, playerDragSpec)
 
                 // 液态玻璃模式：绘制期 GPU 模糊外侧阴影，全程精确追踪展开/收起超椭圆轮廓，
                 // 64px 量化缓存避免每帧重建纹理，p=0..0.55 满强度、0.55..0.90 柔顺淡出
@@ -412,10 +428,10 @@ internal fun MiniPlayerOverlay(
                             orientation = Orientation.Vertical,
                             state = dragState,
                             onDragStarted = {
-                                isUserDragging = true
+                                isUserDragging.value = true
                             },
                             onDragStopped = { velocity ->
-                                isUserDragging = false
+                                isUserDragging.value = false
                                 val h = parentHeight.intValue.coerceAtLeast(1)
                                 val normalizedVelocity = velocity / h
                                 val flingThresholdPx = with(density) { 260.dp.toPx() }
@@ -683,7 +699,7 @@ internal fun MiniPlayerOverlay(
                                                             indication = UnboundedRippleIndication,
                                                             onClick = {
                                                                 Vibrator.click(context)
-                                                                val mc = MediaController.mediaControl
+                                                                val mc = MediaController.commandPlayer()
                                                                 val shouldPause = isPlaying.value || MediaViewModelObject.isBuffering.value
                                                                 if (shouldPause) {
                                                                     if (mc != null) mc.fadePause() else isPlaying.value = false

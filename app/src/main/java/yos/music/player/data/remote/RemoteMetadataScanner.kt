@@ -11,7 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import yos.music.player.data.libraries.MusicLibrary
 import kotlin.coroutines.coroutineContext
 import yos.music.player.data.libraries.YosMediaItem
 
@@ -29,8 +29,15 @@ data class ScanProgress(
 object RemoteMetadataScanner {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val scanJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private val activeScanUrisByServer = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    private class Scan {
+        lateinit var job: Job
+        val removed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        var progress = ScanProgress()
+    }
+
+    // Registry mutations and the currently displayed server change atomically.
+    // Do not hold this lock during I/O or calls into MusicLibrary.
+    private val scans = mutableMapOf<String, Scan>()
 
     private val _scanProgress = MutableStateFlow(ScanProgress())
     val scanProgress: StateFlow<ScanProgress> = _scanProgress
@@ -39,11 +46,14 @@ object RemoteMetadataScanner {
      * 阶段一：快速列举远程目录中的音频文件。
      * 返回带基本文件信息的 YosMediaItem 列表（tagScanStatus = PENDING）。
      */
-    fun quickListAudioFiles(serverId: String, remotePath: String, serverConfig: ServerConfig): List<YosMediaItem> {
-        val files = RemoteServerManager.listAudioFiles(serverId, remotePath)
+    internal fun resourceKey(config: ServerConfig, file: RemoteFile): String =
+        "${RemoteUri.schemeFor(config.type)}://${config.id}/${file.path.trimStart('/')}"
+
+    fun fromFiles(files: List<RemoteFile>, serverConfig: ServerConfig): List<YosMediaItem> {
+        val scheme = RemoteUri.schemeFor(serverConfig.type)
+        val now = System.currentTimeMillis()
         return files.map { rf ->
-            val scheme = RemoteUri.schemeFor(serverConfig.type)
-            val uri = Uri.parse("$scheme://${serverConfig.id}/${rf.path.trimStart('/')}")
+            val uri = Uri.parse(resourceKey(serverConfig, rf))
             val title = rf.name.substringBeforeLast('.')
             val mimeType = inferMimeType(rf.name)
 
@@ -68,7 +78,7 @@ object RemoteMetadataScanner {
                 albumId = null,
                 genreId = null,
                 author = null,
-                addDate = System.currentTimeMillis(),
+                addDate = now,
                 writer = null,
                 compilation = null,
                 composer = null,
@@ -88,10 +98,10 @@ object RemoteMetadataScanner {
     fun startBackgroundScan(
         items: List<YosMediaItem>,
         serverId: String,
-        forceRescan: Boolean = false,
-        onItemUpdated: (YosMediaItem) -> Unit
+        forceRescan: Boolean = false
     ) {
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        val scan = Scan()
+        scan.job = scope.launch(start = CoroutineStart.LAZY) {
             val pending = items.filter {
                 it.tagScanStatus == "PENDING" || RemoteRetryManager.isRecoverable(it.tagScanStatus)
             }
@@ -99,21 +109,32 @@ object RemoteMetadataScanner {
                 items.filter { it.tagScanStatus == "COMPLETE" || it.tagScanStatus == null }
             } else emptyList()
             val toProcess = (pending + completeRetry).distinctBy { it.uri?.toString() }
-            if (toProcess.isEmpty()) return@launch
-
-            activeScanUrisByServer[serverId] = toProcess.mapNotNull { it.uri?.toString() }.toSet()
-            _scanProgress.value = ScanProgress(serverId, toProcess.size, 0, "", true)
-
+            val batch = ArrayList<YosMediaItem>(32)
+            var lastWrite = android.os.SystemClock.elapsedRealtime()
+            fun publish() {
+                if (batch.isEmpty()) return
+                if (scan.removed.isNotEmpty()) batch.removeAll { it.uri?.toString() in scan.removed }
+                MusicLibrary.updateSongsInFullList(batch)
+                batch.clear()
+                lastWrite = android.os.SystemClock.elapsedRealtime()
+            }
             try {
+                if (toProcess.isEmpty()) return@launch
                 for ((i, item) in toProcess.withIndex()) {
                     coroutineContext.ensureActive()
                     val path = item.uri?.path ?: continue
-                    val uri = item.uri?.toString() ?: path
-                    _scanProgress.value = ScanProgress(serverId, toProcess.size, i, item.title ?: path, true)
+                    val uri = item.uri.toString()
+                    if (uri in scan.removed) continue
+                    synchronized(scans) {
+                        if (scans[serverId] !== scan) return@launch
+                        scan.progress = ScanProgress(serverId, toProcess.size, i, item.title ?: path, true)
+                        _scanProgress.value = scan.progress
+                    }
 
                     try {
                         val result = RemoteTagExtractor.extract(serverId, path, uri)
                         coroutineContext.ensureActive()
+                        if (uri in scan.removed) continue
                         val duration = result.duration ?: item.duration
                         val bitrate = yos.music.player.code.AudioMetadataUtils.reliableBitrateKbps(
                             result.bitrate ?: item.bitrate,
@@ -158,62 +179,49 @@ object RemoteMetadataScanner {
                             fileSize = updated.fileSize
                         ))
                         RemoteRetryManager.onBackgroundScanSuccess(uri)
-                        withContext(Dispatchers.Main) {
-                            onItemUpdated(updated)
-                        }
+                        batch.add(updated)
+                        yos.music.player.code.MediaController.onTrackScanned(uri, result)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        coroutineContext.ensureActive()
+                        if (uri in scan.removed) continue
                         val failCount = RemoteRetryManager.onBackgroundScanFailed(uri, serverId, path)
                         val newStatus = if (failCount >= RemoteRetryManager.MAX_BACKGROUND_RETRIES) "FAILED"
                             else RemoteRetryManager.encodeFailStatus(failCount)
                         val failed = item.copy(tagScanStatus = newStatus)
-                        withContext(Dispatchers.Main) {
-                            onItemUpdated(failed)
-                        }
+                        batch.add(failed)
                     }
+                    if (batch.size >= 32 || android.os.SystemClock.elapsedRealtime() - lastWrite >= 750L) publish()
                 }
-
-                _scanProgress.value = ScanProgress(serverId, toProcess.size, toProcess.size, "", false)
+                publish()
             } finally {
-                if (scanJobs[serverId] == coroutineContext[Job]) {
-                    activeScanUrisByServer.remove(serverId)
-                    scanJobs.remove(serverId)
-                }
-                if (scanJobs.isEmpty()) {
-                    _scanProgress.value = ScanProgress()
+                synchronized(scans) {
+                    if (scans[serverId] === scan) removeScan(serverId)
                 }
             }
         }
-        scanJobs.put(serverId, job)?.cancel()
-        job.start()
+        val previous = synchronized(scans) { scans.put(serverId, scan) }
+        previous?.job?.cancel()
+        scan.job.start()
     }
 
-    fun cancelScan() {
-        scanJobs.values.forEach { it.cancel() }
-        scanJobs.clear()
-        activeScanUrisByServer.clear()
-        _scanProgress.value = ScanProgress()
-    }
-
-    fun cancelScanForUris(uris: Collection<String>) {
-        val keys = uris.toSet()
-        if (keys.isEmpty()) return
-        val serversToCancel = activeScanUrisByServer.entries
-            .filter { (_, activeUris) -> activeUris.any { it in keys } }
-            .map { it.key }
-        serversToCancel.forEach(::cancelScanForServer)
-        if (scanJobs.isEmpty()) {
-            _scanProgress.value = ScanProgress()
+    private fun removeScan(serverId: String): Scan? {
+        val removed = scans.remove(serverId)
+        if (_scanProgress.value.serverId == serverId) {
+            _scanProgress.value = scans.values.lastOrNull()?.progress ?: ScanProgress()
         }
+        return removed
+    }
+
+    fun cancelScanForUris(serverId: String, uris: Collection<String>) {
+        if (uris.isEmpty()) return
+        // Detaching one folder should not abandon the other folders on this server.
+        synchronized(scans) { scans[serverId] }?.removed?.addAll(uris)
     }
 
     fun cancelScanForServer(serverId: String) {
-        scanJobs.remove(serverId)?.cancel()
-        activeScanUrisByServer.remove(serverId)
-        if (scanJobs.isEmpty()) {
-            _scanProgress.value = ScanProgress()
-        }
+        synchronized(scans) { removeScan(serverId) }?.job?.cancel()
     }
 
     // --- Helpers ---

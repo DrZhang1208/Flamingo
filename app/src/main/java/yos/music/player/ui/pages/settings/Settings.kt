@@ -57,7 +57,6 @@ import androidx.compose.material3.Text
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.MusicLibrary
@@ -311,12 +310,12 @@ private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
                     Toast.LENGTH_SHORT
                 )
                 toast.show()
-                withContext(Dispatchers.IO) {
-                    MusicLibrary.scanMedia(context)
-                }
+                val scanned = MusicLibrary.scanMedia(context)
                 toast.cancel()
                 val size = MediaController.mainMusicList.size
-                if (size == 0) {
+                if (scanned == null) {
+                    toast = Toast.makeText(context, "媒体库刷新失败", Toast.LENGTH_SHORT)
+                } else if (size == 0) {
                     toast = Toast.makeText(
                         context,
                         R.string.tip_no_song,

@@ -1,121 +1,75 @@
 package yos.music.player.data.libraries
 
 /**
- * Lightweight, thread-safe process cache for precomputed library sort indices.
- *
- * When NavHost pops back to [yos.music.player.ui.pages.library.albums.LocalAlbums],
- * [yos.music.player.ui.pages.library.artists.LocalArtists], or
- * [yos.music.player.ui.pages.library.NormalMusic], Compose recreates their composable
- * state on frame 0 of the pop transition. Peeking this cache gives frame 0 the exact
- * already-sorted list immediately, eliminating blank frames and mid-transition Pinyin
- * re-sort hitches while keeping full background recomputation whenever the song list changes.
+ * Library updates publish new list instances. Keep each source and its result
+ * together so a late worker can evict a hit but never serve another library's rows.
  */
 internal object LibraryIndexCache {
-
-    private data class SongsFingerprint(
-        val identityHash: Int,
-        val size: Int,
-        val firstUri: String?,
-        val lastUri: String?
+    private class Catalog<T, M>(
+        val source: List<YosMediaItem>,
+        val index: LibrarySortIndex<T, M>,
+        val byName: Map<String, T>
     )
 
-    private data class SortedSongsKey(
-        val fingerprint: SongsFingerprint,
-        val sortMode: Int,
-        val descending: Boolean
+    private class SongOrder(
+        val source: List<YosMediaItem>,
+        val mode: Int,
+        val descending: Boolean,
+        val countVersion: Long,
+        val rows: List<YosMediaItem>
     )
 
-    private val lock = Any()
+    @Volatile private var albums: Catalog<AlbumLibraryEntry, AlbumSort>? = null
+    @Volatile private var artists: Catalog<ArtistLibraryEntry, ArtistSort>? = null
+    @Volatile private var order: SongOrder? = null
 
-    @Volatile
-    private var albumFingerprint: SongsFingerprint? = null
-    @Volatile
-    private var albumIndex: LibrarySortIndex<AlbumLibraryEntry, AlbumSort>? = null
+    fun peekAlbumIndex(songs: List<YosMediaItem>) = albums?.takeIf { it.source === songs }?.index
 
-    @Volatile
-    private var artistFingerprint: SongsFingerprint? = null
-    @Volatile
-    private var artistIndex: LibrarySortIndex<ArtistLibraryEntry, ArtistSort>? = null
+    fun peekArtistIndex(songs: List<YosMediaItem>) = artists?.takeIf { it.source === songs }?.index
 
-    @Volatile
-    private var sortedSongsKey: SortedSongsKey? = null
-    @Volatile
-    private var sortedSongsResult: List<YosMediaItem>? = null
+    fun peekAlbums(songs: List<YosMediaItem>) = albums?.takeIf { it.source === songs }?.byName
 
-    private fun fingerprintOf(songs: List<YosMediaItem>): SongsFingerprint =
-        SongsFingerprint(
-            identityHash = System.identityHashCode(songs),
-            size = songs.size,
-            firstUri = songs.firstOrNull()?.uri?.toString(),
-            lastUri = songs.lastOrNull()?.uri?.toString()
-        )
-
-    fun peekAlbumIndex(songs: List<YosMediaItem>): LibrarySortIndex<AlbumLibraryEntry, AlbumSort>? {
-        val fp = fingerprintOf(songs)
-        return if (albumFingerprint == fp) albumIndex else null
-    }
+    fun peekArtists(songs: List<YosMediaItem>) = artists?.takeIf { it.source === songs }?.byName
 
     fun getOrComputeAlbumIndex(songs: List<YosMediaItem>): LibrarySortIndex<AlbumLibraryEntry, AlbumSort> {
-        val fp = fingerprintOf(songs)
-        if (albumFingerprint == fp) {
-            albumIndex?.let { return it }
-        }
-        val computed = LibrarySortIndex(albumLibraryEntries(songs), AlbumSort.entries, ::sortAlbums)
-        synchronized(lock) {
-            albumFingerprint = fp
-            albumIndex = computed
-        }
-        return computed
-    }
-
-    fun peekArtistIndex(songs: List<YosMediaItem>): LibrarySortIndex<ArtistLibraryEntry, ArtistSort>? {
-        val fp = fingerprintOf(songs)
-        return if (artistFingerprint == fp) artistIndex else null
+        peekAlbumIndex(songs)?.let { return it }
+        val entries = albumLibraryEntries(songs)
+        val index = LibrarySortIndex(entries, AlbumSort.entries, ::sortAlbums)
+        albums = Catalog(songs, index, entries.associateBy { it.name })
+        return index
     }
 
     fun getOrComputeArtistIndex(songs: List<YosMediaItem>): LibrarySortIndex<ArtistLibraryEntry, ArtistSort> {
-        val fp = fingerprintOf(songs)
-        if (artistFingerprint == fp) {
-            artistIndex?.let { return it }
-        }
-        val computed = LibrarySortIndex(artistLibraryEntries(songs), ArtistSort.entries, ::sortArtists)
-        synchronized(lock) {
-            artistFingerprint = fp
-            artistIndex = computed
-        }
-        return computed
+        peekArtistIndex(songs)?.let { return it }
+        val entries = artistLibraryEntries(songs)
+        val index = LibrarySortIndex(entries, ArtistSort.entries, ::sortArtists)
+        artists = Catalog(songs, index, entries.associateBy { it.name })
+        return index
     }
 
     fun peekSortedSongs(
         songs: List<YosMediaItem>,
         sortMode: Int,
-        descending: Boolean
-    ): List<YosMediaItem>? {
-        val key = SortedSongsKey(fingerprintOf(songs), sortMode, descending)
-        return if (sortedSongsKey == key) sortedSongsResult else null
-    }
+        descending: Boolean,
+        countVersion: Long = 0
+    ): List<YosMediaItem>? = order?.takeIf {
+        it.source === songs && it.mode == sortMode && it.descending == descending &&
+            it.countVersion == countVersion
+    }?.rows
 
     fun putSortedSongs(
         songs: List<YosMediaItem>,
         sortMode: Int,
         descending: Boolean,
-        sorted: List<YosMediaItem>
+        sorted: List<YosMediaItem>,
+        countVersion: Long = 0
     ) {
-        val key = SortedSongsKey(fingerprintOf(songs), sortMode, descending)
-        synchronized(lock) {
-            sortedSongsKey = key
-            sortedSongsResult = sorted
-        }
+        order = SongOrder(songs, sortMode, descending, countVersion, sorted)
     }
 
     fun clear() {
-        synchronized(lock) {
-            albumFingerprint = null
-            albumIndex = null
-            artistFingerprint = null
-            artistIndex = null
-            sortedSongsKey = null
-            sortedSongsResult = null
-        }
+        albums = null
+        artists = null
+        order = null
     }
 }

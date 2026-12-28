@@ -8,6 +8,9 @@ import android.os.Bundle
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.util.fastMap
 import androidx.media3.common.MediaItem
@@ -18,19 +21,21 @@ import com.google.gson.reflect.TypeToken
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uk.akane.libphonograph.constructor.ItemConstructor
 import uk.akane.libphonograph.reader.Reader
 import uk.akane.libphonograph.reader.ReaderConfiguration
 import uk.akane.libphonograph.reader.ReaderResult
 import yos.music.player.UriTypeAdapter
-import yos.music.player.code.MediaController
+import yos.music.player.code.YosPlaybackService
 import yos.music.player.data.NormalSaver
 import yos.music.player.data.SongListSaver
 import yos.music.player.data.playback.PlaybackPersistence
 import yos.music.player.data.playback.RoomPlaybackPersistence
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.RemoteUri
-import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 @Stable
@@ -57,99 +62,135 @@ object MusicLibrary {
     private fun requirePlaybackPersistence(): PlaybackPersistence =
         playbackPersistence ?: error("MusicLibrary.initPlaybackPersistence(context) must be called first")
 
-    var hideSongs by mutableDataSaverListStateOf(
-        dataSaverInterface = SongListSaver,
-        key = "hide_songs",
-        initialValue = listOf<YosMediaItem>()
-    )
-        private set
+    // ComposeDataSaver decodes lists in the delegate constructor. Keep that work
+    // separate from the playback database, which is needed before the first frame.
+    private object Catalog {
+        var hideSongs by mutableDataSaverListStateOf(
+            dataSaverInterface = SongListSaver,
+            key = "hide_songs",
+            initialValue = listOf<YosMediaItem>()
+        )
 
-    var folders by mutableDataSaverListStateOf(
-        dataSaverInterface = SongListSaver,
-        key = "folders",
-        initialValue = listOf<Folder>()
-    )
-        private set
+        var folders by mutableDataSaverListStateOf(
+            dataSaverInterface = SongListSaver,
+            key = "folders",
+            initialValue = listOf<Folder>()
+        )
 
-    private var hideFoldersSaver by mutableDataSaverListStateOf(
-        dataSaverInterface = NormalSaver, key = "hide_folders", initialValue = listOf<YosStringWrapper>()
-    )
+        var hideFoldersSaver by mutableDataSaverListStateOf(
+            dataSaverInterface = NormalSaver, key = "hide_folders", initialValue = listOf<YosStringWrapper>()
+        )
 
-    val hideFolders: List<String>
-        get() = hideFoldersSaver.map { it.value }
+        val hideFolders: List<String>
+            get() = hideFoldersSaver.map { it.value }
 
-    private var songSaver by mutableDataSaverListStateOf(
-        dataSaverInterface = SongListSaver, key = "songs", initialValue = listOf<YosMediaItem>()
-    )
+        val songStore = SongCatalogStore(MmkvCatalogStorage(), cachedGson)
+        var songs by mutableStateOf(songStore.load(), referentialEqualityPolicy())
+    }
+
+    var hideSongs: List<YosMediaItem>
+        get() = Catalog.hideSongs
+        private set(value) { Catalog.hideSongs = value }
+
+    var folders: List<Folder>
+        get() = Catalog.folders
+        private set(value) { Catalog.folders = value }
+
+    private var hideFoldersSaver: List<YosStringWrapper>
+        get() = Catalog.hideFoldersSaver
+        set(value) { Catalog.hideFoldersSaver = value }
+
+    private val songSaver: List<YosMediaItem> get() = Catalog.songs
+
+    val hideFolders: List<String> get() = Catalog.hideFolders
 
     internal fun getSongSaverRaw(): List<YosMediaItem> = songSaver
-    internal fun setSongSaverRaw(songs: List<YosMediaItem>) {
-        songSaver = songs
+    internal val catalogReadable: Boolean get() = Catalog.songStore.readable
+    internal fun setSongSaverRaw(songs: List<YosMediaItem>): Boolean {
+        val previous = songSaver
+        val committed = Catalog.songStore.replaceIfChanged(previous, songs) ?: return false
+        if (committed === previous) return true
+        Catalog.songs = committed
+        rawIndex = null
+        indexedRows = null
+        pendingMetadata.clear()
+        return true
     }
 
     internal fun setFoldersRaw(nextFolders: List<Folder>) {
         folders = nextFolders
     }
 
-    // 缓存过滤结果，使用版本号避免 O(n) hashCode 计算
-    @Volatile private var songsCacheVersion = -1L
-    @Volatile private var songsCache: List<YosMediaItem> = emptyList()
-    @Volatile private var folderListVersionForCache = -1
-    // 排除 <1 分钟 歌曲的开关会参与过滤，必须纳入缓存 key，
-    // 否则用户在设置里切换后 songs 仍返回旧列表。
-    @Volatile private var excludeShortForCache: Boolean = false
+    private class VisibleLibrary(
+        val source: List<YosMediaItem>,
+        val hidden: List<YosMediaItem>,
+        val hiddenFolders: List<YosStringWrapper>,
+        val folderSource: List<Folder>,
+        val excludeShort: Boolean
+    ) {
+        val items: List<YosMediaItem>
+        val remoteCount: Int
+        val byUri: Map<Uri?, YosMediaItem> by lazy { items.associateBy { it.uri } }
 
-    /** 使 songs 缓存失效，在数据变更时调用 */
-    private fun invalidateSongsCache() { songsCacheVersion = -1L }
-
-    /** 在后台线程预加载 songSaver，避免主线程首次访问时触发 MMKV + Gson 反序列化 */
-    fun preload() {
-        songSaver.hashCode()  // 触发 lazy MMKV 加载 + Gson 反序列化
-        songs.size           // 预热缓存
-        folders.size
-        hideSongs.size
-        hideFolders.size
+        init {
+            val hiddenUris = HashSet<Uri>()
+            hidden.mapNotNullTo(hiddenUris) { it.uri }
+            val missingUri = hidden.filterTo(HashSet()) { it.uri == null }
+            if (hiddenFolders.isNotEmpty()) {
+                val keys = hiddenFolderKeys(hiddenFolders)
+                for (folder in folderSource) {
+                    if (folderVisibilityKey(folder) in keys) folder.songs.mapNotNullTo(hiddenUris) { it.uri }
+                }
+            }
+            var remote = 0
+            var filtered: ArrayList<YosMediaItem>? = null
+            source.forEachIndexed { index, song ->
+                val isHidden = if (song.uri != null) song.uri in hiddenUris else song in missingUri
+                if (isHidden || (excludeShort && song.serverId == null && song.duration < 60_000L)) {
+                    if (filtered == null) filtered = ArrayList(source.subList(0, index))
+                } else {
+                    if (!song.serverId.isNullOrBlank()) remote++
+                    filtered?.add(song)
+                }
+            }
+            items = filtered ?: source
+            remoteCount = remote
+        }
     }
 
-    val songs: List<YosMediaItem>
-        get() = synchronized(this) {
-            val currentSongVersion = songsDataVersion
-            val currentFolderVersion = folderListVersion
-            val excludeShort = SettingsLibrary.EnableExcludeSongsUnderOneMinute
-            if (songsCacheVersion == currentSongVersion &&
-                folderListVersionForCache == currentFolderVersion &&
-                excludeShortForCache == excludeShort
-            ) {
-                return@synchronized songsCache
-            }
+    @Volatile private var visibleCache: VisibleLibrary? = null
 
-            val hiddenUris = lazy {
-                allFolders.filter { isFolderHidden(it) }
-                    .flatMap { it.songs }
-                    .mapNotNull { it.uri }
-                    .toSet()
-            }
-            val hideSongSet = lazy { hideSongs.toSet() }
+    // Read every observable input even on a cache hit. A background warmup must never
+    // leave a screen subscribed only to a stale, non-observable version number.
+    private fun visibleLibrary(): VisibleLibrary {
+        val source = songSaver
+        val hidden = hideSongs
+        val hiddenFolders = hideFoldersSaver
+        val folders = if (hiddenFolders.isEmpty()) emptyList() else allFolders
+        val excludeShort = SettingsLibrary.EnableExcludeSongsUnderOneMinute
+        val cached = visibleCache
+        if (cached != null && cached.source === source && cached.hidden === hidden &&
+            cached.hiddenFolders === hiddenFolders && cached.folderSource === folders &&
+            cached.excludeShort == excludeShort
+        ) return cached
+        return VisibleLibrary(source, hidden, hiddenFolders, folders, excludeShort).also { visibleCache = it }
+    }
 
-            val result = songSaver.filter {
-                it !in hideSongSet.value &&
-                    it.uri !in hiddenUris.value &&
-                    (it.serverId != null || !excludeShort || it.duration >= 60000)
-            }
+    fun preload() {
+        // Hidden remote folders must participate in the very first visible snapshot.
+        rebuildRemoteFolders()
+        visibleLibrary()
+        sortedFolders.size
+        playCountMap.size
+    }
 
-            songsCache = result
-            songsCacheVersion = currentSongVersion
-            folderListVersionForCache = currentFolderVersion
-            excludeShortForCache = excludeShort
-            result
-        }
+    val songs: List<YosMediaItem> get() = visibleLibrary().items
+    val remoteSongCount: Int get() = visibleLibrary().remoteCount
 
-    /** 简单自增版本号，替代 O(n) 的 songSaver.hashCode() */
-    @Volatile private var songsDataVersion = 0L
-
-    internal fun bumpSongsVersion() {
-        songsDataVersion++
-        invalidateSongsCache()
+    // Readers run on workers and may be holding an older, still valid snapshot.
+    internal fun indexSongs(source: List<YosMediaItem>): Map<Uri?, YosMediaItem> {
+        val current = visibleCache
+        return if (current != null && current.items === source) current.byUri else source.associateBy { it.uri }
     }
 
     val artists
@@ -227,9 +268,10 @@ object MusicLibrary {
         )
     }
 
-    fun YosMediaItem.toMediaItem(): MediaItem {
-        // 远程文件：优先从标签数据库加载缓存标签
-        val cachedTags = if (serverId != null) {
+    // A queue already carries library metadata. Only resolve the initial selection
+    // eagerly. Other remote tags (including full lyric documents) load on transition.
+    fun YosMediaItem.toMediaItem(loadRemoteTags: Boolean = true): MediaItem {
+        val cachedTags = if (loadRemoteTags && serverId != null) {
             RemoteTagDatabase.get(this.uri?.toString() ?: "")
         } else null
 
@@ -283,6 +325,9 @@ object MusicLibrary {
     suspend fun updatePlayStatus(playStatus: PlayStatus) =
         requirePlaybackPersistence().savePlayStatus(playStatus)
 
+    internal suspend fun updatePlayback(status: PlayStatus, playlist: PlayListV1?) =
+        requirePlaybackPersistence().savePlayback(status, playlist)
+
     suspend fun loadPlayStatus(): PlayStatus =
         requirePlaybackPersistence().loadPlayStatus()
 
@@ -290,77 +335,143 @@ object MusicLibrary {
         // Gson deserializes numeric values as Double; convert explicitly
         @Suppress("UNCHECKED_CAST")
         val raw = loadData<MutableMap<String, Any>>(playCountKey) ?: mutableMapOf()
-        val converted: MutableMap<String, Int> = raw.mapValues { (_, v) ->
-            (v as? Double)?.toInt() ?: (v as? Int) ?: 0
-        }.toMutableMap()
-        Collections.synchronizedMap(converted)
+        ConcurrentHashMap<String, Int>(raw.size).apply {
+            raw.forEach { (uri, count) -> put(uri, (count as? Number)?.toInt() ?: 0) }
+        }
     }
 
     private val playCountPersistExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "Flamingo-PlayCountIO").apply { isDaemon = true }
     }
 
+    var playCountVersion by mutableLongStateOf(0L)
+        private set
+
     fun incrementPlayCount(uri: Uri?) {
         val key = uri?.toString() ?: return
-        val snapshot = synchronized(playCountMap) {
+        synchronized(playCountMap) {
             playCountMap[key] = (playCountMap[key] ?: 0) + 1
-            playCountMap.toMap()
+            playCountVersion++
         }
+        // A single writer keeps saves ordered. The playback thread only changes one entry.
         playCountPersistExecutor.execute {
-            runCatching { updateData(playCountKey, snapshot) }
+            runCatching { updateData(playCountKey, getPlayCountSnapshot()) }
         }
     }
 
-    fun getPlayCount(uri: Uri?): Int {
-        return uri?.toString()?.let { synchronized(playCountMap) { playCountMap[it] } } ?: 0
-    }
+    fun getPlayCount(uri: Uri?): Int = uri?.let { playCountMap[it.toString()] } ?: 0
 
-    /** 一次性拷贝全部播放次数，供批量统计场景使用，避免逐条加锁 */
-    fun getPlayCountSnapshot(): Map<String, Int> = synchronized(playCountMap) { playCountMap.toMap() }
+    fun getPlayCountSnapshot(): Map<String, Int> = playCountMap.toMap()
 
     // --- 远程服务器配置持久化 ---
 
-    fun saveRemoteServers(json: String) {
-        updateData(remoteServersKey, json)
-    }
+    fun saveRemoteServers(json: String): Boolean =
+        try { updateData(remoteServersKey, json) } catch (_: Exception) { false }
 
     fun loadRemoteServers(): String? {
         return loadData<String>(remoteServersKey)
     }
 
-    fun updateSongSaver(songs: List<YosMediaItem>) {
-        songSaver = songs
-        bumpSongsVersion()
+    fun updateSongSaver(songs: List<YosMediaItem>) = synchronized(this) {
+        setSongSaverRaw(songs)
     }
 
-    /** 直接更新 songSaver 中某首歌，绕过 hideSongs/hideFolders 过滤 */
-    fun updateSongInFullList(updated: YosMediaItem) {
-        // 后台标签扫描回调会高频调用此方法；必须与 mountRemoteFolder / rebuildRemoteFolders
-        // 共用同一把锁，否则 songSaver 的读改写会与挂载/重建竞态。
-        synchronized(this) {
-            val all = songSaver.toMutableList()
-            val i = all.indexOfFirst { it.uri == updated.uri }
-            if (i >= 0) {
-                all[i] = updated
-                songSaver = all
-                bumpSongsVersion()
+    private var rawIndex: Map<String, Int>? = null
+    private var indexedRows: List<YosMediaItem>? = null
+
+    private fun rawSongIndex(all: List<YosMediaItem>): Map<String, Int> {
+        // A Compose reader can hold a snapshot older than the last indexing pass.
+        if (indexedRows === all) rawIndex?.let { return it }
+        val index = HashMap<String, Int>(all.size)
+        // Retain first-match semantics for older libraries with duplicate URIs.
+        for (i in all.indices.reversed()) all[i].uri?.let { index[it.toString()] = i }
+        indexedRows = all
+        rawIndex = index
+        return index
+    }
+
+    private val metadataWriter = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "Flamingo-Metadata").apply { isDaemon = true }
+    }
+
+    // Never wait for a catalogue serialization on the player's application thread.
+    // A newer edit/scan wins over any queued snapshot for the same URI.
+    private class MetadataUpdate(val item: YosMediaItem)
+    private val pendingMetadata = ConcurrentHashMap<Uri, MetadataUpdate>()
+
+    internal fun postSongUpdate(updated: YosMediaItem) {
+        val uri = updated.uri ?: return
+        val request = MetadataUpdate(updated)
+        pendingMetadata[uri] = request
+        metadataWriter.execute {
+            synchronized(this) {
+                if (!pendingMetadata.remove(uri, request)) return@execute
+                applyMetadataLocked(listOf(request.item))
             }
+            visibleLibrary()
         }
     }
 
-    fun updateFolderSongs(serverId: String, folderPath: String, updatedSong: YosMediaItem) {
+    fun updateSongInFullList(updated: YosMediaItem) = updateSongsInFullList(listOf(updated))
+
+    internal fun updateSongsInFullList(updates: List<YosMediaItem>) {
+        if (updates.isEmpty()) return
         synchronized(this) {
-            val normalizedPath = normalizePath(folderPath)
-            val rIdx = remoteFolders.indexOfFirst { it.serverId == serverId && normalizePath(it.path) == normalizedPath }
-            if (rIdx >= 0) {
-                val songs = remoteFolders[rIdx].songs.toMutableList()
-                val sIdx = songs.indexOfFirst { it.uri == updatedSong.uri }
-                if (sIdx >= 0) {
-                    songs[sIdx] = updatedSong
-                    remoteFolders[rIdx] = remoteFolders[rIdx].copy(songs = songs)
-                    folderListVersion++
+            updates.forEach { song -> song.uri?.let(pendingMetadata::remove) }
+            applyMetadataLocked(updates)
+        }
+        visibleLibrary()
+    }
+
+    private fun applyMetadataLocked(updates: List<YosMediaItem>) {
+        val all = songSaver
+        val index = rawSongIndex(all)
+        var copy: MutableList<YosMediaItem>? = null
+        val changedIndices = HashSet<Int>(updates.size)
+        for (song in updates) {
+            val i = index[song.uri?.toString() ?: continue] ?: continue
+            if ((copy ?: all)[i] == song) continue
+            if (copy == null) copy = all.toMutableList()
+            copy[i] = song
+            changedIndices.add(i)
+        }
+        // A failed metadata write keeps the latest values in memory. Even a
+        // duplicate callback must allow the store to retry its dirty snapshot.
+        if (!Catalog.songStore.update(copy ?: all, changedIndices)) {
+            android.util.Log.e("Flamingo", "Could not persist metadata. Retrying on the next update.")
+        }
+        if (copy != null) {
+            Catalog.songs = copy
+            indexedRows = copy // Metadata only, URI positions are unchanged.
+        }
+        if (remoteFolders.isNotEmpty()) {
+            val byFolder = updates.filter { it.serverId != null }.groupBy {
+                it.serverId to normalizePath(it.uri?.path?.substringBeforeLast('/', "").orEmpty())
+            }
+            var changed = false
+            remoteFolders.forEachIndexed { pos, folder ->
+                val batch = byFolder[folder.serverId to normalizePath(folder.path)] ?: return@forEachIndexed
+                val byUri = batch.associateBy { it.uri }
+                var next: MutableList<YosMediaItem>? = null
+                folder.songs.forEachIndexed { i, old ->
+                    val new = byUri[old.uri]
+                    if (new != null && new != old) {
+                        if (next == null) next = folder.songs.toMutableList()
+                        next[i] = new
+                    }
+                }
+                next?.let {
+                    remoteFolders[pos] = folder.copy(songs = it)
+                    changed = true
                 }
             }
+            if (changed) folderListVersion++
+        }
+    }
+
+    internal fun pendingRemoteSongs(serverId: String): List<YosMediaItem> {
+        return songs.filter { it.serverId == serverId &&
+            (it.tagScanStatus == "PENDING" || yos.music.player.data.remote.RemoteRetryManager.isRecoverable(it.tagScanStatus))
         }
     }
 
@@ -369,14 +480,27 @@ object MusicLibrary {
 
     // 远程文件夹独立追踪（绕开 mutableDataSaverListStateOf 的 Gson 序列化问题）
     internal val remoteFolders = mutableListOf<Folder>()
-    val allFolders: List<Folder>
-        get() {
-            val remoteSnapshot = synchronized(this) { remoteFolders.toList() }
-            val remotePaths = remoteSnapshot.map { normalizePath(it.path) }.toSet()
-            // 去重安全网：确保任何来源的重复都不会出现在最终结果中
-            return (remoteSnapshot + folders.filter { normalizePath(it.path) !in remotePaths })
-                .distinctBy { it.serverId to normalizePath(it.path) }
-        }
+    private class FolderSnapshot(
+        val local: List<Folder>,
+        val version: Int,
+        val combined: List<Folder>
+    ) {
+        val sorted by lazy { combined.sortedBy { it.name } }
+    }
+
+    @Volatile private var folderCache: FolderSnapshot? = null
+
+    private fun folderSnapshot(): FolderSnapshot {
+        val local = folders
+        val version = folderListVersion
+        folderCache?.let { if (it.local === local && it.version == version) return it }
+        val remote = synchronized(this) { remoteFolders.toList() }
+        val combined = (remote + local).distinctBy { it.serverId to normalizePath(it.path) }
+        return FolderSnapshot(local, version, combined).also { folderCache = it }
+    }
+
+    val allFolders: List<Folder> get() = folderSnapshot().combined
+    val sortedFolders: List<Folder> get() = folderSnapshot().sorted
 
     /** 统一路径格式，去除前后斜杠 */
     internal fun normalizePath(path: String) = path.trim('/')
@@ -391,14 +515,19 @@ object MusicLibrary {
         return if (serverId != null) "remote:$serverId:$normalizedPath" else normalizedPath
     }
 
-    fun isFolderHidden(folder: Folder): Boolean {
-        val key = folderVisibilityKey(folder)
-        return hideFolders.any { normalizeHiddenFolderKey(it) == key }
+    private class HiddenKeys(val source: List<YosStringWrapper>, val keys: Set<String>)
+    @Volatile private var hiddenKeyCache: HiddenKeys? = null
+
+    private fun hiddenFolderKeys(values: List<YosStringWrapper>): Set<String> {
+        hiddenKeyCache?.let { if (it.source === values) return it.keys }
+        return values.mapTo(HashSet()) { normalizeHiddenFolderKey(it.value) }
+            .also { hiddenKeyCache = HiddenKeys(values, it) }
     }
 
-    internal fun saveRemoteFoldersMetaList(metas: List<RemoteFolderMeta>) {
-        updateData(remoteFoldersMetaKey, metas)
-    }
+    fun isFolderHidden(folder: Folder): Boolean = folderVisibilityKey(folder) in hiddenFolderKeys(hideFoldersSaver)
+
+    internal fun saveRemoteFoldersMetaList(metas: List<RemoteFolderMeta>): Boolean =
+        try { updateData(remoteFoldersMetaKey, metas) } catch (_: Exception) { false }
 
     internal fun loadRemoteFoldersMetaList(): List<RemoteFolderMeta> {
         return loadData<List<RemoteFolderMeta>>(remoteFoldersMetaKey) ?: emptyList()
@@ -423,13 +552,13 @@ object MusicLibrary {
     }
 
     private val cachedGson by lazy {
-        GsonBuilder().registerTypeAdapter(Uri::class.java, UriTypeAdapter()).create()
+        GsonBuilder().registerTypeAdapter(Uri::class.java, UriTypeAdapter().nullSafe()).create()
     }
     private val cachedMmkv by lazy { MMKV.mmkvWithID(mmkvID) }
 
-    private inline fun <reified T> updateData(key: String, value: T) {
+    private inline fun <reified T> updateData(key: String, value: T): Boolean {
         val json = cachedGson.toJson(value)
-        cachedMmkv.encode(key, json)
+        return cachedMmkv.encode(key, json)
     }
 
     private inline fun <reified T> loadData(key: String): T? {
@@ -450,26 +579,26 @@ object MusicLibrary {
         updateFolderVisibility(folder, hide = false)
     }
 
-    fun hideSong(song: YosMediaItem) {
-        hideSongs = hideSongs + song
-        invalidateSongsCache()
+    fun hideSong(song: YosMediaItem) = synchronized(this) {
+        if (hideSongs.none { if (song.uri == null) it == song else it.uri == song.uri }) {
+            hideSongs = hideSongs + song
+        }
     }
 
-    fun unHideSong(song: YosMediaItem) {
-        hideSongs = hideSongs - song
-        invalidateSongsCache()
+    fun unHideSong(song: YosMediaItem) = synchronized(this) {
+        hideSongs = hideSongs.filterNot { if (song.uri == null) it == song else it.uri == song.uri }
     }
 
     private fun updateFolderVisibility(folder: Folder, hide: Boolean) {
-        val key = folderVisibilityKey(folder)
-        if (hide) {
-            if (!hideFolders.any { normalizeHiddenFolderKey(it) == key }) {
-                hideFoldersSaver = hideFoldersSaver.plus(YosStringWrapper(key))
+        synchronized(this) {
+            val key = folderVisibilityKey(folder)
+            if (hide) {
+                if (!isFolderHidden(folder)) hideFoldersSaver = hideFoldersSaver + YosStringWrapper(key)
+            } else {
+                hideFoldersSaver = hideFoldersSaver.filterNot { normalizeHiddenFolderKey(it.value) == key }
             }
-        } else {
-            hideFoldersSaver = hideFoldersSaver.filterNot { normalizeHiddenFolderKey(it.value) == key }
         }
-        invalidateSongsCache()
+        visibleLibrary()
     }
 
     private val readerConfiguration = ReaderConfiguration(
@@ -534,55 +663,51 @@ object MusicLibrary {
         shouldIncludeExtraFormat = true
     )
 
-    suspend fun scanMedia(context: Context): ReaderResult<MediaItem> {
-        return withContext(Dispatchers.IO) {
-            val result = Reader.readFromMediaStore(
-                context,
-                readerConfiguration
-            )
+    private val scanMutex = Mutex()
 
-            // 刷新远程文件夹：逐目录重新列出文件，检测新增和删除
-            val existingRemoteSongs = songSaver.filter { it.serverId != null }
-            val refreshResult = refreshRemoteFolders()
-            // 安全保护：只有在刷新真正失败（抛异常）时才回退到已有远程歌曲；
-            // 若服务器上确实为空，应尊重刷新结果为 empty，不再误触发回退。
-            val finalRemoteSongs = refreshResult.getOrElse { existingRemoteSongs }
+    suspend fun scanMedia(context: Context): ReaderResult<MediaItem>? = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            val result = Reader.readFromMediaStore(context, readerConfiguration)
+            val local = result.songList.fastMap { it.toYosMediaItem() }
+            val localFolders = result.shallowFolder.folderList.map { (name, folder) ->
+                val path = folder.songList.firstOrNull()?.uri?.path?.substringBeforeLast("/") ?: ""
+                Folder(name, path, folder.songList.fastMap { it.toYosMediaItem() })
+            }.distinctBy { normalizePath(it.path) }
 
-            songSaver = result.songList.fastMap {
-                it.toYosMediaItem()
-            } + finalRemoteSongs
-
-            result.shallowFolder.folderList.map {
-                val name = it.key
-                val path = it.value.songList.firstOrNull()?.uri?.path?.substringBeforeLast("/") ?: ""
-                val songs = it.value.songList.fastMap { thisSong ->
-                    thisSong.toYosMediaItem()
+            val refreshed = refreshRemoteFolders()
+            val accepted = ArrayList<Folder>()
+            synchronized(this@MusicLibrary) {
+                val nextFolders = remoteFolders.toMutableList()
+                val latest = applyRemoteRefresh(refreshed, accepted, nextFolders)
+                if (!setSongSaverRaw(local + latest)) return@withLock null
+                if (nextFolders.indices.any { nextFolders[it] !== remoteFolders[it] }) {
+                    remoteFolders.clear()
+                    remoteFolders.addAll(nextFolders)
+                    folderListVersion++
                 }
-                Folder(name, path, songs)
-            }.let { localFolders ->
-                folders = localFolders
+                setFoldersRaw(localFolders)
             }
-
-            val playing = MediaController.playingMusicList.value
-            if (playing != null) {
-                updatePlayList(
-                    PlayListV1(
-                        MediaController.mainMusicList.toUriStrings(),
-                        playing,
-                        MediaController.sourceMusicList
-                    )
-                )
+            visibleLibrary()
+            sortedFolders.size
+            YosPlaybackService.instance?.saveDataWithDelay()
+            // Publish the new library before allowing any metadata callback to write back.
+            accepted.groupBy { it.serverId }.forEach { (serverId, folders) ->
+                if (serverId != null) {
+                    val pending = folders.flatMap { folder ->
+                        folder.songs.filter { it.tagScanStatus == "PENDING" ||
+                            yos.music.player.data.remote.RemoteRetryManager.isRecoverable(it.tagScanStatus) }
+                    }
+                    if (pending.isNotEmpty()) {
+                        yos.music.player.data.remote.RemoteMetadataScanner.startBackgroundScan(pending, serverId)
+                    }
+                }
             }
-
-            // 去重：清除 folders 中可能累积的重复条目
-            folders = folders.distinctBy { normalizePath(it.path) }
-
-            bumpSongsVersion()
             result
         }
     }
 
     fun findSongByUri(uri: String): YosMediaItem? = synchronized(this) {
-        songSaver.firstOrNull { it.uri?.toString() == uri }
+        val rows = songSaver
+        rawSongIndex(rows)[uri]?.let { rows[it] }
     }
 }

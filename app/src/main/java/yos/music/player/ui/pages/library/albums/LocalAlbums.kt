@@ -14,8 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.runtime.produceState
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,15 +26,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.data.libraries.LibraryIndexCache
-import yos.music.player.data.libraries.LibrarySortIndex
+import yos.music.player.ui.pages.library.rememberCatalogRows
+import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.data.libraries.AlbumLibraryEntry
 import yos.music.player.data.libraries.AlbumSort
-import yos.music.player.data.libraries.albumLibraryEntries
-import yos.music.player.data.libraries.sortAlbums
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.rememberTransitionGridState
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
@@ -70,17 +66,6 @@ fun LocalAlbums(
         /*.statusBarsPadding()*/
     ) {
         val librarySongs = MusicLibrary.songs
-        val cachedOrders = remember(librarySongs) { LibraryIndexCache.peekAlbumIndex(librarySongs) }
-        val orders = produceState<LibrarySortIndex<AlbumLibraryEntry, AlbumSort>?>(cachedOrders, librarySongs) {
-            val cached = LibraryIndexCache.peekAlbumIndex(librarySongs)
-            if (cached != null) {
-                value = cached
-            } else {
-                value = withContext(Dispatchers.Default) {
-                    LibraryIndexCache.getOrComputeAlbumIndex(librarySongs)
-                }
-            }
-        }
         val listState = rememberTransitionGridState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
@@ -88,7 +73,6 @@ fun LocalAlbums(
         val sortMenuController = rememberFloatingPopupMenuController()
         val sortMode = SettingsLibrary.AlbumSortMode
         val descending = SettingsLibrary.AlbumSortDescending
-        val hideMusic = remember(librarySongs) { mutableStateOf(librarySongs.isEmpty()) }
         if (showSort.value) {
             LibrarySortDialog(
                 options = listOf(stringResource(R.string.library_sort_album), stringResource(R.string.library_sort_year), stringResource(R.string.library_sort_updated), stringResource(R.string.library_sort_artist), stringResource(R.string.library_sort_tracks)),
@@ -104,7 +88,7 @@ fun LocalAlbums(
             )
         }
         val albumColumns = if (isLandscape()) 3 else 2
-        if (hideMusic.value) {
+        if (librarySongs.isEmpty()) {
             val message =
                 stringResource(
                     id = R.string.tip_no_song
@@ -123,11 +107,12 @@ fun LocalAlbums(
                 }
             }
         } else {
-            val query = searchText.value
-            val index = orders.value
-            val list = remember(index, query, sortMode, descending) {
-                val ordered = index?.ordered(AlbumSort.entries.getOrElse(sortMode) { AlbumSort.NAME }, descending).orEmpty()
-                if (query.isBlank()) ordered else ordered.filter { it.name.contains(query, ignoreCase = true) }
+            val mode = AlbumSort.entries.getOrElse(sortMode) { AlbumSort.NAME }
+            val ordered = rememberCatalogRows(
+                librarySongs, mode, descending, LibraryIndexCache.peekAlbumIndex(librarySongs)
+            ) { LibraryIndexCache.getOrComputeAlbumIndex(librarySongs) }
+            val list = rememberLibrarySearch(ordered, searchText) { entry, query ->
+                query.isBlank() || entry.name.contains(query, ignoreCase = true)
             }
 
             TitleWithLazyVerticalGrid(
@@ -143,7 +128,7 @@ fun LocalAlbums(
                             onOpen = { showSort.value = true },
                             useInitialPass = true
                         ),
-                        icon = Icons.Rounded.Sort,
+                        icon = Icons.AutoMirrored.Rounded.Sort,
                         onBack = { showSort.value = true }
                     )
                 }
@@ -169,8 +154,8 @@ fun LocalAlbums(
                 }
                 itemsIndexed(
                     list,
-                    key = { _, album -> album.name }/*,
-                    contentType = { _, _ -> "LocalAlbums_item" }*/
+                    key = { _, album -> "album_${album.name}" },
+                    contentType = { _, _ -> "album" }
                 ) { _, album ->
                     AlbumItems(
                         entry = album,

@@ -17,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -72,20 +71,14 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
     var previewInteractionGeneration by mutableIntStateOf(0)
         private set
 
-    private val rowHeights = mutableStateMapOf<Int, Int>()
-    private var itemCount by mutableIntStateOf(0)
-    // Rebuild only when measured heights/count change, never for fractional motion.
-    private val rowOffsets by derivedStateOf {
-        FloatArray(itemCount + 1).also { offsets ->
-            for (index in 0 until itemCount) {
-                offsets[index + 1] = offsets[index] + rowHeight(index)
-            }
-        }
+    private val heights = LyricRowHeights(ESTIMATED_ROW_HEIGHT_PX)
+    // The index lives on the UI thread. Publish just one snapshot update per measured batch.
+    private var heightRevision by mutableIntStateOf(0)
+    private val rowHeights: LyricRowHeights get() {
+        heightRevision
+        return heights
     }
-    // Collapsed countdowns at the end must not become an empty scroll target.
-    private val lastContentIndex by derivedStateOf {
-        (itemCount - 1 downTo 0).firstOrNull { rowHeight(it) > 0 } ?: -1
-    }
+    private val itemCount get() = rowHeights.size
     private var returnFromUserScroll = false
     private var stationaryCountdownIndex = -1
     private var countdownWaveHeights by mutableStateOf<Map<Int, Int>>(emptyMap())
@@ -126,8 +119,8 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
 
     fun updateItemCount(count: Int) {
         if (itemCount == count) return
-        itemCount = count.coerceAtLeast(0)
-        rowHeights.keys.filter { it >= itemCount }.forEach(rowHeights::remove)
+        heights.resize(count.coerceAtLeast(0))
+        heightRevision++
         if (waveAnchorIndex >= itemCount && waveAnchorIndex >= 0) {
             waveAnchorIndex = -1
             seekScrollTarget = null
@@ -149,8 +142,9 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
     }
 
     fun updateRowHeights(measured: Map<Int, Int>) {
+        val rows = rowHeights
         if (measured.none { (index, height) ->
-                index in 0 until itemCount && height >= 0 && rowHeights[index] != height
+                index in 0 until rows.size && height >= 0 && rows.height(index) != height
             }) return
         // Commit the batch before placement, preserving one visual anchor for all
         // measured rows. A post-placement callback would display stale prefix
@@ -158,10 +152,12 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         // Opening a countdown consumes space above the following lyric. Preserve
         // that lyric even if measurement runs before the follow effect commits.
         // Closing still uses the countdown anchor for the existing upward handoff.
-        val growingCountdown = countdownIndexes.firstOrNull { index ->
-            index + 1 < itemCount && (index == stationaryCountdownIndex ||
-                waveAnchorIndex >= 0 && index == waveAnchorIndex + 1) &&
-                (measured[index] ?: rowHeight(index)) > rowHeight(index)
+        fun isGrowing(index: Int): Boolean = index in countdownIndexes && index + 1 < itemCount &&
+            (measured[index] ?: 0) > rowHeight(index)
+        val growingCountdown = when {
+            isGrowing(stationaryCountdownIndex) -> stationaryCountdownIndex
+            waveAnchorIndex >= 0 && isGrowing(waveAnchorIndex + 1) -> waveAnchorIndex + 1
+            else -> null
         }
         val layoutAnchor = when {
             isSeekScrollActive -> firstVisibleIndex()
@@ -171,8 +167,9 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         }
         val anchorTopBefore = rowTop(layoutAnchor)
         measured.forEach { (index, height) ->
-            if (index in 0 until itemCount && height >= 0) rowHeights[index] = height
+            if (index in 0 until rows.size && height >= 0) rows.update(index, height)
         }
+        heightRevision++
         val anchorCorrection = rowTop(layoutAnchor) - anchorTopBefore
         val previousOffset = scrollOffsetPx
         val seekTarget = seekScrollTarget
@@ -322,10 +319,15 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         if (!isSeekScrollActive) isManualReturnScrolling = false
     }
 
-    fun rowTop(index: Int): Float = rowOffsets[index.coerceIn(0, itemCount)] +
-        (index - itemCount).coerceAtLeast(0) * ESTIMATED_ROW_HEIGHT_PX
+    fun rowTop(index: Int): Float = rowHeights.top(index)
 
-    fun rowHeight(index: Int): Int = rowHeights[index] ?: ESTIMATED_ROW_HEIGHT_PX.toInt()
+    fun rowHeight(index: Int): Int = rowHeights.height(index)
+
+    private val removedCountdownHeight by derivedStateOf {
+        countdownWaveHeights.entries.sumOf { (index, height) ->
+            (height - rowHeight(index)).coerceAtLeast(0)
+        }.toFloat()
+    }
 
     // The spring is a second scroll coordinate, applied after layout. Clamping
     // only scrollOffsetPx allows an unfinished follow/seek to drag the rendered
@@ -337,9 +339,6 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         // A seek can remove the opening countdown while its scroll is still in
         // flight. Retain exactly that removed slot's space until the wave settles;
         // otherwise the new first-row bound clips all of the intended animation.
-        val removedCountdownHeight = countdownWaveHeights.entries.sumOf { (index, height) ->
-            (height - rowHeight(index)).coerceAtLeast(0)
-        }.toFloat()
         return scrollOffsetPx - (scrollOffsetPx - displacementPx)
             .coerceIn(minOffset() - removedCountdownHeight, maxOffset())
     }
@@ -351,44 +350,34 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
         leadBottomPx: Float = 0f
     ): IntRange {
         if (itemCount == 0) return IntRange.EMPTY
-        val offsets = rowOffsets
+        val rows = rowHeights
         val startY = offsetPx - overscanPx - leadTopPx
         val endY = offsetPx + viewportHeightPx + overscanPx + leadBottomPx
-        // Keep the original inclusive edge/extra trailing row semantics.
-        val first = lowerBoundRow { offsets[it + 1] >= startY }
-        val last = lowerBoundRow { offsets[it] >= endY }.coerceAtLeast(first)
-        return first..last
-    }
-
-    private inline fun lowerBoundRow(predicate: (Int) -> Boolean): Int {
-        var low = 0
-        var high = itemCount - 1
-        while (low < high) {
-            val mid = (low + high) ushr 1
-            if (predicate(mid)) high = mid else low = mid + 1
-        }
-        return low
+        // Inclusive leading edge, plus the first trailing row starting at or beyond endY.
+        val first = rows.rowsBefore(startY).coerceAtMost(rows.size - 1)
+        val last = if (endY <= 0f) 0 else rows.rowsBefore(endY) + 1
+        return first..last.coerceIn(first, rows.size - 1)
     }
 
     private fun firstVisibleIndex(): Int {
         if (itemCount == 0 || scrollOffsetPx <= 0f) return 0
-        val offsets = rowOffsets
-        return lowerBoundRow { offsets[it + 1] > scrollOffsetPx }
+        return rowHeights.rowsBefore(scrollOffsetPx, inclusive = true).coerceAtMost(itemCount - 1)
     }
-
-    private fun totalHeight(): Float = rowOffsets[itemCount]
 
     private fun minOffset(): Float = -viewportHeightPx * TARGET_Y_RATIO
 
-    private fun maxOffset(): Float {
-        val last = lastContentIndex
-        if (last < 0) return minOffset()
-        val anchor = viewportHeightPx * TARGET_Y_RATIO
-        // Keep the last ordinary row at the same readable anchor as auto-follow.
-        // A paragraph taller than the viewport may still scroll to its bottom.
-        return maxOf(minOffset(), rowTop(last) - anchor,
-            totalHeight() - viewportHeightPx + anchor)
+    private val maximumOffset by derivedStateOf {
+        val rows = rowHeights
+        val total = rows.top(rows.size)
+        // The first row ending at the total is the last non-collapsed row.
+        if (total <= 0f) minOffset() else {
+            val last = rows.rowsBefore(total)
+            val anchor = viewportHeightPx * TARGET_Y_RATIO
+            maxOf(minOffset(), rows.top(last) - anchor, total - viewportHeightPx + anchor)
+        }
     }
+
+    private fun maxOffset(): Float = maximumOffset
 
     private fun resetRowAnimations() {
         countdownWaveHeights = emptyMap()
@@ -400,7 +389,7 @@ internal class WavyLyricsColumnState(private val countdownIndexes: Set<Int> = em
 
     private companion object {
         const val TARGET_Y_RATIO = 0.0618f
-        const val ESTIMATED_ROW_HEIGHT_PX = 112f
+        const val ESTIMATED_ROW_HEIGHT_PX = 112
         const val COMPOSITION_LEAD_FRAMES = 8f
         const val MAX_COMPOSITION_LEAD_PX = 2400f
         const val SCROLL_PEAK_FRAME_DECAY = 0.86f
@@ -438,18 +427,14 @@ internal fun WavyLyricsColumn(
         var moving = true
         while (moving) withFrameNanos { moving = motion.frame(it) }
     }
-    val itemKeys = remember(itemCount, itemKey) {
-        (0 until itemCount).map(itemKey).also { keys ->
-            require(keys.toSet().size == itemCount) { "WavyLazyColumn item keys must be unique" }
-        }
-    }
-
     val scrollState = remember(state) {
         ScrollableState { delta ->
             val before = state.scrollOffsetPx
             state.offsetRowBy(-delta)
-            state.noteScrollDelta(delta)
-            before - state.scrollOffsetPx
+            // Foundation deltas describe finger motion, the prefetch window follows content.
+            val consumed = state.scrollOffsetPx - before
+            state.noteScrollDelta(consumed)
+            -consumed
         }
     }
     LaunchedEffect(state, scrollState.isScrollInProgress) {
@@ -459,12 +444,9 @@ internal fun WavyLyricsColumn(
         onDispose { state.finishUserScroll() }
     }
 
-    // 渐进全覆盖：常规歌曲最终合成全部行，每行持有实测高度——快甩到任何
-    // 位置偏移都精确，不会落在估高脱节的窗口里。爬坡以动作位置为锚（近处
-    // 先行），滚动中暂停；落定或跳转后重新锚定，优先补齐当前所在区域。
-    // 进程级段落仓让重开后的爬坡全部命中借用，行合成近乎零成本。
+    // 短文档空闲时逐步补齐高度。长文档只合成可见、预取和动画窗口。
     val fullCoverage = itemCount <= FULL_RENDER_ROW_LIMIT
-    val coverage = remember(state, itemCount, itemKeys.firstOrNull(), itemKeys.lastOrNull()) {
+    val coverage = remember(state, itemCount) {
         WavyLyricCoverage(itemCount)
     }
     LaunchedEffect(state, coverage, renderActive, fullCoverage) {
@@ -519,6 +501,7 @@ internal fun WavyLyricsColumn(
         // A completed document stays the same throughout scrolling. Observe each
         // published batch directly, independently of the moving viewport.
         val prepared = coverage.composed
+        val moving = if (animationsEnabled) movingWindows.value else emptyList()
         val requested = if (prepared.size == itemCount) {
             fullRenderList
         } else {
@@ -531,7 +514,7 @@ internal fun WavyLyricsColumn(
             buildSet {
                 addAll(prepared)
                 addAll(visible)
-                if (animationsEnabled) movingWindows.value.forEach { addAll(it) }
+                moving.forEach { addAll(it) }
                 if (anchor in 0 until itemCount) {
                     addAll((anchor - ACTIVE_ROW_RADIUS).coerceAtLeast(0)..
                         (anchor + ACTIVE_ROW_RADIUS).coerceAtMost(itemCount - 1))
@@ -540,10 +523,11 @@ internal fun WavyLyricsColumn(
         }
         val loose = constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity)
         val placeables = requested.associateWith { index ->
-            subcompose(itemKeys[index]) {
+            val stableKey = itemKey(index)
+            subcompose(stableKey) {
                 WavyLyricsRow(
                     index = index,
-                    stableKey = itemKeys[index],
+                    stableKey = stableKey,
                     state = state,
                     motion = motion,
                     animationsEnabled = animationsEnabled,
@@ -562,9 +546,10 @@ internal fun WavyLyricsColumn(
         layout(width, height) {
             placeables.forEach { (index, placeable) ->
                 val y = state.rowTop(index) - state.scrollOffsetPx
-                // 整篇渲染下行数多：视口外的行保留上次位置，滚动帧不再全量 placement
-                if (y > state.viewportHeightPx + OVERSCAN_PX ||
-                    y + placeable.height < -OVERSCAN_PX) return@forEach
+                // A long jump can have visible rows far outside the destination
+                // viewport. They still need placement before the spring translates them.
+                if ((y > state.viewportHeightPx + OVERSCAN_PX ||
+                    y + placeable.height < -OVERSCAN_PX) && moving.none { index in it }) return@forEach
                 placeable.placeRelative(0, y.toInt())
             }
         }
@@ -635,8 +620,10 @@ private const val FLING_FRICTION = 0.95f
 private const val FLING_STOP_VELOCITY_PX_PER_MS = 0.05f
 private const val OVERSCAN_PX = 480f
 private const val ACTIVE_ROW_RADIUS = 8
-private const val FULL_RENDER_ROW_LIMIT = 300
-private const val FULL_RENDER_STEP_ROWS = 10
+// Keep only short documents fully composed. Each live row owns animation
+// observers and potentially large glyph masks outside the shared LRU.
+private const val FULL_RENDER_ROW_LIMIT = 48
+private const val FULL_RENDER_STEP_ROWS = 3
 
 /** 渐进全覆盖的记账：已合成行集合与按锚点距离排序的待合成队列。 */
 private class WavyLyricCoverage(private val count: Int) {

@@ -432,7 +432,7 @@ internal fun MainNavigationChrome(
                         .background(bottomBarBrush)
                 )
                 if (useLegacyHaze) {
-                    val settled = remember("MainActivity_barSettled") {
+                    val settled = remember(sheetState) {
                         derivedStateOf { sheetState.progress == 0f }
                     }
                     val blurAlpha = animateFloatAsState(
@@ -440,7 +440,10 @@ internal fun MainNavigationChrome(
                         animationSpec = tween(240),
                         label = "barBlurAlpha"
                     )
-                    if (blurAlpha.value > 0.01f) {
+                    val showBarBlur = remember(blurAlpha) {
+                        derivedStateOf { blurAlpha.value > 0.01f }
+                    }
+                    if (showBarBlur.value) {
                         Spacer(
                             modifier = Modifier
                                 .fillMaxWidth()

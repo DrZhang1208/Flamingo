@@ -11,12 +11,13 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 听歌统计库：聆听时长、最近播放、每日聆听分布。
  *
  * 数据通过独立的 MMKV 实例持久化，遵循 MusicLibrary 的 Gson+MMKV 模式：
- * - history：有效播放记录（播放超过一半时长记一次，与播放次数口径一致），倒序裁剪。
+ * - history：最近 300 条有效播放记录、近 9 天的单曲和小时计数，以及累计小时计数。
  * - duration：每首歌的累计聆听毫秒数（真实聆听的墙钟时间，倍速不放大）。
  * - daily：按天的聆听毫秒数，用于最近 7 天分布图与"本周"统计。
  *
@@ -30,7 +31,8 @@ object ListenStatsLibrary {
     data class ListenRecord(val uri: String, val timestamp: Long)
 
     private const val mmkvID = "yos_listen_stats"
-    private const val historyKey = "listen_history"
+    private const val legacyHistoryKey = "listen_history"
+    private const val historyKey = "listen_history_v2"
     private const val durationKey = "listen_duration"
     private const val dailyKey = "listen_daily"
     private const val dailyUriKey = "listen_daily_uri"
@@ -52,37 +54,85 @@ object ListenStatsLibrary {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     }
 
-    private val historyRecords: MutableList<ListenRecord> by lazy {
-        loadData<List<ListenRecord>>(historyKey)?.toMutableList() ?: mutableListOf()
+    private class PlayDay(
+        val counts: MutableMap<String, Int> = mutableMapOf(),
+        val hours: IntArray = IntArray(24)
+    )
+
+    // Serialize recent rows and both summaries together. Evicting rows from
+    // "Recently played" must not change the week or all-time histogram.
+    private class History(
+        val recent: MutableList<ListenRecord> = mutableListOf(),
+        val days: MutableMap<String, PlayDay> = mutableMapOf(),
+        val hours: IntArray = IntArray(24)
+    ) {
+        fun add(record: ListenRecord) {
+            val calendar = Calendar.getInstance().apply { timeInMillis = record.timestamp }
+            val hour = calendar.get(Calendar.HOUR_OF_DAY)
+            hours[hour]++
+            val day = days.getOrPut(dayKey(record.timestamp)) { PlayDay() }
+            day.hours[hour]++
+            day.counts[record.uri] = (day.counts[record.uri] ?: 0) + 1
+            recent.add(record)
+            if (recent.size > MAX_HISTORY) recent.removeAt(0)
+        }
+
+        fun prune() {
+            val oldest = dayKey(daysAgo(MAX_DAILY_URI_DAYS - 1))
+            days.keys.removeAll { it < oldest }
+        }
+
+        fun snapshot() = History(
+            recent.toMutableList(),
+            days.mapValuesTo(mutableMapOf()) { (_, day) ->
+                PlayDay(day.counts.toMutableMap(), day.hours.copyOf())
+            },
+            hours.copyOf()
+        )
+    }
+
+    private val history: History by lazy {
+        val loaded = loadData<History>(historyKey) ?: History().also { state ->
+            loadData<List<ListenRecord>>(legacyHistoryKey)?.forEach(state::add)
+        }
+        loaded.apply { prune() }
+    }
+
+    internal fun preload() {
+        history
+        getTotalDuration()
+        dailyMap
+        dailyUriMap
     }
 
     private val durationMap: MutableMap<String, Long> by lazy {
-        loadData<Map<String, Long>>(durationKey)?.toMutableMap() ?: mutableMapOf()
+        ConcurrentHashMap(loadData<Map<String, Long>>(durationKey).orEmpty())
     }
 
     private val dailyMap: MutableMap<String, Long> by lazy {
         val loaded = loadData<Map<String, Long>>(dailyKey) ?: mutableMapOf()
         // 只保留最近一年，防止无限增长
-        val cutoff = dayKey(System.currentTimeMillis() - MAX_DAILY_DAYS * 24L * 60L * 60L * 1000L)
+        val cutoff = dayKey(daysAgo(MAX_DAILY_DAYS - 1))
         loaded.filterKeys { it >= cutoff }.toMutableMap()
     }
 
     /** 按天分桶的单曲聆听毫秒数：天键 -> (uri -> 毫秒)，仅保留最近几天 */
     private val dailyUriMap: MutableMap<String, MutableMap<String, Long>> by lazy {
         val loaded = loadData<Map<String, Map<String, Long>>>(dailyUriKey) ?: mutableMapOf()
-        val cutoff = dayKey(System.currentTimeMillis() - MAX_DAILY_URI_DAYS * 24L * 60L * 60L * 1000L)
+        val cutoff = dayKey(daysAgo(MAX_DAILY_URI_DAYS - 1))
         loaded.filterKeys { it >= cutoff }
             .mapValues { (_, perUri) -> perUri.toMutableMap() }
             .toMutableMap()
     }
 
+    private var accumulatedMs: Long? = null
+    private fun totalLocked(): Long = accumulatedMs ?: durationMap.values.sum().also { accumulatedMs = it }
+
+    private var historyWritePending = false
     private var lastFlushAt = 0L
     private var lastNotifiedTotalMinutes = -1L
 
-    /**
-     * 持久化走单线程后台队列：MMKV 写入串行有序，避免旧快照覆盖新数据；
-     * 调用方（播放服务主线程）只做内存更新和快照拷贝，Gson 序列化不占主线程
-     */
+    // Only the serial writer walks the full library. Playback updates one key per tick.
     private val persistExecutor: java.util.concurrent.ExecutorService by lazy {
         java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "ListenStatsPersist").apply { isDaemon = true }
@@ -93,34 +143,28 @@ object ListenStatsLibrary {
         version++
     }
 
-    /** 一次待落盘的不可变快照集合 */
-    private class PersistSnapshot(
-        val history: List<ListenRecord>? = null,
-        val duration: Map<String, Long>? = null,
-        val daily: Map<String, Long>? = null,
-        val dailyUri: Map<String, Map<String, Long>>? = null
-    )
-
-    private fun persist(snapshot: PersistSnapshot) {
-        persistExecutor.execute {
-            snapshot.history?.let { runCatching { mmkv.encode(historyKey, gson.toJson(it)) } }
-            snapshot.duration?.let { runCatching { mmkv.encode(durationKey, gson.toJson(it)) } }
-            snapshot.daily?.let { runCatching { mmkv.encode(dailyKey, gson.toJson(it)) } }
-            snapshot.dailyUri?.let { runCatching { mmkv.encode(dailyUriKey, gson.toJson(it)) } }
+    private fun persist(includeHistory: Boolean = false) = persistExecutor.submit {
+        val (plays, daily, dailyUri) = synchronized(lock) {
+            if (includeHistory) historyWritePending = false
+            Triple(if (includeHistory) history.snapshot() else null, dailyMap.toMap(), dailyUriSnapshot())
         }
+        plays?.let { runCatching { mmkv.encode(historyKey, gson.toJson(it)) } }
+        runCatching { mmkv.encode(durationKey, gson.toJson(getDurationSnapshot())) }
+        runCatching { mmkv.encode(dailyKey, gson.toJson(daily)) }
+        runCatching { mmkv.encode(dailyUriKey, gson.toJson(dailyUri)) }
     }
 
     /** 记录一次有效播放（与 incrementPlayCount 同时调用） */
     fun onValidPlay(uri: String) {
-        val snapshot = synchronized(lock) {
-            historyRecords.add(ListenRecord(uri, System.currentTimeMillis()))
-            if (historyRecords.size > MAX_HISTORY) {
-                historyRecords.subList(0, historyRecords.size - MAX_HISTORY).clear()
-            }
+        synchronized(lock) {
+            history.add(ListenRecord(uri, System.currentTimeMillis()))
+            if (history.days.size > MAX_DAILY_URI_DAYS) history.prune()
             lastFlushAt = System.currentTimeMillis()
-            PersistSnapshot(historyRecords.toList(), durationMap.toMap(), dailyMap.toMap(), dailyUriSnapshot())
+            if (!historyWritePending) {
+                historyWritePending = true
+                persist(includeHistory = true)
+            }
         }
-        persist(snapshot)
         bumpVersion()
     }
 
@@ -131,44 +175,37 @@ object ListenStatsLibrary {
     fun addListenDuration(uri: String, ms: Long) {
         if (ms <= 0) return
         var minuteChanged = false
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
+            accumulatedMs = totalLocked() + ms
             durationMap[uri] = (durationMap[uri] ?: 0L) + ms
             val today = dayKey(System.currentTimeMillis())
             dailyMap[today] = (dailyMap[today] ?: 0L) + ms
+            if (dailyMap.size > MAX_DAILY_DAYS) {
+                val cutoff = dayKey(daysAgo(MAX_DAILY_DAYS - 1))
+                dailyMap.keys.removeAll { it < cutoff }
+            }
             dailyUriMap.getOrPut(today) { mutableMapOf() }[uri] =
                 (dailyUriMap[today]?.get(uri) ?: 0L) + ms
             pruneDailyUri()
             val now = System.currentTimeMillis()
             if (now - lastFlushAt >= FLUSH_INTERVAL_MS) {
                 lastFlushAt = now
-                val totalMinutes = durationMap.values.sum() / 60_000L
+                val totalMinutes = totalLocked() / 60_000L
                 if (totalMinutes != lastNotifiedTotalMinutes) {
                     lastNotifiedTotalMinutes = totalMinutes
                     minuteChanged = true
                 }
-                PersistSnapshot(duration = durationMap.toMap(), daily = dailyMap.toMap(), dailyUri = dailyUriSnapshot())
-            } else null
-        }
-        if (snapshot != null) {
-            persist(snapshot)
-            if (minuteChanged) {
-                bumpVersion()
+                persist()
             }
         }
+        if (minuteChanged) bumpVersion()
     }
 
-    /** 立即落盘（服务销毁等场景调用）；进入同一串行队列，等待完成保证不丢数据 */
+    /** On shutdown the barrier includes all earlier writes, including the play history. */
     fun flush() {
-        val snapshot = synchronized(lock) {
+        val future = synchronized(lock) {
             lastFlushAt = System.currentTimeMillis()
-            PersistSnapshot(duration = durationMap.toMap(), daily = dailyMap.toMap(), dailyUri = dailyUriSnapshot())
-        }
-        val future = persistExecutor.submit {
-            runCatching {
-                mmkv.encode(durationKey, gson.toJson(snapshot.duration))
-                mmkv.encode(dailyKey, gson.toJson(snapshot.daily))
-                mmkv.encode(dailyUriKey, gson.toJson(snapshot.dailyUri))
-            }
+            persist(includeHistory = true)
         }
         runCatching { future.get(1, java.util.concurrent.TimeUnit.SECONDS) }
     }
@@ -178,22 +215,22 @@ object ListenStatsLibrary {
 
     private fun pruneDailyUri() {
         if (dailyUriMap.size <= MAX_DAILY_URI_DAYS) return
-        val cutoff = dayKey(System.currentTimeMillis() - MAX_DAILY_URI_DAYS * 24L * 60L * 60L * 1000L)
-        dailyUriMap.keys.filter { it < cutoff }.forEach(dailyUriMap::remove)
+        val cutoff = dayKey(daysAgo(MAX_DAILY_URI_DAYS - 1))
+        dailyUriMap.keys.removeAll { it < cutoff }
     }
 
     // --- 查询 ---
 
     /** 是否有任何统计数据（用于主页空态判断） */
     fun hasAnyData(): Boolean = synchronized(lock) {
-        historyRecords.isNotEmpty() || durationMap.values.sum() > 0
+        history.recent.isNotEmpty() || totalLocked() > 0
     }
 
     /** 累计聆听总时长（毫秒） */
-    fun getTotalDuration(): Long = synchronized(lock) { durationMap.values.sum() }
+    fun getTotalDuration(): Long = synchronized(lock) { totalLocked() }
 
     /** 一次性拷贝各歌曲累计聆听时长快照，避免聚合阶段逐首加锁 */
-    fun getDurationSnapshot(): Map<String, Long> = synchronized(lock) { durationMap.toMap() }
+    fun getDurationSnapshot(): Map<String, Long> = durationMap.toMap()
 
     /** 单首歌累计聆听时长（毫秒） */
     fun getListenDuration(uri: String): Long = synchronized(lock) { durationMap[uri] ?: 0L }
@@ -203,10 +240,10 @@ object ListenStatsLibrary {
      * 共 [days] 项，今天在最后一项。
      */
     fun getDailyDurations(days: Int): List<Pair<Long, Long>> {
-        val todayStart = startOfDay(System.currentTimeMillis())
+        val todayStart = daysAgo(0)
         val snapshot = synchronized(lock) { dailyMap.toMap() }
         return (days - 1 downTo 0).map { offset ->
-            val dayStart = todayStart - offset * 24L * 60L * 60L * 1000L
+            val dayStart = daysAgo(offset, todayStart)
             val ms = snapshot[dayKey(dayStart)] ?: 0L
             Pair(dayStart, ms)
         }
@@ -220,10 +257,11 @@ object ListenStatsLibrary {
      * 最近播放的歌曲 URI（按播放时间倒序，按 URI 去重，仅限最近 [days] 天内、0 表示不限）。
      */
     fun getRecentUris(limit: Int, days: Int = 0): List<String> {
-        val cutoff = if (days > 0) System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L else 0L
-        val records = synchronized(lock) { historyRecords.toList() }
+        if (limit <= 0) return emptyList()
+        val cutoff = if (days > 0) daysAgo(days - 1) else 0L
+        val records = synchronized(lock) { history.recent.toList() }
         val seen = HashSet<String>()
-        val result = ArrayList<String>(limit)
+        val result = ArrayList<String>(minOf(limit, records.size))
         for (record in records.asReversed()) {
             if (record.timestamp < cutoff) continue
             if (seen.add(record.uri)) {
@@ -234,14 +272,20 @@ object ListenStatsLibrary {
         return result
     }
 
-    /** 最近 [days] 天（0 = 全部历史记录范围内）各 URI 的有效播放次数 */
+    /** 按本地自然日汇总。0 保留旧版“最近记录内”的查询口径。 */
     fun getPlayCountsInRecentDays(days: Int): Map<String, Int> {
-        val cutoff = if (days > 0) System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L else 0L
-        val records = synchronized(lock) { historyRecords.toList() }
+        if (days !in 1..MAX_DAILY_URI_DAYS) {
+            val cutoff = if (days > 0) daysAgo(days - 1) else 0L
+            val rows = synchronized(lock) { history.recent.toList() }
+            return rows.filter { it.timestamp >= cutoff }.groupingBy { it.uri }.eachCount()
+        }
+        val cutoff = dayKey(daysAgo(days - 1))
         val counts = HashMap<String, Int>()
-        for (record in records) {
-            if (record.timestamp < cutoff) continue
-            counts[record.uri] = (counts[record.uri] ?: 0) + 1
+        synchronized(lock) {
+            for ((date, day) in history.days) {
+                if (date < cutoff) continue
+                for ((uri, count) in day.counts) counts[uri] = (counts[uri] ?: 0) + count
+            }
         }
         return counts
     }
@@ -249,7 +293,7 @@ object ListenStatsLibrary {
     /** 最近 [days] 天内各 URI 的聆听毫秒数（按天分桶数据求和，仅覆盖最近几天） */
     fun getUriDurationsInRecentDays(days: Int): Map<String, Long> {
         val snapshot = synchronized(lock) { dailyUriSnapshot() }
-        val cutoff = dayKey(System.currentTimeMillis() - (days - 1).coerceAtLeast(0) * 24L * 60L * 60L * 1000L)
+        val cutoff = dayKey(daysAgo((days - 1).coerceAtLeast(0)))
         val result = HashMap<String, Long>()
         for ((day, perUri) in snapshot) {
             if (day < cutoff) continue
@@ -262,11 +306,10 @@ object ListenStatsLibrary {
     fun getActiveDayStreak(): Int {
         val snapshot = synchronized(lock) { dailyMap.toMap() }
         var streak = 0
-        val todayStart = startOfDay(System.currentTimeMillis())
-        val oneDay = 24L * 60L * 60L * 1000L
+        val todayStart = daysAgo(0)
         // 今天还没听不打断连续记录，从昨天起算
-        var offset = if ((snapshot[dayKey(todayStart)] ?: 0L) > 0L) 0L else 1L
-        while ((snapshot[dayKey(todayStart - offset * oneDay)] ?: 0L) > 0L) {
+        var offset = if ((snapshot[dayKey(todayStart)] ?: 0L) > 0L) 0 else 1
+        while ((snapshot[dayKey(daysAgo(offset, todayStart))] ?: 0L) > 0L) {
             streak++
             offset++
             if (streak >= MAX_DAILY_DAYS) break
@@ -274,16 +317,27 @@ object ListenStatsLibrary {
         return streak
     }
 
-    /** 一天 24 小时的有效播放次数分布；[days] 限定最近天数（0 = 全部记录） */
+    /** 0 包含所有已记录的小时计数，近一周按与聆听时长相同的自然日统计。 */
     fun getHourHistogram(days: Int): IntArray {
-        val cutoff = if (days > 0) System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L else 0L
-        val records = synchronized(lock) { historyRecords.toList() }
+        if (days <= 0) return synchronized(lock) { history.hours.copyOf() }
         val histogram = IntArray(24)
-        val calendar = Calendar.getInstance()
-        for (record in records) {
-            if (record.timestamp < cutoff) continue
-            calendar.timeInMillis = record.timestamp
-            histogram[calendar.get(Calendar.HOUR_OF_DAY)]++
+        if (days > MAX_DAILY_URI_DAYS) {
+            val start = daysAgo(days - 1)
+            val calendar = Calendar.getInstance()
+            val rows = synchronized(lock) { history.recent.toList() }
+            for (row in rows) {
+                if (row.timestamp < start) continue
+                calendar.timeInMillis = row.timestamp
+                histogram[calendar.get(Calendar.HOUR_OF_DAY)]++
+            }
+            return histogram
+        }
+        val cutoff = dayKey(daysAgo(days - 1))
+        synchronized(lock) {
+            for ((date, day) in history.days) {
+                if (date < cutoff) continue
+                for (hour in histogram.indices) histogram[hour] += day.hours[hour]
+            }
         }
         return histogram
     }
@@ -292,9 +346,10 @@ object ListenStatsLibrary {
 
     private fun dayKey(timeMs: Long): String = dayKeyFormat.get()!!.format(Date(timeMs))
 
-    private fun startOfDay(timeMs: Long): Long {
+    private fun daysAgo(offset: Int, timeMs: Long = System.currentTimeMillis()): Long {
         val calendar = Calendar.getInstance()
         calendar.timeInMillis = timeMs
+        calendar.add(Calendar.DAY_OF_MONTH, -offset)
         calendar.set(Calendar.HOUR_OF_DAY, 0)
         calendar.set(Calendar.MINUTE, 0)
         calendar.set(Calendar.SECOND, 0)

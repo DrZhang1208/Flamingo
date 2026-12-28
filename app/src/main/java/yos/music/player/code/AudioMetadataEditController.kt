@@ -223,12 +223,6 @@ object AudioMetadataEditController {
             thumb = updatedThumb
         )
         MusicLibrary.updateSongInFullList(updated)
-        val serverId = RemoteUri.parseServerId(uri)
-        val remotePath = RemoteUri.parseRemotePath(uri)
-        if (serverId != null && remotePath != null) {
-            val folderPath = remotePath.substringBeforeLast('/', "")
-            MusicLibrary.updateFolderSongs(serverId, folderPath, updated)
-        }
         syncNowPlayingIfCurrent(updated, fields.lyrics, coverChanged = coverAction != AudioTagEditor.CoverAction.Keep)
     }
 
@@ -277,26 +271,26 @@ object AudioMetadataEditController {
         updated: YosMediaItem,
         newEmbeddedLyrics: String?,
         coverChanged: Boolean
-    ) = withContext(Dispatchers.Main) {
+    ) = withContext(PlaybackThread.dispatcher) {
         val cur = MediaController.musicPlaying.value ?: return@withContext
         if (cur.uri != updated.uri) return@withContext
         MediaController.musicPlaying.value = updated
         if (coverChanged) {
             MediaViewModelObject.updateNowPlayingBackgroundIfCurrent(updated.uri?.toString(), updated.thumb)
         }
-        val mc = MediaController.mediaControl
+        val mc = MediaController.commandPlayer()
         val idx = mc?.currentMediaItemIndex
         if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
             mc.currentMediaItem?.localConfiguration?.uri == updated.uri) {
-            mc.replaceMediaItem(idx, updated.toMediaItem())
+            mc.replaceMediaItem(idx, updated.toMediaItem(loadRemoteTags = false))
         }
         // 内嵌歌词变更后，当前正在播这首歌时立即刷新歌词展示
         val trackKey = updated.uri?.toString()
         if (!newEmbeddedLyrics.isNullOrBlank()) {
-            LyricsController.submitRawLyrics(
+            LyricsController.submitRawLyricsAsync(
                 trackKey = trackKey,
                 rawLyrics = newEmbeddedLyrics,
-                currentPositionMs = MediaController.mediaControl?.currentPosition?.toInt() ?: 0,
+                currentPositionMs = MediaController.livePlayer()?.currentPosition?.toInt() ?: 0,
                 source = LyricSource.EMBEDDED_TAG
             )
         }

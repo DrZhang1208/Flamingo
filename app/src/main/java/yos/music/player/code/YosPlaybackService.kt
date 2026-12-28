@@ -41,9 +41,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.MainActivity
 import yos.music.player.R
-import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.MediaController.playingMusicList
 import yos.music.player.code.MediaController.toggleShuffle
@@ -53,10 +53,12 @@ import yos.music.player.code.utils.lrc.LocalLyricsLoader
 import yos.music.player.code.utils.lrc.LyricSource
 import yos.music.player.code.utils.lrc.LyricTrackInfo
 import yos.music.player.code.utils.lrc.LyricsController
+import yos.music.player.code.utils.lrc.LyricsTextDecoder
 import yos.music.player.code.utils.lrc.StatusBarLyricsPublisher
 import yos.music.player.code.utils.lrc.chooseLyricCandidate
 import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.code.utils.player.FadeExo
+import yos.music.player.code.utils.player.optionalPlaybackTask
 import yos.music.player.code.utils.player.playbackIsWaiting
 import yos.music.player.code.utils.player.resolveUiPlayingState
 import yos.music.player.data.download.OfflineDownloadManager
@@ -67,17 +69,21 @@ import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.RemoteRetryManager
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.ui.widgets.effects.preloadNowPlayingBackground
+import yos.music.player.ui.widgets.effects.prefetchQueuedBackground
 import yos.music.player.ui.widgets.nowPlayingArtworkRequest
 import yos.music.player.ui.widgets.nowPlayingArtworkWidth
 import java.io.File
 
 class YosPlaybackService : MediaSessionService() {
     private val serviceJob = SupervisorJob()
-    private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + serviceJob)
+    private val serviceScope = CoroutineScope(PlaybackThread.dispatcher + serviceJob)
 
     private var focusPlayer: ExoPlayer? = null
-    private var mediaSession: MediaSession? = null
+    @Volatile private var mediaSession: MediaSession? = null
+    @Volatile private var playingOnTaskRemoval = false
     private var listenDurationJob: Job? = null
+    private var nextTrackJob: Job? = null
+    private var nextTrackKey: String? = null
     private lateinit var statusBarLyricsPublisher: StatusBarLyricsPublisher
     @Volatile private var tickerLyric: String? = null
 
@@ -97,27 +103,27 @@ class YosPlaybackService : MediaSessionService() {
     internal val isPlaybackStalled: Boolean
         get() = if (::networkRecovery.isInitialized) networkRecovery.isPlaybackStalled else false
 
-    internal fun currentPlayerForUi(): Player? = focusPlayer
-
-    fun startFullTrackCacheNow(uriString: String) {
-        if (::cacheManager.isInitialized) cacheManager.startFullTrackCacheNow(uriString)
+    internal fun playerOnPlaybackThread(): Player? {
+        check(PlaybackThread.isCurrent())
+        return focusPlayer
     }
 
-    fun pauseFullTrackCacheForSeek() {
-        if (::cacheManager.isInitialized) cacheManager.pauseFullTrackCacheForSeek()
+    internal fun sessionPlayerForCommands(): Player? {
+        check(PlaybackThread.isCurrent())
+        return mediaSession?.player
     }
 
-    fun pauseFullTrackCacheForEdit() {
-        if (::cacheManager.isInitialized) cacheManager.pauseFullTrackCacheForEdit()
+    suspend fun pauseFullTrackCacheForEdit() = withContext(PlaybackThread.dispatcher) {
+        if (serviceJob.isActive) cacheManager.pauseFullTrackCacheForEdit()
     }
 
     fun resumeFullTrackCacheAfterEdit() {
-        if (::cacheManager.isInitialized) cacheManager.resumeFullTrackCacheAfterEdit()
+        serviceScope.launch { cacheManager.resumeFullTrackCacheAfterEdit() }
     }
 
     @OptIn(UnstableApi::class)
     fun updateAudioFocusHandling(enabled: Boolean) {
-        focusPlayer?.let { it.setAudioAttributes(it.audioAttributes, enabled) }
+        serviceScope.launch { focusPlayer?.let { it.setAudioAttributes(it.audioAttributes, enabled) } }
     }
 
     internal fun beginPlayCount(uri: Uri?, positionMs: Long = 0L, counted: Boolean? = false) {
@@ -150,19 +156,19 @@ class YosPlaybackService : MediaSessionService() {
         if (::persistenceManager.isInitialized) persistenceManager.saveStatusOnlyAsync(delayMs)
     }
 
-    fun saveDataSync() {
-        if (::persistenceManager.isInitialized) persistenceManager.saveDataSync()
+    suspend fun saveDataSync() = withContext(PlaybackThread.dispatcher) {
+        persistenceManager.saveDataSync()
     }
 
     @OptIn(UnstableApi::class)
-    fun setCustomButtons(player: Player) {
-        val session = mediaSession ?: return
-        session.setCustomLayout(
-            buildMediaSessionCustomButtons(player, shuffleMode, repeatMode)
-        )
-        session.setSessionExtras(
-            buildWanderSessionExtras(MediaController.wanderMode.value)
-        )
+    fun setCustomButtons() {
+        serviceScope.launch {
+            val session = mediaSession ?: return@launch
+            session.setCustomLayout(
+                buildMediaSessionCustomButtons(session.player, shuffleMode, repeatMode)
+            )
+            session.setSessionExtras(buildWanderSessionExtras(MediaController.wanderMode.value))
+        }
     }
 
     private fun updateWaitingUi(player: Player) {
@@ -175,8 +181,11 @@ class YosPlaybackService : MediaSessionService() {
         )
     }
 
-    internal fun syncPlaybackUiState(player: Player? = focusPlayer) {
-        val p = player ?: return
+    internal fun syncPlaybackUiState() {
+        serviceScope.launch { focusPlayer?.let(::syncPlaybackUiState) }
+    }
+
+    private fun syncPlaybackUiState(p: Player) {
         if (!p.playWhenReady && !FadeExo.isPausePending && FadeExo.isFadeRunning) {
             FadeExo.cancelAnimator()
         }
@@ -208,69 +217,77 @@ class YosPlaybackService : MediaSessionService() {
     private fun prefetchNextTrack(currentUri: String) {
         val queue = playingMusicList.value ?: return
         if (queue.size < 2) return
-        val index = queue.indexOfFirst { it.uri?.toString() == currentUri }
-        if (index < 0) return
+        val index = focusPlayer?.currentMediaItemIndex ?: return
+        if (queue.getOrNull(index)?.uri?.toString() != currentUri) return
         val next = queue.getOrNull(index + 1)
-            ?: queue.firstOrNull().takeIf { mediaControl?.repeatMode == REPEAT_MODE_ALL }
+            ?: queue.firstOrNull().takeIf { focusPlayer?.repeatMode == REPEAT_MODE_ALL }
             ?: return
         val key = next.uri?.toString() ?: return
-        val thumb = OfflineDownloadManager.getLocalCoverUri(key) ?: next.thumb ?: return
-        val width = nowPlayingArtworkWidth(this)
-        Coil.imageLoader(this).enqueue(nowPlayingArtworkRequest(this, thumb, width))
-        preloadNowPlayingBackground(this, key, thumb)
-        val localDownload = OfflineDownloadManager.getDownloadedFile(key)
-        if (next.serverId == null) {
-            next.uri?.path?.let { path ->
-                localLyricsLoader.prefetchNext(key, path, next.duration)
-            }
-        } else if (localDownload != null) {
-            val dlRecord = OfflineDownloadManager.getRecord(key)
-            val cached = RemoteTagDatabase.get(key)
-            serviceScope.launch(Dispatchers.IO) {
-                val sidecar = dlRecord?.localSidecarLyricPath
-                    ?.let { File(it) }
-                    ?.takeIf { it.isFile && it.length() > 0L }
-                    ?.let { runCatching { yos.music.player.code.utils.lrc.LyricsTextDecoder.decode(it.readBytes()) }.getOrNull() }
-                    ?.takeIf { it.isNotBlank() }
-                    ?: cached?.sidecarLyrics
-                val translation = dlRecord?.localTranslationLyricPath
-                    ?.let { File(it) }
-                    ?.takeIf { it.isFile && it.length() > 0L }
-                    ?.let { runCatching { yos.music.player.code.utils.lrc.LyricsTextDecoder.decode(it.readBytes()) }.getOrNull() }
-                    ?.takeIf { it.isNotBlank() }
-                    ?: cached?.translationLyrics
-                val embedded = runCatching {
-                    AudioMetadataUtils.extractEmbeddedLyrics(localDownload.absolutePath)
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: cached?.lyrics
-                val candidate = chooseLyricCandidate(embedded, sidecar)
-                if (candidate != null) {
-                    LyricsController.cacheRawLyrics(
-                        key, candidate.first, candidate.second, next.duration,
-                        translationText = translation
-                    )
+        if (key == currentUri || key == nextTrackKey) return
+        nextTrackJob?.cancel()
+        nextTrackKey = key
+        nextTrackJob = serviceScope.launch {
+            // Coalesce metadata callbacks and avoid contending with the track
+            // that just started while the user skips rapidly.
+            delay(250)
+            if (playingMusicList.value !== queue || focusPlayer?.currentMediaItemIndex != index) return@launch
+            optionalPlaybackTask(
+                onFailure = { android.util.Log.w("Flamingo", "下一首预加载失败", it) }
+            ) {
+                val (thumb, localDownload) = withContext(Dispatchers.IO) {
+                    val cover = OfflineDownloadManager.getLocalCoverUri(key) ?: next.thumb
+                    val file = if (next.serverId == null) null else OfflineDownloadManager.getDownloadedFile(key)
+                    cover to file
                 }
-            }
-        } else {
-            val cached = RemoteTagDatabase.get(key)
-            val candidate = chooseLyricCandidate(cached?.lyrics, cached?.sidecarLyrics)
-            if (candidate != null) {
-                val translation = cached?.translationLyrics
-                serviceScope.launch(Dispatchers.IO) {
-                    LyricsController.cacheRawLyrics(
-                        key, candidate.first, LyricSource.REMOTE_CACHE, next.duration,
-                        translationText = translation
-                    )
+                if (playingMusicList.value !== queue) return@optionalPlaybackTask
+                if (next.serverId == null) {
+                    next.uri.path?.let { localLyricsLoader.prefetchNext(key, it, next.duration) }
+                } else {
+                    if (localDownload == null) cacheManager.prefetchAudioHead(key)
+                    if (!LyricsController.isCached(key)) {
+                        withContext(Dispatchers.IO) { prefetchRemoteLyrics(key, localDownload, next.duration) }
+                    }
                 }
+                // Give the current cover (400ms debounce) priority. Execute in
+                // the same job so a new track can also cancel a pending Coil load.
+                if (thumb == null) return@optionalPlaybackTask
+                delay(400)
+                if (playingMusicList.value !== queue ||
+                    MediaViewModelObject.nowPlayingBackground.value.artworkUri == thumb
+                ) return@optionalPlaybackTask
+                val context = applicationContext
+                val width = nowPlayingArtworkWidth(context)
+                Coil.imageLoader(context).execute(nowPlayingArtworkRequest(context, thumb, width))
+                prefetchQueuedBackground(context, thumb)
             }
-            if (::cacheManager.isInitialized) cacheManager.prefetchAudioHead(key)
         }
+    }
+
+    private fun prefetchRemoteLyrics(key: String, localDownload: File?, durationMs: Long) {
+        val cached = RemoteTagDatabase.get(key)
+        val record = if (localDownload != null) OfflineDownloadManager.getRecord(key) else null
+        fun readSidecar(path: String?): String? = path?.let { name ->
+            runCatching {
+                val file = File(name)
+                if (file.isFile && file.length() > 0L) LyricsTextDecoder.decode(file.readBytes()) else null
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        val sidecar = readSidecar(record?.localSidecarLyricPath) ?: cached?.sidecarLyrics
+        val embedded = localDownload?.let {
+            runCatching { AudioMetadataUtils.extractEmbeddedLyrics(it.absolutePath) }.getOrNull()
+        }?.takeIf { it.isNotBlank() } ?: cached?.lyrics
+        val candidate = chooseLyricCandidate(embedded, sidecar) ?: return
+        val translation = readSidecar(record?.localTranslationLyricPath) ?: cached?.translationLyrics
+        LyricsController.cacheRawLyrics(
+            key, candidate.first, if (localDownload == null) LyricSource.REMOTE_CACHE else candidate.second,
+            durationMs, translationText = translation
+        )
     }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
-        instance = this
-        MediaController.appContext = this
+        MediaController.appContext = applicationContext
 
         cacheManager = RemoteTrackCacheManager(
             serviceScope = serviceScope,
@@ -280,7 +297,7 @@ class YosPlaybackService : MediaSessionService() {
         )
         persistenceManager = PlaybackPersistenceManager(
             serviceScope = serviceScope,
-            playerProvider = { mediaSession?.player ?: mediaControl },
+            playerProvider = { focusPlayer },
             playCounts = playCounts
         )
         networkRecovery = PlaybackNetworkRecovery(
@@ -324,6 +341,7 @@ class YosPlaybackService : MediaSessionService() {
                     }
                 )
         )
+            .setLooper(PlaybackThread.looper)
             .setMediaSourceFactory(
                 ProgressiveMediaSource.Factory(
                     if (cache != null) {
@@ -344,8 +362,10 @@ class YosPlaybackService : MediaSessionService() {
         networkRecovery.registerNetworkMonitor()
 
         val forwardingPlayer = PlaybackForwardingPlayer(player)
-        MediaViewModelObject.repeatMode.intValue = player.repeatMode
-        forwardingPlayer.addListener(ServicePlayerListener(player))
+        serviceScope.launch {
+            MediaViewModelObject.repeatMode.intValue = player.repeatMode
+            forwardingPlayer.addListener(ServicePlayerListener(player))
+        }
 
         listenDurationJob?.cancel()
         listenDurationJob = serviceScope.launch {
@@ -404,8 +424,6 @@ class YosPlaybackService : MediaSessionService() {
         setMediaNotificationProvider(
             TickerMediaNotificationProvider(notificationProvider) { tickerLyric }
         )
-        setCustomButtons(forwardingPlayer)
-
         statusBarLyricsPublisher = StatusBarLyricsPublisher(
             context = this,
             scope = serviceScope,
@@ -429,19 +447,27 @@ class YosPlaybackService : MediaSessionService() {
             tickerPublisher = { line ->
                 if (tickerLyric != line) {
                     tickerLyric = line
-                    mediaSession?.let { onUpdateNotification(it, false) }
+                    serviceScope.launch(Dispatchers.Main.immediate) {
+                        if (mediaSession != null) triggerNotificationUpdate()
+                    }
                 }
             }
-        ).also { it.start() }
+        )
+        instance = this
+        setCustomButtons()
+        statusBarLyricsPublisher.start()
     }
 
     @OptIn(UnstableApi::class)
     private inner class PlaybackForwardingPlayer(private val player: ExoPlayer) : ForwardingPlayer(player) {
+        private val remoteSchemes = setOf("http", "https", "webdav", "smb")
+
         override fun prepare() {
             val uri = player.currentMediaItem?.localConfiguration?.uri
-            val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb") &&
+            val retryRemote = player.playerError != null &&
+                uri?.scheme in remoteSchemes &&
                 !OfflineDownloadManager.isDownloaded(uri.toString())
-            if (isRemote && player.playerError != null) {
+            if (retryRemote) {
                 networkRecovery.cancelNetworkPlaybackRetry()
                 serviceScope.launch {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -458,9 +484,10 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun play() {
             val uri = player.currentMediaItem?.localConfiguration?.uri
-            val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb") &&
+            val retryRemote = player.playerError != null &&
+                uri?.scheme in remoteSchemes &&
                 !OfflineDownloadManager.isDownloaded(uri.toString())
-            if (isRemote && player.playerError != null) {
+            if (retryRemote) {
                 prepare()
                 player.playWhenReady = true
                 MediaViewModelObject.isPlaying.value = true
@@ -493,7 +520,18 @@ class YosPlaybackService : MediaSessionService() {
             super.seekForward()
         }
 
-        override fun isPlaying(): Boolean = player.isPlaying
+        // MediaSessionService.onTaskRemoved queries and pauses sessions on Main.
+        // Never block Main behind the player's legacy queue publication.
+        override fun isPlaying(): Boolean =
+            if (PlaybackThread.isCurrent()) player.isPlaying else playingOnTaskRemoval
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (PlaybackThread.isCurrent()) {
+                player.playWhenReady = playWhenReady
+            } else {
+                serviceScope.launch { player.playWhenReady = playWhenReady }
+            }
+        }
 
         override fun getAvailableCommands(): Player.Commands =
             resolveWanderAvailableCommands(
@@ -548,15 +586,17 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
-                SleepTimerManager.onManualPause()
+                serviceScope.launch(Dispatchers.Main.immediate) { SleepTimerManager.onManualPause() }
             }
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             MediaViewModelObject.repeatMode.intValue = repeatMode
+            setCustomButtons()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playingOnTaskRemoval = isPlaying
             super.onIsPlayingChanged(isPlaying)
             syncPlaybackUiState(player)
         }
@@ -615,9 +655,13 @@ class YosPlaybackService : MediaSessionService() {
                     Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED
                 )
             ) {
-                persistenceManager.saveDataWithDelay()
+                // Player state and track changes do not rebuild the queue.
+                // A pending queue replacement is detected by snapshot identity.
+                persistenceManager.saveStatusOnlyAsync(delayMs = 200)
             } else if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
                 persistenceManager.saveStatusOnlyAsync(delayMs = 300)
+            } else if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
+                persistenceManager.onTimelineChanged()
             }
             val uri = player.currentMediaItem?.localConfiguration?.uri
             if (uri != null && countPlayIfDue(player, uri)) {
@@ -627,6 +671,9 @@ class YosPlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            MediaController.currentQueueIndex.intValue = if (mediaItem == null) -1 else player.currentMediaItemIndex
+            nextTrackJob?.cancel()
+            nextTrackKey = null
             cacheManager.onTrackChanged()
             networkRecovery.onTrackChanged()
             val newUri = mediaItem?.localConfiguration?.uri?.toString()
@@ -635,7 +682,7 @@ class YosPlaybackService : MediaSessionService() {
                 playlistChanged = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
             )
             RemoteRetryManager.onTrackChanged(newUri)
-            SleepTimerManager.onTrackChanged(newUri, reason)
+            serviceScope.launch(Dispatchers.Main.immediate) { SleepTimerManager.onTrackChanged(newUri, reason) }
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 SleepTimerManager.checkFinishCurrentSong(newUri)
             }
@@ -671,7 +718,7 @@ class YosPlaybackService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction == shuffleMode) {
                 toggleShuffle()
-                setCustomButtons(player)
+                setCustomButtons()
             } else if (customCommand.customAction == repeatMode) {
                 if (!MediaController.wanderMode.value) {
                     player.repeatMode = when (player.repeatMode) {
@@ -680,7 +727,7 @@ class YosPlaybackService : MediaSessionService() {
                         else -> REPEAT_MODE_OFF
                     }
                 }
-                setCustomButtons(player)
+                setCustomButtons()
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
@@ -719,32 +766,41 @@ class YosPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        networkRecovery.destroy()
-        focusPlayer = null
-        cacheManager.destroy()
-        metadataSync.cancelTagExtract()
-        listenDurationJob?.cancel()
-        ListenStatsLibrary.flush()
-        if (::statusBarLyricsPublisher.isInitialized) statusBarLyricsPublisher.stop()
-        localLyricsLoader.cancel()
-        MediaController.refreshJob?.cancel()
-        instance = null
-        MediaViewModelObject.isBuffering.value = false
-        RemoteRetryManager.clearPlaybackRetries()
-        persistenceManager.saveDataSync()
-        mediaSession?.run {
-            player.release()
-            release()
-            mediaSession = null
+        // Unregister the session ID now so an immediate rebind can create its
+        // replacement. Media3 posts the listener teardown to the player looper.
+        if (instance === this) instance = null
+        mediaSession?.let { session ->
+            removeSession(session)
+            session.release()
         }
-        FadeExo.cancelAnimator()
-        serviceScope.cancel()
+        mediaSession = null
+        PlaybackThread.handler.post {
+            networkRecovery.destroy()
+            cacheManager.destroy()
+            metadataSync.cancelTagExtract()
+            listenDurationJob?.cancel()
+            if (::statusBarLyricsPublisher.isInitialized) statusBarLyricsPublisher.stop()
+            localLyricsLoader.cancel()
+            MediaController.refreshJob?.cancel()
+            MediaViewModelObject.isBuffering.value = false
+            RemoteRetryManager.clearPlaybackRetries()
+            serviceScope.cancel()
+            FadeExo.cancelAnimator()
+            try {
+                persistenceManager.saveDataSync()
+                ListenStatsLibrary.flush()
+            } finally {
+                focusPlayer?.release()
+                focusPlayer = null
+            }
+        }
         super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        ListenStatsLibrary.flush()
-        persistenceManager.saveDataSync()
+        // Ongoing playback can outlive the task. Final teardown is ordered on the same looper.
+        serviceScope.launch(Dispatchers.IO) { ListenStatsLibrary.flush() }
+        persistenceManager.saveDataNow()
         super.onTaskRemoved(rootIntent)
     }
 

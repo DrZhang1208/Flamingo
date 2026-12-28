@@ -2,24 +2,31 @@ package yos.music.player.code.utils.lrc
 
 import com.google.gson.JsonParser
 import yos.music.player.code.utils.lrc.YosLrcFactory.LyricSegment
-import kotlin.math.abs
+
+private val repeatedOpenBracket = Regex("""\[{2,}""")
+
+private val repeatedCloseBracket = Regex("""\]{2,}""")
 
 // ── LRC / Enhanced LRC / SPL / KRC / YRC / QRC / Lyricify Parsers ──
 
 internal fun YosLrcFactory.parseLrcLike(text: String): List<YosLyricLine> {
-    val rawLines = text.lines().filter { raw ->
+    val rawLines = text.lineSequence().filter { raw ->
         val line = raw.trim()
         line.isNotEmpty() && !metadataRegex.matches(line) &&
             !(line.startsWith("{") && line.endsWith("}")) &&
             !(lrcTimeTagRegex.find(line) == null && keyValueRegex.matches(line))
     }
     val parsed = mutableListOf<YosLyricLine>()
+    // LRC times are integral milliseconds until applyOffset runs. One lookup
+    // handles both interleaved and whole-file translation blocks in source order.
+    val indexes = HashMap<Float, Int>()
     rawLines.forEach { rawLine ->
         // Collapse malformed repeated opening/closing brackets independently without
         // breaking the valid `][` boundary between adjacent timestamps.
-        val line = rawLine.trim()
-            .replace(Regex("""\[{2,}"""), "[")
-            .replace(Regex("""\]{2,}"""), "]")
+        val trimmed = rawLine.trim()
+        val line = if ("[[" in trimmed || "]]" in trimmed) {
+            trimmed.replace(repeatedOpenBracket, "[").replace(repeatedCloseBracket, "]")
+        } else trimmed
         val leadingTags = mutableListOf<MatchResult>()
         var nextStart = 0
         while (nextStart < line.length) {
@@ -85,7 +92,9 @@ internal fun YosLrcFactory.parseLrcLike(text: String): List<YosLyricLine> {
                     explicitWordTiming = false
                 )
             }
-            addOrMergeLine(parsed, entry)
+            val target = indexes.getOrPut(entry.startMs) { parsed.size }
+            if (target == parsed.size) parsed += entry
+            else parsed[target] = mergeLyricLine(parsed[target], entry)
         }
     }
     return parsed
@@ -93,11 +102,7 @@ internal fun YosLrcFactory.parseLrcLike(text: String): List<YosLyricLine> {
 
 private fun dedupeTimestamps(times: List<Float>): List<Float> {
     if (times.size <= 1) return times
-    val result = ArrayList<Float>(times.size)
-    for (time in times) {
-        if (result.none { abs(it - time) < 1f }) result += time
-    }
-    return result
+    return times.distinct()
 }
 
 private fun YosLrcFactory.parseInlineTimedLine(

@@ -54,111 +54,122 @@ data class ListenStatsUiData(
     val topAlbumsWeek: List<TopAlbumEntry>
 )
 
+/** The library publishes new list instances. Comparing long lists on the UI thread is expensive. */
+internal class StatsKey(
+    val songs: List<YosMediaItem>,
+    val version: Int,
+    val countVersion: Long
+) {
+    private val size = songs.size
+
+    override fun equals(other: Any?): Boolean =
+        other is StatsKey && songs === other.songs && size == other.size &&
+            version == other.version && countVersion == other.countVersion
+
+    override fun hashCode(): Int =
+        31 * (31 * (31 * System.identityHashCode(songs) + size) + version) + countVersion.hashCode()
+}
+
+internal fun currentStatsKey() =
+    StatsKey(MusicLibrary.songs, ListenStatsLibrary.version, MusicLibrary.playCountVersion)
+
+// Insert after ties to preserve the encounter order of stable sortedByDescending().take(10).
+private inline fun <T> MutableList<T>.offerTopTen(
+    plays: Int,
+    count: (T) -> Int,
+    entry: () -> T
+) {
+    if (size == 10 && plays <= count(last())) return
+    if (size == 10) removeAt(lastIndex)
+    var at = size
+    while (at > 0 && count(this[at - 1]) < plays) at--
+    add(at, entry())
+}
+
+internal class TopPlays {
+    private class Group(val name: String, var representative: YosMediaItem) {
+        var plays = 0
+        var durationMs = 0L
+        private var bestCount = 0
+
+        fun add(song: YosMediaItem, count: Int, duration: Long) {
+            plays += count
+            durationMs += duration
+            val hasArt = song.thumb != null
+            val bestHasArt = representative.thumb != null
+            if ((hasArt && !bestHasArt) || (hasArt == bestHasArt && count > bestCount)) {
+                representative = song
+                bestCount = count
+            }
+        }
+    }
+
+    var totalPlays = 0
+        private set
+    var distinctSongs = 0
+        private set
+    val songs = ArrayList<TopSongEntry>(10)
+    private val artists = LinkedHashMap<String, Group>()
+    private val albums = LinkedHashMap<String, Group>()
+
+    fun add(song: YosMediaItem, count: Int, duration: Long) {
+        totalPlays += count
+        distinctSongs++
+        songs.offerTopTen(count, { it.plays }) { TopSongEntry(song, count, duration) }
+        for (artist in song.artistsList ?: defaultArtists) {
+            artists.getOrPut(artist) { Group(artist, song) }.add(song, count, duration)
+        }
+        val album = song.album ?: defaultAlbum
+        albums.getOrPut(album) { Group(album, song) }.add(song, count, duration)
+    }
+
+    private fun best(groups: Map<String, Group>): List<Group> {
+        val result = ArrayList<Group>(10)
+        for (group in groups.values) result.offerTopTen(group.plays, { it.plays }) { group }
+        return result
+    }
+
+    fun topArtists() = best(artists).map {
+        TopArtistEntry(it.name, it.plays, it.representative.thumb, it.durationMs)
+    }
+
+    fun topAlbums() = best(albums).map {
+        TopAlbumEntry(it.name, it.plays, it.representative)
+    }
+}
+
 /** 在后台线程计算全部统计数据；没有任何数据时返回 null（UI 隐藏相关区块） */
 fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
-    val uriToSong = HashMap<String, YosMediaItem>(songs.size * 2)
-    for (song in songs) {
-        song.uri?.toString()?.let { uriToSong[it] = song }
-    }
-
     val recentUris = ListenStatsLibrary.getRecentUris(200)
-    val weekCounts = ListenStatsLibrary.getPlayCountsInRecentDays(7)
-
-    // 全时段播放次数（沿用 incrementPlayCount 的历史数据；一次快照避免逐首加锁）
-    val playCountSnapshot = MusicLibrary.getPlayCountSnapshot()
-    val countedAll = ArrayList<Pair<YosMediaItem, Int>>(64)
-    for (song in songs) {
-        val count = song.uri?.toString()?.let { playCountSnapshot[it] } ?: 0
-        if (count > 0) countedAll.add(song to count)
-    }
+    val playCounts = MusicLibrary.getPlayCountSnapshot()
     val totalDurationMs = ListenStatsLibrary.getTotalDuration()
-    if (countedAll.isEmpty() && recentUris.isEmpty() && totalDurationMs <= 0L) {
-        PlayCountStatsCache.warm(songs, ListenStatsLibrary.version, playCountSnapshot, emptyMap())
-        return null
-    }
+    val noHistory = recentUris.isEmpty() && totalDurationMs <= 0L
+    if (noHistory && playCounts.isEmpty()) return null
 
-    val countedWeek = ArrayList<Pair<YosMediaItem, Int>>(32)
+    // The home page only needs the top ten. Full library ranking is built on demand.
+    val weekCounts = ListenStatsLibrary.getPlayCountsInRecentDays(7)
+    val durations = ListenStatsLibrary.getDurationSnapshot()
+    val wanted = recentUris.toHashSet().apply { addAll(weekCounts.keys) }
+    val recentByUri = HashMap<String, YosMediaItem>(wanted.size)
+    val all = TopPlays()
+    for (song in songs) {
+        val uri = song.uri?.toString() ?: continue
+        if (uri in wanted) recentByUri[uri] = song
+        val count = playCounts[uri] ?: continue
+        if (count > 0) all.add(song, count, durations[uri] ?: 0L)
+    }
+    if (noHistory && all.distinctSongs == 0) return null
+
+    val week = TopPlays()
+    val weekDurations = ListenStatsLibrary.getUriDurationsInRecentDays(7)
     for ((uri, count) in weekCounts) {
-        uriToSong[uri]?.let { countedWeek.add(it to count) }
+        val song = recentByUri[uri] ?: continue
+        // 周时长按天分桶数据从启用日起积累；未积累的歌曲先回退累计时长。
+        val duration = weekDurations[uri]?.takeIf { it > 0L } ?: durations[uri] ?: 0L
+        week.add(song, count, duration)
     }
 
-    fun buildTopSongs(
-        counted: List<Pair<YosMediaItem, Int>>,
-        durationOf: (String) -> Long
-    ): List<TopSongEntry> =
-        counted.sortedByDescending { it.second }
-            .take(10)
-            .map { (song, count) ->
-                TopSongEntry(
-                    song = song,
-                    plays = count,
-                    durationMs = durationOf(song.uri?.toString() ?: "")
-                )
-            }
-
-    fun buildTopArtists(
-        counted: List<Pair<YosMediaItem, Int>>,
-        durationOf: (String) -> Long
-    ): List<TopArtistEntry> {
-        val playsByArtist = LinkedHashMap<String, Int>()
-        val durationByArtist = HashMap<String, Long>()
-        // 代表曲目：优先取有封面的最高播放次数歌曲，否则取最高播放次数歌曲
-        val best = HashMap<String, Pair<YosMediaItem, Int>>()
-        val bestWithArt = HashMap<String, Pair<YosMediaItem, Int>>()
-        for ((song, count) in counted) {
-            val songDuration = durationOf(song.uri?.toString() ?: "")
-            for (artist in song.artistsList ?: defaultArtists) {
-                playsByArtist[artist] = (playsByArtist[artist] ?: 0) + count
-                durationByArtist[artist] = (durationByArtist[artist] ?: 0L) + songDuration
-                val current = best[artist]
-                if (current == null || count > current.second) best[artist] = song to count
-                if (song.thumb != null) {
-                    val currentArt = bestWithArt[artist]
-                    if (currentArt == null || count > currentArt.second) bestWithArt[artist] = song to count
-                }
-            }
-        }
-        return playsByArtist.entries
-            .sortedByDescending { it.value }
-            .take(10)
-            .map { (artist, count) ->
-                TopArtistEntry(
-                    name = artist,
-                    plays = count,
-                    thumb = bestWithArt[artist]?.first?.thumb ?: best[artist]?.first?.thumb,
-                    durationMs = durationByArtist[artist] ?: 0L
-                )
-            }
-    }
-
-    fun buildTopAlbums(counted: List<Pair<YosMediaItem, Int>>): List<TopAlbumEntry> {
-        val playsByAlbum = LinkedHashMap<String, Int>()
-        val best = HashMap<String, Pair<YosMediaItem, Int>>()
-        val bestWithArt = HashMap<String, Pair<YosMediaItem, Int>>()
-        for ((song, count) in counted) {
-            val album = song.album ?: defaultAlbum
-            playsByAlbum[album] = (playsByAlbum[album] ?: 0) + count
-            val current = best[album]
-            if (current == null || count > current.second) best[album] = song to count
-            if (song.thumb != null) {
-                val currentArt = bestWithArt[album]
-                if (currentArt == null || count > currentArt.second) bestWithArt[album] = song to count
-            }
-        }
-        return playsByAlbum.entries
-            .sortedByDescending { it.value }
-            .take(10)
-            .map { (album, count) ->
-                TopAlbumEntry(
-                    name = album,
-                    plays = count,
-                    representative = bestWithArt[album]?.first ?: best[album]?.first ?: counted.first().first
-                )
-            }
-    }
-
-    // 最近播放：歌曲（去重、最新在前，主页两列卡片最多 6 首）与专辑（按最近播放顺序）
-    val recentSongs = recentUris.mapNotNull { uriToSong[it] }
+    val recentSongs = recentUris.mapNotNull { recentByUri[it] }
     val recentAlbums = ArrayList<TopAlbumEntry>(10)
     val seenAlbums = HashSet<String>()
     for (song in recentSongs) {
@@ -169,85 +180,62 @@ fun computeListenStatsUiData(songs: List<YosMediaItem>): ListenStatsUiData? {
         }
     }
 
-    val durationSnapshot = ListenStatsLibrary.getDurationSnapshot()
-    PlayCountStatsCache.warm(songs, ListenStatsLibrary.version, playCountSnapshot, durationSnapshot)
-    val weekUriDurations = ListenStatsLibrary.getUriDurationsInRecentDays(7)
-    val allDurationOf: (String) -> Long = { uri -> durationSnapshot[uri] ?: 0L }
-    // 周时长按天分桶数据从启用日起积累；未积累的歌曲先回退累计时长，
-    // 列表不出现空时长行，积累后自然切换为周内真实值
-    val weekDurationOf: (String) -> Long = { uri ->
-        weekUriDurations[uri]?.takeIf { it > 0L } ?: (durationSnapshot[uri] ?: 0L)
-    }
-
+    val twoWeeks = ListenStatsLibrary.getDailyDurations(14)
+    val weekDaily = twoWeeks.takeLast(7)
     return ListenStatsUiData(
         totalDurationMs = totalDurationMs,
-        totalPlays = countedAll.sumOf { it.second },
-        totalDistinctSongs = countedAll.size,
-        weekDurationMs = ListenStatsLibrary.getDurationInRecentDays(7),
-        lastWeekDurationMs = ListenStatsLibrary.getDailyDurations(14).take(7).sumOf { it.second },
-        weekPlays = countedWeek.sumOf { it.second },
-        weekDistinctSongs = countedWeek.size,
-        weekDaily = ListenStatsLibrary.getDailyDurations(7),
+        totalPlays = all.totalPlays,
+        totalDistinctSongs = all.distinctSongs,
+        weekDurationMs = weekDaily.sumOf { it.second },
+        lastWeekDurationMs = twoWeeks.take(7).sumOf { it.second },
+        weekPlays = week.totalPlays,
+        weekDistinctSongs = week.distinctSongs,
+        weekDaily = weekDaily,
         listenStreakDays = ListenStatsLibrary.getActiveDayStreak(),
         hourHistogramWeek = ListenStatsLibrary.getHourHistogram(7).toList(),
         hourHistogramAll = ListenStatsLibrary.getHourHistogram(0).toList(),
         recentSongs = recentSongs.take(12),
         recentAlbums = recentAlbums,
         recentSongCount = recentSongs.size,
-        topSongsAll = buildTopSongs(countedAll, allDurationOf),
-        topSongsWeek = buildTopSongs(countedWeek, weekDurationOf),
-        topArtistsAll = buildTopArtists(countedAll, allDurationOf),
-        topArtistsWeek = buildTopArtists(countedWeek, weekDurationOf),
-        topAlbumsAll = buildTopAlbums(countedAll),
-        topAlbumsWeek = buildTopAlbums(countedWeek)
+        topSongsAll = all.songs,
+        topSongsWeek = week.songs,
+        topArtistsAll = all.topArtists(),
+        topArtistsWeek = week.topArtists(),
+        topAlbumsAll = all.topAlbums(),
+        topAlbumsWeek = week.topAlbums()
     )
 }
 
-/** 进程级统计缓存与互斥锁：主页/我的同时订阅时只计算一次，避免并发重复全量聚合 */
+/** 主页/我的同时订阅时只计算一次；单个不可变快照也能缓存空结果。 */
 private val listenStatsComputeMutex = Mutex()
+private class ListenStatsSnapshot(val key: StatsKey, val data: ListenStatsUiData?)
 
 @Volatile
-private var listenStatsCache: ListenStatsUiData? = null
+private var listenStatsCache: ListenStatsSnapshot? = null
 
-@Volatile
-private var listenStatsCacheVersion: Int = Int.MIN_VALUE
-
-@Volatile
-private var listenStatsCacheSongsRef: List<YosMediaItem>? = null
-
-@Volatile
-private var listenStatsCacheSongsSize: Int = -1
-
-/** 订阅歌曲库与统计版本号，在后台线程计算；无数据时为 null */
 @Composable
 fun rememberListenStatsUiData(): ListenStatsUiData? {
-    val songs = MusicLibrary.songs
-    val version = ListenStatsLibrary.version
-    val cacheHit = listenStatsCacheVersion == version &&
-        listenStatsCacheSongsRef === songs &&
-        listenStatsCacheSongsSize == songs.size
-    if (cacheHit) {
-        return listenStatsCache
-    }
-    return produceState<ListenStatsUiData?>(listenStatsCache, version, songs) {
-        val fresh = listenStatsComputeMutex.withLock {
-            if (listenStatsCacheVersion == version &&
-                listenStatsCacheSongsRef === songs &&
-                listenStatsCacheSongsSize == songs.size
-            ) {
-                listenStatsCache
-            } else {
-                withContext(Dispatchers.Default) {
-                    runCatching { computeListenStatsUiData(songs) }.getOrNull()
-                }.also { computed ->
-                    listenStatsCache = computed
-                    listenStatsCacheVersion = version
-                    listenStatsCacheSongsRef = songs
-                    listenStatsCacheSongsSize = songs.size
-                }
+    val key = currentStatsKey()
+    val cached = listenStatsCache
+    if (cached?.key == key) return cached.data
+    return produceState(cached?.data, key) {
+        listenStatsComputeMutex.withLock {
+            val hit = listenStatsCache
+            if (hit?.key == key) {
+                value = hit.data
+                return@withLock
+            }
+            val computed = withContext(Dispatchers.Default) {
+                runCatching { computeListenStatsUiData(key.songs) }
+            }.getOrElse {
+                android.util.Log.e("Flamingo", "听歌统计计算失败", it)
+                return@withLock
+            }
+            if (key == currentStatsKey()) {
+                listenStatsCache = ListenStatsSnapshot(key, computed)
+                value = computed
             }
         }
-        value = fresh
     }.value
 }
 

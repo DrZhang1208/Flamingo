@@ -27,7 +27,7 @@ data class YosLyricLine(
     val explicitWordTiming: Boolean? = null
 ) {
     val text: String
-        get() = lyricsTextLine ?: tokens.joinToString(separator = "") { it.text }
+        get() = lyricsTextLine ?: tokens.singleOrNull()?.text ?: tokens.joinToString(separator = "") { it.text }
 
     val isCountdown: Boolean
         get() = agent == COUNTDOWN_AGENT

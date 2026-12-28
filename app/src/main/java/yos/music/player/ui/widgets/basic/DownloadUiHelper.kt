@@ -40,16 +40,18 @@ internal fun buildSongDownloadMenuItem(
             label = "下载离线",
             icon = Icons.Rounded.Download,
             onClick = {
-                when (OfflineDownloadManager.enqueue(music)) {
-                    EnqueueOutcome.ENQUEUED ->
-                        Toast.makeText(context, "已加入下载队列", Toast.LENGTH_SHORT).show()
-                    EnqueueOutcome.PAUSED_FOR_WIFI ->
-                        Toast.makeText(context, "当前非 Wi-Fi，已加入队列等待下载", Toast.LENGTH_SHORT).show()
-                    EnqueueOutcome.ALREADY_DOWNLOADED ->
-                        Toast.makeText(context, "歌曲已下载", Toast.LENGTH_SHORT).show()
-                    EnqueueOutcome.ALREADY_QUEUED ->
-                        Toast.makeText(context, "歌曲已在下载队列中", Toast.LENGTH_SHORT).show()
-                    EnqueueOutcome.SKIPPED_LOCAL -> Unit
+                OfflineDownloadManager.enqueue(music) { outcome ->
+                    when (outcome) {
+                        EnqueueOutcome.ENQUEUED ->
+                            Toast.makeText(context, "已加入下载队列", Toast.LENGTH_SHORT).show()
+                        EnqueueOutcome.PAUSED_FOR_WIFI ->
+                            Toast.makeText(context, "当前非 Wi-Fi，已加入队列等待下载", Toast.LENGTH_SHORT).show()
+                        EnqueueOutcome.ALREADY_DOWNLOADED ->
+                            Toast.makeText(context, "歌曲已下载", Toast.LENGTH_SHORT).show()
+                        EnqueueOutcome.ALREADY_QUEUED ->
+                            Toast.makeText(context, "歌曲已在下载队列中", Toast.LENGTH_SHORT).show()
+                        EnqueueOutcome.SKIPPED_LOCAL -> Unit
+                    }
                 }
             }
         )
@@ -124,7 +126,7 @@ internal fun buildSongDownloadMenuItem(
     }
 }
 
-internal fun triggerBatchDownloadWithFeedback(
+internal suspend fun triggerBatchDownloadWithFeedback(
     songs: List<YosMediaItem>,
     context: Context
 ) {

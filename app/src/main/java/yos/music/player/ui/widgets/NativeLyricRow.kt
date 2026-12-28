@@ -127,27 +127,40 @@ internal fun nativeEmphaticNotes(glyphs: List<NativeLyricGlyph>): Set<NativeWord
 /** Before layout, source-token bounds also cover words joined across syllable tokens. */
 internal fun nativeLyricEmphasisEndMs(tokens: List<YosLyricToken>): Float {
     val lastNoteEnd = tokens.maxOfOrNull { it.endMs } ?: return Float.NEGATIVE_INFINITY
+    val single = tokens.singleOrNull()
+    if (single != null && single.endMs <= single.startMs) return lastNoteEnd
+    val text = single?.text ?: tokens.joinToString("") { it.text }
+    var word = nativeLatinWords.find(text)
+    var wordStart = Float.POSITIVE_INFINITY
+    var wordEnd = Float.NEGATIVE_INFINITY
+    var wordCount = 0
     var end = lastNoteEnd
     var offset = 0
-    val sources = tokens.map { token ->
-        val range = offset until offset + token.text.length
-        offset += token.text.length
-        val count = lyricGraphemeRanges(token.text).count { part ->
-            token.text.substring(part.first, part.last + 1).any { !it.isWhitespace() }
-        }
+    // A token can span many words and a word can span multiple tokens. Walk
+    // their UTF-16 boundaries together, segmenting each token only once.
+    for (token in tokens) {
+        val parts = lyricGraphemeRanges(token.text)
+        val count = parts.count { part -> part.any { !token.text[it].isWhitespace() } }
         if (count > 0) end = maxOf(end, nativeTtmlEmphasisEndMs(token.startMs, token.endMs,
             count, token.endMs >= lastNoteEnd - 1f))
-        range to token
-    }
-    for (word in nativeLatinWords.findAll(tokens.joinToString("") { it.text })) {
-        val contributing = sources.filter { (range, _) -> range.first <= word.range.last && range.last >= word.range.first }
-        if (contributing.isEmpty()) continue
-        val start = contributing.minOf { it.second.startMs }
-        val finish = contributing.maxOf { it.second.endMs }
-        val count = contributing.sumOf { (range, token) ->
-            lyricGraphemeRanges(token.text).count { range.first + it.first in word.range }
+        val tokenEnd = offset + token.text.length
+        var part = 0
+        while (word != null && word.range.first < tokenEnd) {
+            val range = word.range
+            wordStart = minOf(wordStart, token.startMs)
+            wordEnd = maxOf(wordEnd, token.endMs)
+            while (part < parts.size && offset + parts[part].first <= range.last) {
+                if (offset + parts[part].first >= range.first) wordCount++
+                part++
+            }
+            if (range.last >= tokenEnd) break
+            end = maxOf(end, nativeTtmlEmphasisEndMs(wordStart, wordEnd, wordCount, wordEnd >= lastNoteEnd - 1f))
+            wordStart = Float.POSITIVE_INFINITY
+            wordEnd = Float.NEGATIVE_INFINITY
+            wordCount = 0
+            word = word.next()
         }
-        end = maxOf(end, nativeTtmlEmphasisEndMs(start, finish, count, finish >= lastNoteEnd - 1f))
+        offset = tokenEnd
     }
     return end
 }
@@ -183,11 +196,11 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
             }
             if (right > left) glyphs += NativeLyricGlyph(left, right, layout.getLineTop(visualLine),
                 layout.getLineBottom(visualLine), motion,
-                token.text.substring(range.first, range.last + 1).all(Char::isWhitespace),
+                range.all { token.text[it].isWhitespace() },
                 rtl = layout.getBidiRunDirection(offset) == ResolvedTextDirection.Rtl, textOffset = offset,
                 textEnd = (startOffset + range.last + 1).coerceAtMost(text.length),
                 inkLeft = left, baseline = layout.getLineBaseline(visualLine),
-                independentInk = token.text.substring(range.first, range.last + 1).any { it.code in 33..126 },
+                independentInk = range.any { token.text[it].code in 33..126 },
                 visualLine = visualLine)
         }
         // A source word can span spaces and visual lines. Allocate its sweep over
@@ -217,18 +230,29 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
     }
     // Latin letters must retain one shaped surface while moving. Source timing can
     // split a word into multiple tokens, so group by paragraph text instead.
+    // Glyphs are still in source order here, including wrapped and bidi text.
+    var cursor = 0
     for (word in nativeLatinWords.findAll(text)) {
-        val indices = glyphs.indices.filter { glyphs[it].textOffset in word.range }
-        if (indices.isEmpty()) continue
-        val start = indices.minOf { glyphs[it].upliftMotion.startMs }
-        val end = indices.maxOf { glyphs[it].upliftMotion.endMs }
-        val motion = NativeWordMotion(start, end, glyphs[indices.first()].upliftMotion.leadMs)
-        val wordWidth = indices.sumOf { (glyphs[it].right - glyphs[it].left).toDouble() }.toFloat()
-        for ((order, index) in indices.withIndex()) glyphs[index] = glyphs[index].copy(
+        val range = word.range
+        while (cursor < glyphs.size && glyphs[cursor].textOffset < range.first) cursor++
+        val first = cursor
+        var start = Float.POSITIVE_INFINITY
+        var end = Float.NEGATIVE_INFINITY
+        var width = 0.0
+        while (cursor < glyphs.size && glyphs[cursor].textOffset <= range.last) {
+            val glyph = glyphs[cursor++]
+            start = minOf(start, glyph.upliftMotion.startMs)
+            end = maxOf(end, glyph.upliftMotion.endMs)
+            width += (glyph.right - glyph.left).toDouble()
+        }
+        val count = cursor - first
+        if (count == 0) continue
+        val motion = NativeWordMotion(start, end, glyphs[first].upliftMotion.leadMs)
+        for (index in first until cursor) glyphs[index] = glyphs[index].copy(
             upliftMotion = motion, emphasisMotion = motion, independentInk = true,
-            emphasisDelayMs = nativeTtmlGlyphDelayMs(order, indices.size, end - start,
+            emphasisDelayMs = nativeTtmlGlyphDelayMs(index - first, count, end - start,
                 terminal = end >= lastNoteEnd - 1f),
-            emphasisIndex = order, emphasisCount = indices.size, emphasisWordWidth = wordWidth)
+            emphasisIndex = index - first, emphasisCount = count, emphasisWordWidth = width.toFloat())
     }
     val emphatic = nativeEmphaticNotes(glyphs)
     for (index in glyphs.indices) if (glyphs[index].emphasisMotion in emphatic)
@@ -237,10 +261,19 @@ internal fun nativeLyricParagraph(layout: TextLayoutResult, tokens: List<YosLyri
     // Cuts now fall in empty space, preserving j/f overhangs and word-edge ink.
     val spaced = glyphs.groupBy { it.visualLine }.values.flatMap { row ->
         val ordered = row.sortedBy { it.left }
+        var previousInk: NativeLyricGlyph? = null
+        var nextInk = 0
         ordered.flatMapIndexed { index, glyph ->
-            if (!glyph.whitespace) listOf(glyph) else {
-                val before = ordered.take(index).lastOrNull { !it.whitespace }
-                val after = ordered.drop(index + 1).firstOrNull { !it.whitespace }
+            if (!glyph.whitespace) {
+                previousInk = glyph
+                listOf(glyph)
+            } else {
+                if (nextInk <= index) {
+                    nextInk = index + 1
+                    while (nextInk < ordered.size && ordered[nextInk].whitespace) nextInk++
+                }
+                val before = previousInk
+                val after = ordered.getOrNull(nextInk)
                 val middle = (glyph.left + glyph.right) / 2f
                 val fraction = (glyph.highlightStart + glyph.highlightEnd) / 2f
                 listOf(glyph.copy(right = middle, highlightEnd = fraction,
@@ -295,6 +328,12 @@ internal fun DrawScope.drawNativeLyricParagraph(
     // 长音强调（辉光/放大/上浮）。ttmlEffects 只管拉丁词独立着墨，强调另需显式逐字时长。
     emphasis: Boolean = ttmlEffects
 ) {
+    // At full press all letters share the same fill and baseline, including
+    // wrapped Latin words that normally use individual animated masks.
+    if (effectStrength <= 0f && upliftPx == 0f && bright == dim) {
+        paragraph.surface.drawSolid(this, bright, 0f)
+        return
+    }
     if (lineHighlight != null) {
         // Line-only lyrics share one colour across all wrapped fragments. Keep
         // this before the quiet-row shortcut: a long gap can outlive word timing
@@ -320,12 +359,13 @@ internal fun DrawScope.drawNativeLyricParagraph(
         paragraph.surface.drawSolid(this, if (lit) bright else dim, if (finished) upliftPx else 0f)
         return
     }
+    val sweep = highlight && bright != dim
     for (row in paragraph.rows) {
         val glyphs = row.glyphs
         if (glyphs.isEmpty() || row.right <= row.left) continue
         val feather = if (feathered) max(row.feather, 8.dp.toPx()) else 0.1f
         var cursor = if (row.rtl) row.right else row.left
-        if (highlight) for (glyph in glyphs) {
+        if (sweep) for (glyph in glyphs) {
             val start = glyph.motion.startMs + (glyph.motion.endMs - glyph.motion.startMs) * glyph.highlightStart
             if (timeMs < start) continue
             val progress = glyph.highlightProgress(timeMs)
@@ -432,12 +472,12 @@ private fun NativeLyricText(
         }
     }) { children, constraints ->
         val layoutKey = NativeLyricLayoutKey(tokens, independentStyle, constraints.maxWidth,
-            density.density, density.fontScale, direction, staticText)
+            density.density, density.fontScale, direction, staticText, wordTiming = !staticText && lineHighlight == null)
         if (cache.key != layoutKey) {
             cache.paragraph = preparedCache?.borrow(layoutKey) ?: run {
                 val result = measurer.measure(AnnotatedString(text), independentStyle,
                     constraints = Constraints(maxWidth = constraints.maxWidth), layoutDirection = direction)
-                if (staticText) NativeLyricParagraph(result, emptyList()) else nativeLyricParagraph(result, tokens)
+                layoutKey.paragraph(result)
                 // 主线程兜底构建的段落也回填仓内：回滚或重开时同样的行秒命中。
             }.also { built -> preparedCache?.put(layoutKey, built) }
             // Halo/scale are drawing effects, not extra line spacing. The row's
@@ -457,7 +497,7 @@ private fun NativeLyricText(
 @Composable
 internal fun NativeLyricRow(
     line: YosLyricLine, tokens: List<YosLyricToken>, staticText: Boolean,
-    active: Boolean, focused: Boolean, past: Boolean, blur: Float, nextStart: Float?,
+    active: Boolean, focused: Boolean, past: Boolean, blur: () -> Float, nextStart: Float?,
     seekRevision: Int = 0, nextIsCountdown: Boolean = false,
     time: () -> Float, showTranslation: Boolean, showRomaji: Boolean, mainColor: Color, subColor: Color,
     measurer: TextMeasurer, fontFamily: FontFamily?, onClick: () -> Unit, onLongClick: () -> Unit,
@@ -480,14 +520,12 @@ internal fun NativeLyricRow(
         if (animationsEnabled) spring(dampingRatio = 1f, stiffness = 650f) else snap(), label = "NativeLyricPress")
     val animatedFocus by animateFloatAsState(if (focused) 1f else 0f,
         if (animationsEnabled) spring(dampingRatio = 0.9f, stiffness = 320f) else snap(), label = "NativeLyricFocus")
-    val focus = if (animationsEnabled) animatedFocus else if (focused) 1f else 0f
     // A seek changes the sweep immediately. Reset emphasis in the same composition
     // so skipped rows never draw a new sweep through their old opacity animation.
     val animatedAlpha by key(seekRevision, SettingsLibrary.EnableWordByWordLyric) {
         animateFloatAsState(if (active || staticText || !past) 1f else 0.3f,
             if (animationsEnabled) spring(dampingRatio = 1f, stiffness = 700f) else snap(), label = "NativeLyricEmphasis")
     }
-    val alpha = if (animationsEnabled) animatedAlpha else if (active || staticText || !past) 1f else 0.3f
     val scale = SettingsLibrary.LyricFontScale.coerceIn(0.8f, 1.2f)
     val isBg = line.isBackground
     val side = line.otherSide
@@ -514,6 +552,9 @@ internal fun NativeLyricRow(
         .graphicsLayer {
             // Keep the leading baseline fixed through emphasis. Growth is
             // reserved at the other edge, so layout and wrapping stay stable.
+            // Read animated properties inside the layer, so display frames never
+            // recompose the text tree just to scale it or change its opacity.
+            val focus = if (animationsEnabled) animatedFocus else if (focused) 1f else 0f
             val focusScale = if (line.isCountdown || staticText) 1f else 1f + focus * (NATIVE_LYRIC_FOCUS_SCALE - 1f)
             // Stay inside the existing emphasis margins; pressing must not reflow text.
             scaleX = focusScale * (1f - feedback.value * 0.012f)
@@ -534,8 +575,9 @@ internal fun NativeLyricRow(
         .graphicsLayer {
             // Keep this node in place. Removing a blur modifier during DOWN can
             // detach/cancel the click recognizer on quiet, blurred rows.
-            renderEffect = if (blur > 0.25f && !staticText && !holding)
-                BlurEffect(blur.dp.toPx(), blur.dp.toPx(), TileMode.Decal) else null
+            val radius = blur()
+            renderEffect = if (radius > 0.25f && !staticText && !holding)
+                BlurEffect(radius.dp.toPx(), radius.dp.toPx(), TileMode.Decal) else null
         }
         .hoverable(interactionSource, enabled = feedbackEnabled)
         .combinedClickable(enabled = interactionEnabled, indication = null, interactionSource = interactionSource,
@@ -547,7 +589,12 @@ internal fun NativeLyricRow(
             }
         } else {
             Box(Modifier.graphicsLayer {
-                val playbackAlpha = if (staticText || lineByLine) 1f else alpha
+                val playbackAlpha = when {
+                    staticText || lineByLine -> 1f
+                    animationsEnabled -> animatedAlpha
+                    active || !past -> 1f
+                    else -> 0.3f
+                }
                 this.alpha = playbackAlpha + (1f - playbackAlpha) * feedback.value
             }) {
                 NativeLyricText(tokens, style, measurer, time, rowMainColor, rowMainColor.copy(alpha = 0.28f),

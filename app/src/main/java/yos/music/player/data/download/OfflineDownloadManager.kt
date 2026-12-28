@@ -17,8 +17,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.code.AudioMetadataUtils
 import yos.music.player.code.AudioTagEditor
 import yos.music.player.code.MediaController
@@ -34,10 +36,12 @@ import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.RemoteTagExtractor
 import yos.music.player.data.remote.RemoteUri
 import java.io.File
-import java.util.concurrent.atomic.AtomicLong
 
 object OfflineDownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Serialize user commands behind startup reconciliation, independently of the transfer workers.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val commands = Dispatchers.IO.limitedParallelism(1)
 
     @Volatile private var appContext: Context? = null
     @Volatile private var repository: DownloadRepository? = null
@@ -49,7 +53,7 @@ object OfflineDownloadManager {
     private val emptyCompleted = MutableStateFlow<Set<String>>(emptySet())
     private val emptySummary = MutableStateFlow(DownloadSummary())
     private val _offlineMediaItems = MutableStateFlow<List<YosMediaItem>>(emptyList())
-    private val cachedTotalDiskBytes = AtomicLong(0L)
+    private val offlineRefresh = MutableStateFlow(0L)
 
     val records: StateFlow<Map<String, DownloadRecord>>
         get() = engine?.records ?: emptyRecords
@@ -82,15 +86,17 @@ object OfflineDownloadManager {
                 scope = scope,
                 maxConcurrent = 2
             )
-            engine = newEngine
-            scope.launch {
-                runCatching { repo.reconcileOnStartup() }
-                // StateFlow emits the current completed set on collection, including at startup.
+            scope.launch(commands) {
+                repo.reconcileOnStartup()
                 registerNetworkMonitor(appCtx, newEngine)
-                repo.completedUris.collect {
-                    refreshOfflineSnapshots()
+                scope.launch {
+                    // One worker serializes edits and completions. Only the storage settings page
+                    // needs an exact disk traversal, not each song in a batch download.
+                    repo.completedUris.combine(offlineRefresh) { completed, _ -> completed }
+                        .collect { completed -> _offlineMediaItems.value = buildOfflineMediaItems(repo, completed) }
                 }
             }
+            engine = newEngine
         }
     }
 
@@ -99,15 +105,16 @@ object OfflineDownloadManager {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                targetEngine.onNetworkCapabilitiesChanged(isWifiOrUnmetered(context))
+                scope.launch(commands) { targetEngine.onNetworkCapabilitiesChanged(isWifiOrUnmetered(context)) }
             }
 
             override fun onLost(network: Network) {
-                targetEngine.onNetworkCapabilitiesChanged(isWifiOrUnmetered(context))
+                scope.launch(commands) { targetEngine.onNetworkCapabilitiesChanged(isWifiOrUnmetered(context)) }
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                targetEngine.onNetworkCapabilitiesChanged(isCapabilitiesWifiOrUnmetered(networkCapabilities))
+                val allowed = isCapabilitiesWifiOrUnmetered(networkCapabilities)
+                scope.launch(commands) { targetEngine.onNetworkCapabilitiesChanged(allowed) }
             }
         }
         networkCallback = callback
@@ -135,34 +142,23 @@ object OfflineDownloadManager {
         return if (file.isFile && file.length() > 0L) Uri.fromFile(file) else null
     }
 
-    fun totalStorageBytes(): Long = cachedTotalDiskBytes.get()
-
-    suspend fun computeFreshDiskBytes(): Long {
-        val bytes = repository?.computeTotalDiskBytes() ?: 0L
-        cachedTotalDiskBytes.set(bytes)
-        return bytes
+    suspend fun computeFreshDiskBytes(): Long = withContext(Dispatchers.IO) {
+        repository?.computeTotalDiskBytes() ?: 0L
     }
 
     fun getOfflineMediaItems(): List<YosMediaItem> = _offlineMediaItems.value
 
-    private fun refreshOfflineSnapshots() {
-        val repo = repository ?: run {
-            _offlineMediaItems.value = emptyList()
-            cachedTotalDiskBytes.set(0L)
-            return
+    private fun buildOfflineMediaItems(repo: DownloadRepository, completed: Set<String>): List<YosMediaItem> {
+        if (completed.isEmpty()) return emptyList()
+        val libraryByUri = MusicLibrary.indexSongs(MusicLibrary.songs)
+        val records = repo.records.value
+        return completed.mapNotNull { uri ->
+            records[uri]?.takeIf { it.isCompleted && repo.getCompletedFile(uri) != null }
         }
-        val items = buildOfflineMediaItems(repo)
-        _offlineMediaItems.value = items
-        cachedTotalDiskBytes.set(repo.computeTotalDiskBytes())
-    }
-
-    private fun buildOfflineMediaItems(repo: DownloadRepository): List<YosMediaItem> {
-        val libraryByUri = MusicLibrary.songs.associateBy { it.uri?.toString() }
-        return repo.getAllRecords()
-            .filter { it.isCompleted && repo.getCompletedFile(it.uri) != null }
             .sortedByDescending { it.completedAtMs }
             .map { record ->
-                val existing = libraryByUri[record.uri]
+                val uri = Uri.parse(record.uri)
+                val existing = libraryByUri[uri]
                 val localCover = record.localCoverPath
                     ?.let { File(it) }
                     ?.takeIf { it.isFile && it.length() > 0L }
@@ -177,7 +173,7 @@ object OfflineDownloadManager {
                     )
                 } else {
                     YosMediaItem(
-                        uri = Uri.parse(record.uri),
+                        uri = uri,
                         mediaId = record.uri,
                         mimeType = record.mimeType,
                         title = record.title,
@@ -214,63 +210,46 @@ object OfflineDownloadManager {
             }
     }
 
-    fun enqueue(music: YosMediaItem): EnqueueOutcome {
-        val req = toRequestItem(music) ?: return EnqueueOutcome.SKIPPED_LOCAL
-        val target = engine ?: return EnqueueOutcome.SKIPPED_LOCAL
-        return target.enqueue(req)
+    fun enqueue(music: YosMediaItem, onResult: (EnqueueOutcome) -> Unit) {
+        scope.launch(commands) {
+            val result = toRequestItem(music)?.let { engine?.enqueue(it) } ?: EnqueueOutcome.SKIPPED_LOCAL
+            withContext(Dispatchers.Main) { onResult(result) }
+        }
     }
 
-    fun enqueueBatch(songs: List<YosMediaItem>): BatchEnqueueResult {
-        val target = engine ?: return BatchEnqueueResult(0, 0, 0, songs.size, false)
+    suspend fun enqueueBatch(songs: List<YosMediaItem>): BatchEnqueueResult = withContext(commands) {
+        val target = engine ?: return@withContext BatchEnqueueResult(0, 0, 0, songs.size, false)
         val requests = songs.mapNotNull { toRequestItem(it) }
-        val localCount = (songs.size - requests.size).coerceAtLeast(0)
         val result = target.enqueueBatch(requests)
-        return result.copy(skippedLocalCount = result.skippedLocalCount + localCount)
+        result.copy(skippedLocalCount = result.skippedLocalCount + songs.size - requests.size)
     }
 
-    fun pause(uri: String) {
-        engine?.pause(uri)
+    private fun submit(action: DownloadEngine.() -> Unit) {
+        scope.launch(commands) { engine?.action() }
     }
 
-    fun pauseAll() {
-        engine?.pauseAll()
+    internal fun stopFromNotification(cancel: Boolean, finished: () -> Unit) {
+        scope.launch(commands) {
+            try {
+                if (cancel) engine?.cancelAllActive() else engine?.pauseAll()
+            } finally {
+                withContext(Dispatchers.Main.immediate) { finished() }
+            }
+        }
     }
 
-    fun resume(uri: String) {
-        engine?.resume(uri)
-    }
+    fun pause(uri: String) = submit { pause(uri) }
+    fun pauseAll() = submit { pauseAll() }
+    fun resume(uri: String) = submit { resume(uri) }
+    fun resumeAll() = submit { resumeAll() }
+    fun retry(uri: String) = submit { retry(uri) }
+    fun retryAllFailed() = submit { retryAllFailed() }
+    fun cancel(uri: String) = submit { cancel(uri) }
+    fun cancelAllActive() = submit { cancelAllActive() }
+    fun removeDownload(uri: String) = submit { removeDownload(uri) }
+    fun onWifiOnlySettingChanged() = submit { onWifiOnlySettingChanged() }
 
-    fun resumeAll() {
-        engine?.resumeAll()
-    }
-
-    fun retry(uri: String) {
-        engine?.retry(uri)
-    }
-
-    fun retryAllFailed() {
-        engine?.retryAllFailed()
-    }
-
-    fun cancel(uri: String) {
-        engine?.cancel(uri)
-    }
-
-    fun cancelAllActive() {
-        engine?.cancelAllActive()
-    }
-
-    fun removeDownload(uri: String) {
-        engine?.removeDownload(uri)
-    }
-
-    fun clearAllDownloads() {
-        engine?.clearAllDownloads()
-    }
-
-    fun onWifiOnlySettingChanged() {
-        engine?.onWifiOnlySettingChanged()
-    }
+    suspend fun clearAllDownloads() = withContext(commands) { engine?.clearAllDownloads() }
 
     fun syncEditedTrack(
         uri: String,
@@ -328,12 +307,13 @@ object OfflineDownloadManager {
             ),
             persist = true
         )
-        scope.launch { refreshOfflineSnapshots() }
+        offlineRefresh.update { it + 1 }
     }
 
     /** After clearing RemoteTagDatabase, restore downloaded tracks' persistent cover URIs in MusicLibrary. */
     fun refreshCoversAfterTagCacheCleared() {
         val repo = repository ?: return
+        val updates = mutableListOf<YosMediaItem>()
         repo.getAllRecords().forEach { record ->
             if (!record.isCompleted) return@forEach
             val coverPath = record.localCoverPath ?: return@forEach
@@ -342,10 +322,11 @@ object OfflineDownloadManager {
             val coverUri = Uri.fromFile(coverFile)
             val existing = MusicLibrary.findSongByUri(record.uri) ?: return@forEach
             if (existing.thumb != coverUri) {
-                MusicLibrary.updateSongInFullList(existing.copy(thumb = coverUri))
+                updates.add(existing.copy(thumb = coverUri))
             }
         }
-        scope.launch { refreshOfflineSnapshots() }
+        MusicLibrary.updateSongsInFullList(updates)
+        offlineRefresh.update { it + 1 }
     }
 
     private fun toRequestItem(music: YosMediaItem): DownloadRequestItem? {

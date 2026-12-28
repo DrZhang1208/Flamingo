@@ -1,6 +1,8 @@
 package yos.music.player.code.utils.lrc
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.proify.lyricon.lyric.model.LyricWord
 import io.github.proify.lyricon.lyric.model.RichLyricLine
 import io.github.proify.lyricon.lyric.model.Song
@@ -14,7 +16,7 @@ internal class LyriconLyricsPublisher(private val context: Context) {
     private var publishedGeneration = -1
     private var translationVisible: Boolean? = null
 
-    fun update(
+    suspend fun update(
         enabled: Boolean,
         track: LyricTrackInfo?,
         state: yos.music.player.data.objects.NowPlayingLyricState,
@@ -31,11 +33,16 @@ internal class LyriconLyricsPublisher(private val context: Context) {
         }.getOrNull()?.also { provider = it } ?: return
 
         val trackChanged = track?.mediaUri != publishedTrack
-        if (track != null && state.entries.isNotEmpty() && (trackChanged || state.generation != publishedGeneration)) {
-            runCatching { activeProvider.player.setSong(buildLyriconSong(track, state.entries)) }
+        val available = track != null && state.trackKey == track.mediaUri && state.entries.isNotEmpty()
+        if (track != null && available && (trackChanged || state.generation != publishedGeneration)) {
+            val song = withContext(Dispatchers.Default) {
+                runCatching { buildLyriconSong(track, state.entries) }.getOrNull()
+            } ?: return
+            if (LyricsController.currentState().generation != state.generation) return
+            runCatching { activeProvider.player.setSong(song) }
             publishedTrack = track.mediaUri
             publishedGeneration = state.generation
-        } else if (track == null && publishedTrack != null) {
+        } else if (!available && publishedTrack != null) {
             runCatching { activeProvider.player.setSong(null) }
             publishedTrack = null
             publishedGeneration = -1

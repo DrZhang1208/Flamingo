@@ -26,11 +26,15 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.referentialEqualityPolicy
+import yos.music.player.ui.pages.library.LibraryRef
+import yos.music.player.ui.pages.library.rememberBatchDownload
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,11 +60,9 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
-import yos.music.player.data.download.OfflineDownloadManager
-import yos.music.player.data.libraries.FavPlayListLibrary
+import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.songs
 import yos.music.player.data.libraries.PlayList
@@ -72,8 +74,6 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
-import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
-import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.FloatingMenuItem
 import yos.music.player.ui.widgets.basic.FloatingPopupMenu
 import yos.music.player.ui.widgets.basic.PopupTriggerScrollDelayMs
@@ -83,7 +83,6 @@ import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosDialogTextField
-import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 
 private val PlayListCoverShape = YosRoundedCornerShape(4.dp)
 private val FavoriteCoverBrush = Brush.linearGradient(
@@ -98,14 +97,23 @@ fun PlayLists(
     navController: NavController,
     onBack: (() -> Unit)? = null,
     // 横屏资料库右栏内打开歌单：非空时点击歌单不走路由
-    onOpenPlaylist: ((title: String, list: List<YosMediaItem>) -> Unit)? = null,
+    onOpenPlaylist: ((title: String, id: String?) -> Unit)? = null,
     title: String = stringResource(id = R.string.page_library_playlists)
 ) {
-    val playListsSnapshot = playList.toList()
-    val playLists = remember(playListsSnapshot) { playListsSnapshot.sortedBy { it.name } }
+    val snapshot = LibraryRef(playList)
     val allSongs = songs
-    val songsByUri = remember(allSongs, allSongs.size) { allSongs.associateBy { it.uri } }
-    val scope = rememberCoroutineScope()
+    val catalog = remember(LibraryRef(allSongs)) { PlaylistCatalog(allSongs) }
+    val countVersion = MusicLibrary.playCountVersion
+    val sorted = remember { mutableStateOf(emptyList<PlayList>(), referentialEqualityPolicy()) }
+    LaunchedEffect(snapshot) {
+        sorted.value = withContext(Dispatchers.Default) { snapshot.source.sortedBy { it.name } }
+    }
+    val playLists = sorted.value
+    fun openPlaylist(name: String, id: String?) {
+        LibraryObject.setTargetListWithTitle(name, emptyList(), LibraryListKind.PLAYLIST, id)
+        if (onOpenPlaylist != null) onOpenPlaylist(name, id) else navController.toUI(UI.NormalMusic)
+    }
+
     val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
@@ -125,7 +133,8 @@ fun PlayLists(
             negativeContent = "取消",
             onPositive = {
                 if (newPlaylistName.isNotBlank()) {
-                    PlayListLibrary.create(newPlaylistName)
+                    val name = newPlaylistName
+                    PlayListLibrary.edit { create(name) }
                     newPlaylistName = ""
                     showCreateDialog = false
                 }
@@ -149,33 +158,16 @@ fun PlayLists(
                 FavoritePlayListItem(
                     title = context.getString(R.string.page_library_playlists_fav_title)
                 ) {
-                    scope.launch(Dispatchers.IO) {
-                        val targetList = FavPlayListLibrary.favPlayList
-                        val title = context.getString(R.string.page_library_playlists_fav_title)
-                        if (onOpenPlaylist != null) {
-                            withContext(Dispatchers.Main) { onOpenPlaylist(title, targetList) }
-                        } else {
-                            LibraryObject.setTargetListWithTitle(title, targetList, yos.music.player.data.objects.LibraryListKind.PLAYLIST)
-                            withContext(Dispatchers.Main) { navController.toUI(UI.NormalMusic) }
-                        }
-                    }
+                    openPlaylist(context.getString(R.string.page_library_playlists_fav_title), null)
                 }
                 if (playLists.isNotEmpty()) {
                     Spacer(Modifier.fillMaxWidth().padding(start = 86.dp).alpha(0.15f).height(0.5.dp).background(Color.Black withNight Color.White))
                 }
             }
 
-            itemsIndexed(playLists, key = { _, pl -> pl.listID }) { index, pl ->
-                PlayListItem(playList = pl, songsByUri = songsByUri) {
-                    scope.launch(Dispatchers.IO) {
-                        val targetList = convertToSongList(pl.songDataList, songsByUri)
-                        if (onOpenPlaylist != null) {
-                            withContext(Dispatchers.Main) { onOpenPlaylist(pl.name, targetList) }
-                        } else {
-                            LibraryObject.setTargetListWithTitle(pl.name, targetList, yos.music.player.data.objects.LibraryListKind.PLAYLIST)
-                            withContext(Dispatchers.Main) { navController.toUI(UI.NormalMusic) }
-                        }
-                    }
+            itemsIndexed(playLists, key = { _, pl -> pl.listID }, contentType = { _, _ -> "playlist" }) { index, pl ->
+                PlayListItem(playlist = pl, catalog = catalog, countVersion = countVersion) {
+                    openPlaylist(pl.name, pl.listID)
                 }
                 key(index) {
                     if (index < playLists.size - 1) {
@@ -187,37 +179,54 @@ fun PlayLists(
     )
 }
 
-private fun convertToSongList(
-    songDataList: List<Uri>,
-    songsByUri: Map<Uri?, YosMediaItem>
-): List<YosMediaItem> {
-    return songDataList.fastMapNotNull { uri -> songsByUri[uri] }
+internal class PlaylistPreview(val cover: Uri?, val hasRemote: Boolean)
+
+internal class PlaylistCatalog(source: List<YosMediaItem>) {
+    private val byUri by lazy { MusicLibrary.indexSongs(source) }
+
+    fun tracks(playlist: PlayList): List<YosMediaItem> {
+        val index = byUri
+        return playlist.songDataList.fastMapNotNull(index::get)
+    }
+
+    fun preview(playlist: PlayList): PlaylistPreview {
+        val index = byUri
+        var hasRemote = false
+        var cover: Uri? = null
+        var best = -1
+        for (uri in playlist.songDataList) {
+            val song = index[uri] ?: continue
+            if (song.serverId != null) hasRemote = true
+            val plays = MusicLibrary.getPlayCount(uri)
+            if (plays > best) {
+                best = plays
+                cover = song.thumb
+            }
+        }
+        return PlaylistPreview(cover, hasRemote)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LazyItemScope.PlayListItem(
-    playList: PlayList,
-    songsByUri: Map<Uri?, YosMediaItem>,
+    playlist: PlayList,
+    catalog: PlaylistCatalog,
+    countVersion: Long,
     itemClick: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var menuAnchor by remember { mutableStateOf(Rect.Zero) }
     val menuController = rememberFloatingPopupMenuController()
     var showRename by remember { mutableStateOf(false) }
-    var showBatchDownloadConfirm by remember { mutableStateOf(false) }
-    var renameText by remember { mutableStateOf(playList.name) }
+    var renameText by remember { mutableStateOf(playlist.name) }
     val context = LocalContext.current
-    val hasRemoteSongs = remember(playList.songDataList, songsByUri) {
-        playList.songDataList.any { songsByUri[it]?.serverId != null }
+    val preview by produceState<PlaylistPreview?>(null, catalog, LibraryRef(playlist.songDataList), countVersion) {
+        value = withContext(Dispatchers.Default) { catalog.preview(playlist) }
     }
-
-    val coverUri = remember(playList.songDataList, songsByUri) {
-        playList.songDataList
-            .mapNotNull { uri -> songsByUri[uri] }
-            .maxByOrNull { MusicLibrary.getPlayCount(it.uri) }
-            ?.thumb
-    }
+    val coverUri = preview?.cover
+    val hasRemoteSongs = preview?.hasRemote == true
+    val download = rememberBatchDownload("下载歌单「${playlist.name}」") { catalog.tracks(playlist) }
 
     Row(
         modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).height(80.dp).fillMaxWidth()
@@ -244,7 +253,7 @@ private fun LazyItemScope.PlayListItem(
                     })
         }
         Column(Modifier.padding(start = 16.dp).weight(1f)) {
-            Text(playList.name, modifier = Modifier.padding(bottom = 1.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, lineHeight = 16.sp)
+            Text(playlist.name, modifier = Modifier.padding(bottom = 1.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, lineHeight = 16.sp)
         }
         Icon(
             painterResource(R.drawable.ic_nowplaying_more),
@@ -265,22 +274,14 @@ private fun LazyItemScope.PlayListItem(
 
         // 歌单浮动液态玻璃菜单
         if (showMenu) {
-            val menuItems = remember(playList, hasRemoteSongs, songsByUri) {
+            val menuItems = remember(LibraryRef(playlist), hasRemoteSongs, download) {
                 buildList {
                     if (hasRemoteSongs) {
                         add(
                             FloatingMenuItem(
                                 label = "下载歌单",
                                 icon = Icons.Rounded.Download,
-                                onClick = {
-                                    val remoteSongs = convertToSongList(playList.songDataList, songsByUri).filter { it.serverId != null }
-                                    val undownloaded = remoteSongs.filter { !OfflineDownloadManager.isDownloaded(it.uri?.toString()) }
-                                    if (undownloaded.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
-                                        showBatchDownloadConfirm = true
-                                    } else {
-                                        triggerBatchDownloadWithFeedback(remoteSongs, context)
-                                    }
-                                }
+                                onClick = download
                             )
                         )
                     }
@@ -289,7 +290,7 @@ private fun LazyItemScope.PlayListItem(
                             label = "重命名",
                             icon = Icons.Outlined.Edit,
                             onClick = {
-                                renameText = playList.name
+                                renameText = playlist.name
                                 showRename = true
                             }
                         )
@@ -300,7 +301,7 @@ private fun LazyItemScope.PlayListItem(
                             icon = Icons.Outlined.Delete,
                             isDestructive = true,
                             dividerBefore = true,
-                            onClick = { PlayListLibrary.remove(playList) }
+                            onClick = { PlayListLibrary.edit { remove(playlist) } }
                         )
                     )
                 }
@@ -340,7 +341,7 @@ private fun LazyItemScope.PlayListItem(
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = playList.name,
+                            text = playlist.name,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -349,19 +350,6 @@ private fun LazyItemScope.PlayListItem(
                         )
                     }
                 }
-            )
-        }
-
-        if (showBatchDownloadConfirm) {
-            val undownloaded = remember(playList.songDataList, songsByUri) {
-                convertToSongList(playList.songDataList, songsByUri)
-                    .filter { it.serverId != null && !OfflineDownloadManager.isDownloaded(it.uri?.toString()) }
-            }
-            BatchDownloadConfirmDialog(
-                pendingCount = undownloaded.size,
-                title = "下载歌单「${playList.name}」",
-                onConfirm = { triggerBatchDownloadWithFeedback(undownloaded, context) },
-                onDismiss = { showBatchDownloadConfirm = false }
             )
         }
 
@@ -388,7 +376,13 @@ private fun LazyItemScope.PlayListItem(
                     )
                 },
                 positiveContent = "确定", negativeContent = "取消",
-                onPositive = { if (renameText.isNotBlank()) { PlayListLibrary.run { playList.rename(renameText) }; showRename = false } },
+                onPositive = {
+                    val name = renameText
+                    if (name.isNotBlank()) {
+                        PlayListLibrary.edit { playlist.rename(name) }
+                        showRename = false
+                    }
+                },
                 onNegative = { showRename = false },
                 onDismissRequest = { showRename = false }
             )

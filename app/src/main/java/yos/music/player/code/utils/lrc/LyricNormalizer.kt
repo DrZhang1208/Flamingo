@@ -1,8 +1,15 @@
 package yos.music.player.code.utils.lrc
 
 import yos.music.player.code.utils.lrc.YosLrcFactory.LyricSegment
-import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val inlineWhitespace = Regex("(?!\\n)\\s+")
+
+private val numericTime = Regex("""\d+(?:\.\d+)?""")
+
+private val xmlLineBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+
+private val xmlTag = Regex("<[^>]+>")
 
 // ── Line Construction, Normalization, Time Parsing & Text Cleanup ──
 
@@ -98,36 +105,29 @@ internal fun applyOffset(
     }
 }
 
-internal fun addOrMergeLine(lines: MutableList<YosLyricLine>, line: YosLyricLine) {
-    val lineStart = line.startMs
-    val existingIndex = lines.indexOfFirst { abs(it.startMs - lineStart) < 1f }
-    if (existingIndex >= 0) {
-        val existing = lines[existingIndex]
-        lines[existingIndex] = when {
-            line.agent != existing.agent -> existing.copy(otherLrcEntries = existing.otherLrcEntries + line)
-            line.text.isBlank() -> existing
-            existing.text.isBlank() -> line.copy(
-                translation = existing.translation.ifBlank { line.translation },
-                romaji = existing.romaji.ifBlank { line.romaji },
-                otherLrcEntries = existing.otherLrcEntries + line.otherLrcEntries
-            )
-            existing.translation.isBlank() -> existing.copy(translation = line.text)
-            existing.romaji.isBlank() -> {
-                // 三行同时间戳（原文 + 罗马音 + 翻译 或 原文 + 翻译 + 罗马音）
-                val existingTransLooksRoman = looksLikeRomanization(existing.translation, existing.text)
-                val incomingLooksRoman = looksLikeRomanization(line.text, existing.text)
-                when {
-                    existingTransLooksRoman && !incomingLooksRoman ->
-                        existing.copy(romaji = existing.translation, translation = line.text)
-                    incomingLooksRoman ->
-                        existing.copy(romaji = line.text)
-                    else -> existing.copy(translation = "${existing.translation}\n${line.text}")
-                }
+internal fun mergeLyricLine(existing: YosLyricLine, line: YosLyricLine): YosLyricLine {
+    return when {
+        line.agent != existing.agent -> existing.copy(otherLrcEntries = existing.otherLrcEntries + line)
+        line.text.isBlank() -> existing
+        existing.text.isBlank() -> line.copy(
+            translation = existing.translation.ifBlank { line.translation },
+            romaji = existing.romaji.ifBlank { line.romaji },
+            otherLrcEntries = existing.otherLrcEntries + line.otherLrcEntries
+        )
+        existing.translation.isBlank() -> existing.copy(translation = line.text)
+        existing.romaji.isBlank() -> {
+            // 三行同时间戳（原文 + 罗马音 + 翻译 或 原文 + 翻译 + 罗马音）
+            val existingTransLooksRoman = looksLikeRomanization(existing.translation, existing.text)
+            val incomingLooksRoman = looksLikeRomanization(line.text, existing.text)
+            when {
+                existingTransLooksRoman && !incomingLooksRoman ->
+                    existing.copy(romaji = existing.translation, translation = line.text)
+                incomingLooksRoman ->
+                    existing.copy(romaji = line.text)
+                else -> existing.copy(translation = "${existing.translation}\n${line.text}")
             }
-            else -> existing
         }
-    } else {
-        lines += line
+        else -> existing
     }
 }
 
@@ -293,7 +293,7 @@ internal fun parseTtmlTimeMs(raw: String?, frameRate: Float = 30f, tickRate: Flo
         normalized.endsWith("h") -> normalized.removeSuffix("h").toFloatOrNull()?.times(3_600_000f)
         normalized.endsWith("f") -> normalized.removeSuffix("f").toFloatOrNull()?.times(1000f / frameRate)
         normalized.endsWith("t") -> normalized.removeSuffix("t").toFloatOrNull()?.times(1000f / tickRate)
-        normalized.matches(Regex("""\d+(?:\.\d+)?""")) -> normalized.toFloatOrNull()?.times(1000f)
+        normalized.matches(numericTime) -> normalized.toFloatOrNull()?.times(1000f)
         else -> {
             val parts = normalized.split(":")
             when (parts.size) {
@@ -327,7 +327,7 @@ private fun estimateUntimedLineDuration(text: String): Float =
 
 internal fun YosLrcFactory.cleanLyricText(raw: String): String {
     val text = decodeXmlEntities(raw)
-        .replace(Regex("(?!\\n)\\s+"), " ")
+        .replace(inlineWhitespace, " ")
     // 社区约定用整行 // 标记注释行；正文中间出现的 // 必须原样保留。
     if (isLyricCommentLine(text)) return ""
     return if (formatText) text.trim() else text
@@ -345,11 +345,11 @@ internal fun cleanDomTokenText(raw: String): String =
 
 private fun normalizeWhitespaceOnly(raw: String): String =
     raw.replace('\u00A0', ' ')
-        .replace(Regex("(?!\\n)\\s+"), " ")
+        .replace(inlineWhitespace, " ")
 
 internal fun cleanLyricTokenText(raw: String): String =
     decodeXmlEntities(raw)
-        .replace(Regex("(?!\\n)\\s+"), " ")
+        .replace(inlineWhitespace, " ")
 
 internal fun isLyricCommentLine(text: String): Boolean = text.trimStart().startsWith("//")
 
@@ -374,8 +374,8 @@ internal fun normalizeTtmlRole(raw: String?): String? =
     }
 
 internal fun stripXml(raw: String): String =
-    raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
+    raw.replace(xmlLineBreak, "\n")
+        .replace(xmlTag, "")
 
 internal fun decodeXmlEntities(raw: String): String {
     if (!raw.contains('&') && !raw.contains('\u00A0')) return raw

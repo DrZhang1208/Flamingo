@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,11 +53,18 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.github.promeg.pinyinhelper.Pinyin
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.libraries.LibraryIndexCache
+import yos.music.player.data.libraries.defaultArtists
+import yos.music.player.data.libraries.artistsList
+import yos.music.player.data.libraries.sortArtistTracks
+import yos.music.player.ui.pages.library.LibraryRef
+import yos.music.player.ui.pages.library.shuffleLibrarySongs
+import yos.music.player.ui.pages.library.LibraryDownloadButton
+import androidx.compose.runtime.derivedStateOf
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultTitle
@@ -69,24 +72,29 @@ import yos.music.player.data.libraries.defaultAlbum
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
-import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.UI
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.Title
-import yos.music.player.ui.widgets.basic.TitleBarIcon
-import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 
 private class ArtistAlbum(val name: String, val tracks: List<YosMediaItem>, val year: Int?)
-private class ArtistDetail(val songs: List<YosMediaItem>, val albums: List<ArtistAlbum>)
+private class ArtistDetail(val songs: List<YosMediaItem>, val albums: List<ArtistAlbum>) {
+    val minutes = songs.sumOf { it.duration } / 60000
+    val cover = songs.maxByOrNull { MusicLibrary.getPlayCount(it.uri) }?.thumb
+}
 
 // 年份沿用整张专辑的统计口径，封面和数量只取该艺人的歌曲。
 // 一次归集相关专辑，避免每个专辑及其可见行都重新遍历曲库。
 private fun artistAlbums(tracks: List<YosMediaItem>, library: List<YosMediaItem>): List<ArtistAlbum> {
     val byAlbum = tracks.asSequence().filter { it.album != null }.groupBy { it.album.orEmpty() }
     if (byAlbum.isEmpty()) return emptyList()
+    val index = LibraryIndexCache.peekAlbums(library)
+    if (index != null) {
+        return byAlbum.map { (name, songs) ->
+            ArtistAlbum(name, songs, MusicLibrary.inferAlbumYear(index[name]?.songs.orEmpty()))
+        }.sortedByDescending { it.year ?: 0 }
+    }
     val allTracks = library.asSequence()
         .filter { (it.album ?: defaultAlbum) in byAlbum }
         .groupBy { it.album ?: defaultAlbum }
@@ -105,67 +113,33 @@ fun ArtistInfo(
 ) {
     val artistName = paneArtistName ?: rememberSaveable { LibraryObject.getTargetArtistName() }
     val library = MusicLibrary.songs
-    val rawSongs = remember(artistName, library) { MusicLibrary.Artist[artistName] }
-    val detail by produceState(ArtistDetail(rawSongs, emptyList()), rawSongs, library) {
-        value = withContext(Dispatchers.Default) {
-            val sorted = rawSongs.map { song ->
-                val title = song.title ?: defaultTitle
-                val key = buildString(title.length * 2) {
-                    for (ch in title) append(Pinyin.toPinyin(ch))
-                }
-                song to key
-            }.sortedBy { it.second }.map { it.first }
-            ArtistDetail(sorted, artistAlbums(sorted, library))
+    val detail by key(artistName) {
+        produceState<ArtistDetail?>(null, LibraryRef(library)) {
+            value = withContext(Dispatchers.Default) {
+                val index = LibraryIndexCache.peekArtists(library)
+                val tracks = if (index != null) index[artistName]?.songs.orEmpty()
+                    else library.filter { artistName in (it.artistsList ?: defaultArtists) }
+                val sorted = sortArtistTracks(tracks)
+                ArtistDetail(sorted, artistAlbums(sorted, library))
+            }
         }
     }
-    val songs = detail.songs
-    val albums = detail.albums
+    val artist = detail
+    val songs = artist?.songs.orEmpty()
+    val albums = artist?.albums.orEmpty()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val coverRequest = remember(context, artist?.cover) {
+        ImageRequest.Builder(context).data(artist?.cover).crossfade(true).build()
+    }
     val completedUris by OfflineDownloadManager.completedUris.collectAsState()
-    val showBatchConfirm = remember { mutableStateOf(false) }
-    val hasRemoteSongs = remember(songs) { songs.any { it.serverId != null } }
-    val allRemoteDownloaded = remember(songs, completedUris) {
-        hasRemoteSongs && songs.all { it.serverId == null || it.uri?.toString() in completedUris }
-    }
-
-    if (showBatchConfirm.value) {
-        val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
-        BatchDownloadConfirmDialog(
-            pendingCount = pendingBatch.size,
-            title = "下载艺人歌曲",
-            onConfirm = { triggerBatchDownloadWithFeedback(pendingBatch, context) },
-            onDismiss = { showBatchConfirm.value = false }
-        )
-    }
-
-    val (songCount, totalMinutes) = remember(songs) {
-        val totalDuration = songs.sumOf { it.duration }
-        val totalMinutes = totalDuration / 60000
-        val songCount = songs.size
-        songCount to totalMinutes
-    }
-
+    val songCount = songs.size
+    val totalMinutes = artist?.minutes ?: 0L
     Title(
         title = artistName,
         onBack = onBack,
         showLargeTitle = false,
-        rightBarIcon = if (hasRemoteSongs) {
-            {
-                TitleBarIcon(
-                    icon = if (allRemoteDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                    onBack = {
-                        val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
-                        if (pendingBatch.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
-                            showBatchConfirm.value = true
-                        } else {
-                            val target = if (pendingBatch.isNotEmpty()) pendingBatch else songs.filter { it.serverId != null }
-                            triggerBatchDownloadWithFeedback(target, context)
-                        }
-                    }
-                )
-            }
-        } else null
+        rightBarIcon = { LibraryDownloadButton(songs, completedUris, "下载艺人歌曲") }
     ) {
         item("ArtistHeader") {
             Column(
@@ -193,9 +167,7 @@ fun ArtistInfo(
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(songs.maxByOrNull { MusicLibrary.getPlayCount(it.uri) }?.thumb)
-                            .crossfade(true).build(),
+                        model = coverRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -217,12 +189,12 @@ fun ArtistInfo(
                 ) {
                     NormalButton(painterResource(id = R.drawable.button_icon_play), stringResource(id = R.string.normal_button_play), Modifier.weight(1f)) {
                         val items = songs
-                        if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.first(), items) }
+                        if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.first(), items, queueIndex = 0) }
                     }
                     Spacer(Modifier.width(15.dp))
                     NormalButton(painterResource(id = R.drawable.button_icon_shuffle), stringResource(id = R.string.normal_button_shuffle), Modifier.weight(1f)) {
                         val items = songs
-                        if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { MediaController.prepare(items.random(), items, shuffleModeEnabled = true) }
+                        if (items.isNotEmpty()) scope.launch(Dispatchers.IO) { shuffleLibrarySongs(items) }
                     }
                 }
             }
@@ -230,14 +202,14 @@ fun ArtistInfo(
 
         item { ArtistDivider() }
 
-        itemsIndexed(songs, key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "artist_song"}" }) { index, music ->
+        itemsIndexed(songs, contentType = { _, _ -> "artist_track" }, key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "artist_song"}" }) { index, music ->
             key(music) {
                 ArtistSongsItem(
                     music = music,
                     artistName = artistName,
                     isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                 ) {
-                    scope.launch(Dispatchers.IO) { MediaController.prepare(music, songs) }
+                    scope.launch(Dispatchers.IO) { MediaController.prepare(music, songs, queueIndex = index) }
                 }
             }
             key(index) {
@@ -260,7 +232,7 @@ fun ArtistInfo(
                 ArtistDivider()
                 Text("专辑", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 18.dp).padding(top = 16.dp, bottom = 8.dp))
             }
-            itemsIndexed(albums, key = { _, row -> row.name }) { _, row ->
+            itemsIndexed(albums, key = { _, row -> "album_${row.name}" }, contentType = { _, _ -> "album" }) { _, row ->
                 val album = row.name
                 val albumCover = row.tracks.firstOrNull()?.thumb
                 val year = row.year
@@ -318,7 +290,9 @@ private fun ArtistSongsItem(
     isDownloaded: Boolean = false,
     onClick: () -> Unit
 ) {
-    val isPlaying = MediaController.musicPlaying.value?.uri == music.uri
+    val isPlaying by remember(music.uri) {
+        derivedStateOf { music.uri != null && MediaController.musicPlaying.value?.uri == music.uri }
+    }
     val highlightColor = MaterialTheme.colorScheme.primary
     val normalColor = Color.Black withNight Color.White
 
@@ -339,10 +313,9 @@ private fun ArtistSongsItem(
                 modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
                 lineHeight = 20.sp, color = if (isPlaying) highlightColor else normalColor
             )
-            val subtitle = buildString {
-                val hasArtist = music.artistsName?.let { it != artistName } == true
-                if (hasArtist) append(music.artistsName!!)
-                music.album?.let { if (hasArtist) append(" · $it") else append(it) }
+            val subtitle = remember(music.artists, music.album, artistName) {
+                val otherArtists = music.artistsName?.takeIf { it != artistName }
+                listOfNotNull(otherArtists, music.album).joinToString(" · ")
             }
             if (subtitle.isNotEmpty() || isDownloaded) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

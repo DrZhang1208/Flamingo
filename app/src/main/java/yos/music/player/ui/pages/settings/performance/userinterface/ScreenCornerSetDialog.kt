@@ -14,11 +14,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -31,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import io.github.alexzhirkevich.cupertino.CupertinoSlider
 import io.github.alexzhirkevich.cupertino.theme.CupertinoTheme
-import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.SettingsLibrary
@@ -49,8 +46,6 @@ fun ScreenCornerSetDialog(modifier: Modifier = Modifier, onDismiss: () -> Unit) 
         isFocusable = true,
         shouldDismissOnBackPress = false
     )
-    val bottomSheetState = rememberModalBottomSheetState()
-    val scope = rememberCoroutineScope()
 
     val cornerValue = remember("MainActivity_cornerValue") {
         mutableFloatStateOf(SettingsLibrary.ScreenCorner.toFloat())
@@ -66,7 +61,6 @@ fun ScreenCornerSetDialog(modifier: Modifier = Modifier, onDismiss: () -> Unit) 
         title = stringResource(id = R.string.tip_corner_title),
         subTitle = stringResource(id = R.string.tip_corner_subtitle),
         properties = dialogProperties,
-        bottomSheetState = bottomSheetState,
         content = {
             val interactionSource = remember { MutableInteractionSource() }
             CupertinoTheme {

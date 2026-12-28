@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -99,6 +100,15 @@ internal fun superellipseOctant(a: Double, radius: Double): SuperellipseOctant {
         return SuperellipseOctant.None
     }
     val (n, jointAt) = octantFit(a * 2.0 / radius)
+    return fittedSuperellipseOctant(a, radius, n, jointAt)
+}
+
+internal fun fittedSuperellipseOctant(
+    a: Double,
+    radius: Double,
+    n: Double,
+    jointAt: Double
+): SuperellipseOctant {
     val jointX = jointAt * a
     val jointY = (1.0 - jointAt.pow(n)).coerceAtLeast(1e-9).pow(1.0 / n) * a
     val tangent = (jointX / max(jointY, 1e-9)).pow(n - 1.0)
@@ -133,12 +143,22 @@ internal fun liquidGlassCornerCurves(
     val result = FloatArray(48)
     val halfW = widthDp * 0.5
     val halfH = heightDp * 0.5
-    val radii = floatArrayOf(corners.topLeft, corners.topRight, corners.bottomRight, corners.bottomLeft)
     for (i in 0 until 4) {
-        val r = radii[i].toDouble()
-        val along = superellipseOctant(halfW, r)
-        val across = superellipseOctant(halfH, r)
+        val radius = when (i) {
+            0 -> corners.topLeft
+            1 -> corners.topRight
+            2 -> corners.bottomRight
+            else -> corners.bottomLeft
+        }
         val base = i * 12
+        // Pills and the expanding player share one radius across all four corners.
+        if (i > 0 && radius == corners.topLeft) {
+            result.copyInto(result, destinationOffset = base, endIndex = 12)
+            continue
+        }
+        val r = radius.toDouble()
+        val along = superellipseOctant(halfW, r)
+        val across = if (halfH == halfW) along else superellipseOctant(halfH, r)
         result[base] = along.n
         result[base + 1] = along.jointX
         result[base + 2] = along.jointY
@@ -311,6 +331,24 @@ internal fun computeBackdropBleedDp(
     val maxBlur = max(effective.blur, if (effective.haze > 0f) effective.hazeBlur else 0f)
     val blurPad = min(maxBlur * 1.5f, 24f)
     return (outwardRefraction + effective.dispersion + blurPad + 2f).coerceIn(0f, 36f)
+}
+
+/**
+ * The blur pyramid keeps its full apron. Once it has been filtered, an inward
+ * lens with no extra frost or dispersion only samples inside the pane, plus
+ * the shader's 1dp antialiasing fringe and a bilinear guard texel. Crop an
+ * integer number of pixels on each side so the sampling grid stays aligned.
+ */
+internal fun postBlurCropPx(
+    style: LiquidGlassStyle,
+    bleedPx: Float,
+    density: Float,
+    backdropAlreadyBlurred: Boolean
+): Int {
+    if (!backdropAlreadyBlurred || style.refraction < 0f || style.rimBlur != 0f ||
+        style.dispersion != 0f) return 0
+    val guard = ceil(density + 1f).toInt()
+    return (bleedPx.toInt() - guard).coerceAtLeast(0)
 }
 
 /**

@@ -16,9 +16,9 @@ internal class PlaybackFrameSample(
  */
 internal class PlaybackFrameSampler(
     private val read: () -> PlaybackFrameSample = {
-        val player = MediaController.livePlayer()
+        val player = MediaController.playerForCurrentTrack()
         PlaybackFrameSample(
-            player?.takeIf { it.currentMediaItem != null }?.currentPosition,
+            player?.currentPosition,
             MediaController.isActivelyPlaying(player),
             player?.playbackParameters?.speed ?: 1f
         )

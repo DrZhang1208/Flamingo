@@ -10,13 +10,14 @@ import com.hchen.superlyricapi.SuperLyricData
 import com.hchen.superlyricapi.SuperLyricPush
 import com.hchen.superlyricapi.SuperLyricTool
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.data.libraries.SettingsLibrary
-import java.util.Locale
 
 data class LyricTrackInfo(
     val title: String,
@@ -55,6 +56,8 @@ class StatusBarLyricsPublisher(
             var lastPublishedLine = -1
             var lastPublishedGeneration = -1
             var lyricInfo: String? = null
+            var lastColorOsEnabled = false
+            var lastProviderEnabled = false
             var lastTicker: String? = null
             var colorOsProviderUri: String? = null
             var colorOsProviderPayload: String? = null
@@ -79,14 +82,17 @@ class StatusBarLyricsPublisher(
                 }
 
                 val state = LyricsController.currentState()
+                val lyriconEnabled = SettingsLibrary.LyriconEnabled
                 lyriconPublisher.update(
-                    enabled = SettingsLibrary.LyriconEnabled,
-                    track = trackInfoProvider(),
+                    enabled = lyriconEnabled,
+                    track = if (lyriconEnabled) trackInfoProvider() else null,
                     state = state,
                     positionMs = position,
                     playing = playing,
                     showTranslation = SettingsLibrary.NowPlayingTranslation
                 )
+                if (lyriconEnabled && (trackKey != trackKeyProvider() ||
+                        state.generation != LyricsController.currentState().generation)) continue
                 if (trackKey != lastPublishedTrack) {
                     lastPublishedTrack = trackKey
                     lastPublishedLine = -1
@@ -97,13 +103,24 @@ class StatusBarLyricsPublisher(
                     lastTicker = null
                 }
 
-                if (state.trackKey == trackKey && state.generation != lastPublishedGeneration) {
-                    val trackInfo = trackInfoProvider()
-                    lyricInfo = if (trackInfo != null && state.entries.isNotEmpty()) {
-                        buildColorOsLyricInfo(trackInfo, state.entries, state.generation.toLong())
+                val colorOsEnabled = SettingsLibrary.ColorOsLockScreenLyricEnabled
+                val providerEnabled = colorOsEnabled && SettingsLibrary.ColorOsLockScreenLyricProviderEnabled
+                if (state.trackKey == trackKey && (state.generation != lastPublishedGeneration ||
+                        colorOsEnabled != lastColorOsEnabled || providerEnabled != lastProviderEnabled)) {
+                    // Most users do not publish a lock-screen document. Avoid formatting
+                    // every timestamp and building the full JSON at each track change.
+                    val trackInfo = if (colorOsEnabled) trackInfoProvider() else null
+                    val payload = if (trackInfo != null && state.entries.isNotEmpty()) {
+                        withContext(Dispatchers.Default) {
+                            buildColorOsPayload(trackInfo, state.entries, state.generation.toLong())
+                        }
                     } else null
-                    val providerEnabled = SettingsLibrary.ColorOsLockScreenLyricEnabled &&
-                        SettingsLibrary.ColorOsLockScreenLyricProviderEnabled
+                    if (payload != null && (trackKey != trackKeyProvider() ||
+                            state.generation != LyricsController.currentState().generation)) continue
+                    if (lastColorOsEnabled && !colorOsEnabled) mediaSessionPublisher(null, null, null)
+                    lastColorOsEnabled = colorOsEnabled
+                    lastProviderEnabled = providerEnabled
+                    lyricInfo = payload?.json
                     if (providerEnabled && trackInfo != null) {
                         when {
                             lyricInfo == null && colorOsProviderPayload != null -> {
@@ -112,11 +129,11 @@ class StatusBarLyricsPublisher(
                                 colorOsProviderUri = trackInfo.mediaUri
                                 colorOsProviderPayload = null
                             }
-                            lyricInfo != null && (
+                            payload != null && (
                                 colorOsProviderUri != trackInfo.mediaUri || colorOsProviderPayload != lyricInfo
                             ) -> {
                                 if (colorOsProviderGeneration <= 0L) colorOsProviderGeneration = 1L
-                                publishColorOs("lyricReady", trackInfo, lyricInfo, colorOsProviderGeneration)
+                                publishColorOs("lyricReady", trackInfo, payload, colorOsProviderGeneration)
                                 colorOsProviderUri = trackInfo.mediaUri
                                 colorOsProviderPayload = lyricInfo
                             }
@@ -198,7 +215,7 @@ class StatusBarLyricsPublisher(
         SettingsLibrary.SuperLyricAPIHooked = false
     }
 
-    private fun publishColorOs(eventType: String, info: LyricTrackInfo, lyricInfo: String?, generation: Long) {
+    private fun publishColorOs(eventType: String, info: LyricTrackInfo, payload: ColorOsPayload?, generation: Long) {
         runCatching {
             val intent = Intent(COLOR_OS_ACTION)
                 .setPackage("com.android.systemui")
@@ -218,11 +235,11 @@ class StatusBarLyricsPublisher(
                 .putExtra("duration", info.durationMs)
                 .putExtra("trackGeneration", generation)
                 .putExtra("capturedAt", System.currentTimeMillis())
-            if (!lyricInfo.isNullOrBlank()) {
-                intent.putExtra("lyricInfo", lyricInfo)
-                    .putExtra("lyric", buildTimedLyrics(LyricsController.currentState().entries, false))
-                    .putExtra("rawLyric", buildTimedLyrics(LyricsController.currentState().entries, false))
-                    .putExtra("translationLyric", buildTimedLyrics(LyricsController.currentState().entries, true))
+            if (payload != null) {
+                intent.putExtra("lyricInfo", payload.json)
+                    .putExtra("lyric", payload.raw)
+                    .putExtra("rawLyric", payload.raw)
+                    .putExtra("translationLyric", payload.translation)
             }
             context.sendBroadcast(intent)
         }
@@ -249,23 +266,37 @@ internal fun buildColorOsLyricInfo(
     track: LyricTrackInfo,
     entries: List<YosLyricLine>,
     generation: Long
-): String {
+): String = buildColorOsPayload(track, entries, generation).json
+
+private class ColorOsPayload(val raw: String, val translation: String, val json: String)
+
+private fun buildColorOsPayload(
+    track: LyricTrackInfo,
+    entries: List<YosLyricLine>,
+    generation: Long
+): ColorOsPayload {
     val raw = buildTimedLyrics(entries, false)
     val translation = buildTimedLyrics(entries, true)
-    return "{" + listOf(
+    val escapedRaw = jsonEscape(raw)
+    val json = "{" + listOf(
         "\"songName\":\"${jsonEscape(track.title)}\"",
         "\"artist\":\"${jsonEscape(track.artist)}\"",
         "\"songId\":\"${jsonEscape(track.mediaId)}\"",
-        "\"lyric\":\"${jsonEscape(raw)}\"",
-        "\"rawLyric\":\"${jsonEscape(raw)}\"",
+        "\"lyric\":\"$escapedRaw\"",
+        "\"rawLyric\":\"$escapedRaw\"",
         "\"translationLyric\":\"${jsonEscape(translation)}\"",
         "\"sessionGeneration\":$generation"
     ).joinToString(",") + "}"
+    return ColorOsPayload(raw, translation, json)
 }
 
 private fun formatLrcTimestamp(timeMs: Long): String {
     val safe = timeMs.coerceAtLeast(0L)
-    return String.format(Locale.US, "%02d:%02d.%03d", safe / 60_000, (safe / 1_000) % 60, safe % 1_000)
+    return buildString {
+        append((safe / 60_000).toString().padStart(2, '0'))
+        append(':').append(((safe / 1_000) % 60).toString().padStart(2, '0'))
+        append('.').append((safe % 1_000).toString().padStart(3, '0'))
+    }
 }
 
 private fun jsonEscape(value: String): String = buildString(value.length + 16) {

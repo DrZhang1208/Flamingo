@@ -1,6 +1,7 @@
 package yos.music.player.ui.widgets
 
 import kotlin.math.abs
+import yos.music.player.code.utils.lrc.YosLyricLine
 
 /** Presentation time is independent of recomposition and sampled player callbacks. */
 internal class NativeLyricClock(initialPositionMs: Float) {
@@ -147,3 +148,44 @@ internal fun nativeLyricVisualStartMs(startMs: Float, countdown: Boolean = false
 
 internal fun nativePlaybackLineHighlight(startMs: Float, nextStartMs: Float?, nextIsCountdown: Boolean = false): NativeLineHighlight =
     NativeLineHighlight(nativeLyricVisualStartMs(startMs), nextStartMs?.let { nativeLyricVisualStartMs(it, nextIsCountdown) })
+
+/**
+ * The original walk holds the previous lead vocal across overlaps and stops
+ * at the first blocked transition. Fold those barriers into a prefix maximum
+ * once per document, then find the last reached boundary, including exact ties.
+ */
+internal class NativeLyricFollowTimeline(private val entries: List<YosLyricLine>) {
+    private val starts = FloatArray(entries.size)
+    private var ordered = true
+
+    init {
+        var previous: YosLyricLine? = null
+        var previousVisualStart = Float.NEGATIVE_INFINITY
+        var reachedAt = Float.NEGATIVE_INFINITY
+        entries.forEachIndexed { index, line ->
+            val visualStart = nativeLyricVisualStartMs(line.startMs, line.isCountdown)
+            if (visualStart < previousVisualStart) ordered = false
+            val keeper = previous
+            if (keeper != null && !keeper.isCountdown && !keeper.otherSide && line.startMs < keeper.endMs) {
+                reachedAt = maxOf(reachedAt, keeper.endMs)
+            }
+            reachedAt = maxOf(reachedAt, visualStart)
+            starts[index] = reachedAt
+            previousVisualStart = visualStart
+            previous = line
+        }
+    }
+
+    fun resolve(positionMs: Float): Int {
+        // A hand-authored countdown shorter than the preroll can invert two
+        // starts. Such a document needs the original skip-before-hold rule.
+        if (!ordered) return lyricVisualFollowIndex(entries, positionMs)
+        var low = 0
+        var high = starts.size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (starts[middle] <= positionMs) low = middle + 1 else high = middle
+        }
+        return low - 1
+    }
+}

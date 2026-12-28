@@ -7,8 +7,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
 import yos.music.player.R
-import yos.music.player.code.MediaController
-import yos.music.player.code.MediaController.mediaControl
 import yos.music.player.code.YosPlaybackService
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.pages.settings.GroupSpacer
@@ -38,11 +36,7 @@ fun NotificationSetting(navController: NavController, onBack: (() -> Unit)? = nu
                                 onClick = {
                                     SettingsLibrary.NotificationEnableIcon =
                                         !SettingsLibrary.NotificationEnableIcon
-                                    MediaController.mediaControl?.let {
-                                        YosPlaybackService.instance?.setCustomButtons(
-                                            it
-                                        )
-                                    }
+                                    YosPlaybackService.instance?.setCustomButtons()
                                 },
                                 checkedLambda = { SettingsLibrary.NotificationEnableIcon }
                             )
@@ -59,7 +53,7 @@ fun NotificationSetting(navController: NavController, onBack: (() -> Unit)? = nu
                                 onClick = {
                                     SettingsLibrary.NotificationSmallerIcon =
                                         !SettingsLibrary.NotificationSmallerIcon
-                                    mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
+                                    YosPlaybackService.instance?.setCustomButtons()
                                 },
                                 checkedLambda = { SettingsLibrary.NotificationSmallerIcon }
                             )

@@ -20,8 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.runtime.produceState
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -46,15 +45,12 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.data.libraries.LibraryIndexCache
-import yos.music.player.data.libraries.LibrarySortIndex
+import yos.music.player.ui.pages.library.rememberCatalogRows
+import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.data.libraries.ArtistLibraryEntry
 import yos.music.player.data.libraries.ArtistSort
-import yos.music.player.data.libraries.artistLibraryEntries
-import yos.music.player.data.libraries.sortArtists
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
@@ -84,17 +80,6 @@ fun LocalArtists(
         /*.statusBarsPadding()*/
     ) {
         val librarySongs = MusicLibrary.songs
-        val cachedOrders = remember(librarySongs) { LibraryIndexCache.peekArtistIndex(librarySongs) }
-        val orders = produceState<LibrarySortIndex<ArtistLibraryEntry, ArtistSort>?>(cachedOrders, librarySongs) {
-            val cached = LibraryIndexCache.peekArtistIndex(librarySongs)
-            if (cached != null) {
-                value = cached
-            } else {
-                value = withContext(Dispatchers.Default) {
-                    LibraryIndexCache.getOrComputeArtistIndex(librarySongs)
-                }
-            }
-        }
         val listState = rememberTransitionListState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
@@ -102,7 +87,6 @@ fun LocalArtists(
         val sortMenuController = rememberFloatingPopupMenuController()
         val sortMode = SettingsLibrary.ArtistSortMode
         val descending = SettingsLibrary.ArtistSortDescending
-        val hideMusic = remember(librarySongs) { mutableStateOf(librarySongs.isEmpty()) }
         if (showSort.value) {
             LibrarySortDialog(
                 options = listOf(stringResource(R.string.library_sort_artist), stringResource(R.string.library_sort_songs), stringResource(R.string.library_sort_albums)),
@@ -117,7 +101,7 @@ fun LocalArtists(
                 onDismiss = { showSort.value = false }
             )
         }
-        if (hideMusic.value) {
+        if (librarySongs.isEmpty()) {
             val message =
                 stringResource(
                     id = R.string.tip_no_song
@@ -136,11 +120,12 @@ fun LocalArtists(
                 }
             }
         } else {
-            val query = searchText.value
-            val index = orders.value
-            val list = remember(index, query, sortMode, descending) {
-                val ordered = index?.ordered(ArtistSort.entries.getOrElse(sortMode) { ArtistSort.NAME }, descending).orEmpty()
-                if (query.isBlank()) ordered else ordered.filter { it.name.contains(query, ignoreCase = true) }
+            val mode = ArtistSort.entries.getOrElse(sortMode) { ArtistSort.NAME }
+            val ordered = rememberCatalogRows(
+                librarySongs, mode, descending, LibraryIndexCache.peekArtistIndex(librarySongs)
+            ) { LibraryIndexCache.getOrComputeArtistIndex(librarySongs) }
+            val list = rememberLibrarySearch(ordered, searchText) { entry, query ->
+                query.isBlank() || entry.name.contains(query, ignoreCase = true)
             }
 
             Title(
@@ -155,7 +140,7 @@ fun LocalArtists(
                             onOpen = { showSort.value = true },
                             useInitialPass = true
                         ),
-                        icon = Icons.Rounded.Sort,
+                        icon = Icons.AutoMirrored.Rounded.Sort,
                         onBack = { showSort.value = true }
                     )
                 }
@@ -183,8 +168,8 @@ fun LocalArtists(
 
                 itemsIndexed(
                     list,
-                    key = { _, artist -> artist.name }/*,
-                    contentType = { _, _ -> "LocalArtists_item" }*/
+                    key = { _, artist -> "artist_${artist.name}" },
+                    contentType = { _, _ -> "artist" }
                 ) { index, artist ->
                     ArtistItem(entry = artist) {
                         if (onOpenArtist != null) {

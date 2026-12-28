@@ -3,7 +3,6 @@
 package yos.music.player.ui.pages
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.basicMarquee
@@ -29,8 +28,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -58,16 +61,12 @@ import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.navigation.NavController
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.code.MediaController.mediaControl
-import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.MediaController.playingMusicList
 import yos.music.player.code.MediaController.toggleShuffle
-import yos.music.player.code.YosPlaybackService
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
@@ -87,42 +86,43 @@ import yos.music.player.ui.widgets.basic.songMenuTrigger
  * [activeProgress] 随底色动画 0..1，交叉过渡避免突变。
  */
 @Composable
-private fun QueueLoopIcon(painter: Painter, activeProgress: Float) {
+private fun QueueLoopIcon(painter: Painter, activeProgress: State<Float>) {
     // 白底沿用应用统一的平滑圆角（连续曲率），与未激活态及其他按钮一致
     val shape = remember { YosRoundedCornerShape(10.dp) }
-    Canvas(Modifier.size(36.dp)) {
-        val progress = activeProgress.coerceIn(0f, 1f)
+    Spacer(Modifier.size(36.dp).drawWithCache {
         val filter = ColorFilter.tint(Color.White)
         val icon = Size(36.dp.toPx(), 36.dp.toPx())
-        if (progress < 1f) {
-            with(painter) { draw(icon, alpha = 1f - progress, colorFilter = filter) }
-        }
-        if (progress > 0f) {
-            drawContext.canvas.saveLayer(
-                Rect(0f, 0f, size.width, size.height), Paint()
-            )
-            when (val outline = shape.createOutline(size, layoutDirection, this)) {
-                is Outline.Generic -> drawPath(
-                    outline.path, color = Color.White.copy(alpha = 0.9f * progress)
-                )
-                is Outline.Rounded -> drawRoundRect(
-                    color = Color.White.copy(alpha = 0.9f * progress),
-                    cornerRadius = outline.roundRect.topLeftCornerRadius
-                )
-                is Outline.Rectangle -> drawRect(
-                    color = Color.White.copy(alpha = 0.9f * progress)
-                )
+        val bounds = Rect(0f, 0f, size.width, size.height)
+        val layerPaint = Paint()
+        val cutoutPaint = Paint().apply { blendMode = BlendMode.DstOut }
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind {
+            val progress = activeProgress.value.coerceIn(0f, 1f)
+            if (progress < 1f) {
+                with(painter) { draw(icon, alpha = 1f - progress, colorFilter = filter) }
             }
-            // 抠字形：仅作用于上一个 saveLayer 内的白底，不触碰其后的流动背景
-            drawContext.canvas.saveLayer(
-                Rect(0f, 0f, size.width, size.height),
-                Paint().apply { blendMode = BlendMode.DstOut }
-            )
-            with(painter) { draw(icon, alpha = progress, colorFilter = filter) }
-            drawContext.canvas.restore()
-            drawContext.canvas.restore()
+            if (progress > 0f) {
+                drawContext.canvas.saveLayer(bounds, layerPaint)
+                when (outline) {
+                    is Outline.Generic -> drawPath(
+                        outline.path, color = Color.White.copy(alpha = 0.9f * progress)
+                    )
+                    is Outline.Rounded -> drawRoundRect(
+                        color = Color.White.copy(alpha = 0.9f * progress),
+                        cornerRadius = outline.roundRect.topLeftCornerRadius
+                    )
+                    is Outline.Rectangle -> drawRect(
+                        color = Color.White.copy(alpha = 0.9f * progress)
+                    )
+                }
+                // 抠字形：仅作用于上一个 saveLayer 内的白底，不触碰其后的流动背景
+                drawContext.canvas.saveLayer(bounds, cutoutPaint)
+                with(painter) { draw(icon, alpha = progress, colorFilter = filter) }
+                drawContext.canvas.restore()
+                drawContext.canvas.restore()
+            }
         }
-    }
+    })
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -133,13 +133,11 @@ internal fun PlayingList(
 ) {
     val context = LocalContext.current
 
-    val musicList = remember("PlayingList_musicList") {
-        playingMusicList
-    }
+    val trackCount = playingMusicList.value?.size ?: 0
     val wanderMode = MediaController.wanderMode.value
     val shuffleMode = MediaController.shuffleEnabled.value && !wanderMode
     val repeatMode = MediaViewModelObject.repeatMode.intValue
-    val hide = wanderMode || musicList.value.isNullOrEmpty() || shuffleMode
+    val hide = wanderMode || trackCount == 0 || shuffleMode
 
     YosWrapper {
         Column(modifier.clipToBounds()) {
@@ -164,7 +162,7 @@ internal fun PlayingList(
                     if (!wanderMode) Text(
                         text = stringResource(
                             id = R.string.page_library_playlists_music_total,
-                            musicList.value?.size ?: 0
+                            trackCount
                         ),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -183,7 +181,7 @@ internal fun PlayingList(
                     val dp = 36.dp
                     YosWrapper {
                         val shuffleBackgroundAlpha =
-                            animateFloatAsState(targetValue = if (shuffleMode) 0.9f else 0f)
+                            animateFloatAsState(targetValue = if (shuffleMode) 1f else 0f)
                         Box(
                             modifier = Modifier
                                 .clickable(
@@ -201,7 +199,7 @@ internal fun PlayingList(
                         ) {
                             QueueLoopIcon(
                                 painter = painterResource(id = R.drawable.ic_nowplaying_shuffle),
-                                activeProgress = shuffleBackgroundAlpha.value / 0.9f
+                                activeProgress = shuffleBackgroundAlpha
                             )
                         }
                     }
@@ -209,7 +207,7 @@ internal fun PlayingList(
                         val repeatHighlight = !wanderMode &&
                             (repeatMode == REPEAT_MODE_ALL || repeatMode == REPEAT_MODE_ONE)
                         val repeatBackgroundAlpha =
-                            animateFloatAsState(targetValue = if (repeatHighlight) 0.9f else 0f)
+                            animateFloatAsState(targetValue = if (repeatHighlight) 1f else 0f)
                         val repeatPainter = if ((if (wanderMode) REPEAT_MODE_OFF else repeatMode) == REPEAT_MODE_ONE) {
                             painterResource(id = R.drawable.ic_nowplaying_repeatone)
                         } else {
@@ -228,7 +226,6 @@ internal fun PlayingList(
                                                 else -> REPEAT_MODE_OFF
                                             }
                                             mediaControl?.repeatMode = targetMode
-                                            mediaControl?.let { YosPlaybackService.instance?.setCustomButtons(it) }
                                         }
                                     },
                                     indication = null,
@@ -239,7 +236,7 @@ internal fun PlayingList(
                         ) {
                             QueueLoopIcon(
                                 painter = repeatPainter,
-                                activeProgress = repeatBackgroundAlpha.value / 0.9f
+                                activeProgress = repeatBackgroundAlpha
                             )
                         }
                     }
@@ -271,7 +268,7 @@ internal fun PlayingList(
                     YosWrapper {
                         val message = when {
                             wanderMode -> R.string.playlist_wander_desc
-                            musicList.value.isNullOrEmpty() -> R.string.playlist_unavailable_desc
+                            trackCount == 0 -> R.string.playlist_unavailable_desc
                             else -> R.string.playlist_shuffle_desc
                         }
                         Text(
@@ -284,11 +281,9 @@ internal fun PlayingList(
                     }
                 }
             } else {
-                val currentUri = musicPlaying.value?.uri
-                val musicIndex = remember(musicList.value, currentUri) {
-                    musicList.value?.indexOfFirst { it.uri == currentUri }?.coerceAtLeast(0) ?: 0
+                val musicIndex = remember {
+                    MediaController.currentQueueIndex.intValue.coerceIn(0, trackCount - 1)
                 }
-                val scope = rememberCoroutineScope()
                 val state = rememberLazyListState(
                     initialFirstVisibleItemIndex = musicIndex + 1,
                     initialFirstVisibleItemScrollOffset = -15
@@ -305,25 +300,12 @@ internal fun PlayingList(
                             .drawWithCache {
                                 // 渐变只在尺寸变化时重建一次；颜色列表与 Brush 都挪到
                                 // onDrawWithContent 外部，避免 120Hz 滚动时每帧重新分配
-                                val colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Black,
-                                    Color.Transparent
+                                val fadeBrush = Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    1f / 15f to Color.Black,
+                                    14f / 15f to Color.Black,
+                                    1f to Color.Transparent
                                 )
-                                val fadeBrush = Brush.verticalGradient(colors, startY = 0f, endY = size.height)
                                 onDrawWithContent {
                                     drawContent()
                                     drawRect(
@@ -331,23 +313,20 @@ internal fun PlayingList(
                                         blendMode = BlendMode.DstIn
                                     )
                                 }
-                            }/*, contentPadding = PaddingValues(vertical = 12.dp)*/
+                            }
                         ) {
                             item("blank_before") {
                                 Spacer(modifier = Modifier.height(12.dp))
                             }
                             itemsIndexed(
-                                musicList.value ?: emptyList(),
-                                key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "queue"}" }
-                            ) { _, music ->
-                                SmallMusicListItem(
-                                    music, navController
-                                ) {
-                                    scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(
-                                            music,
-                                            musicList.value ?: emptyList()
-                                        )
+                                playingMusicList.value.orEmpty(),
+                                contentType = { _, _ -> "track" }
+                            ) { index, music ->
+                                // Only visible rows need a track key. Reset a menu or marquee
+                                // if this index gets a different song after an insertion.
+                                key(music.uri ?: music.mediaId) {
+                                    SmallMusicListItem(index, music, navController) {
+                                        MediaController.playQueueItem(index, music)
                                     }
                                 }
                             }
@@ -365,8 +344,10 @@ internal fun PlayingList(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LazyItemScope.SmallMusicListItem(music: YosMediaItem, navController: NavController? = null, itemClick: () -> Unit) {
-    val isPlaying = MediaController.musicPlaying.value?.uri == music.uri
+private fun LazyItemScope.SmallMusicListItem(index: Int, music: YosMediaItem, navController: NavController? = null, itemClick: () -> Unit) {
+    val isPlaying by remember(index) {
+        derivedStateOf(structuralEqualityPolicy()) { MediaController.currentQueueIndex.intValue == index }
+    }
     val normalColor = Color.White
 
     Row(

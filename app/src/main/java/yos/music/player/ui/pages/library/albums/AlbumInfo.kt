@@ -23,9 +23,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,7 +31,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,6 +66,11 @@ import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.libraries.LibraryIndexCache
+import yos.music.player.data.libraries.defaultAlbum
+import yos.music.player.ui.pages.library.LibraryRef
+import yos.music.player.ui.pages.library.shuffleLibrarySongs
+import yos.music.player.ui.pages.library.LibraryDownloadButton
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
@@ -79,17 +80,26 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.widgets.basic.BATCH_DOWNLOAD_CONFIRM_THRESHOLD
-import yos.music.player.ui.widgets.basic.BatchDownloadConfirmDialog
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImage
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
-import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosWrapper
-import yos.music.player.ui.widgets.basic.triggerBatchDownloadWithFeedback
 import yos.music.player.ui.widgets.effects.ShadowType
+
+private class AlbumDetail(tracks: List<YosMediaItem>) {
+    val songs = tracks.sortedWith { a, b ->
+        (a.discNumber ?: 1).compareTo(b.discNumber ?: 1).takeIf { it != 0 }
+            ?: (a.trackNumber ?: 0).compareTo(b.trackNumber ?: 0).takeIf { it != 0 }
+            ?: compareValues(a.title, b.title)
+    }
+    val discs = songs.groupBy { it.discNumber ?: 1 }
+    val lastDisc = songs.lastOrNull()?.discNumber ?: 1
+    val artists = songs.flatMapTo(HashSet()) { it.artistsList.orEmpty() }.sorted()
+    val year = MusicLibrary.inferAlbumYear(tracks)
+    val minutes = songs.sumOf { it.duration } / 60000
+}
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -109,11 +119,24 @@ fun AlbumInfo(
     ) {
         val albumName = paneAlbumName ?: rememberSaveable { LibraryObject.getTargetAlbumName() }
         val library = MusicLibrary.songs
-        val rawSongs = remember(albumName, library) {
-            if (albumName.isEmpty()) emptyList() else MusicLibrary.Album[albumName]
+        val source = LibraryRef(library)
+        val detail by key(albumName) {
+            produceState<AlbumDetail?>(null, source) {
+                value = withContext(Dispatchers.Default) {
+                    val index = LibraryIndexCache.peekAlbums(library)
+                    val tracks = when {
+                        albumName.isEmpty() -> emptyList()
+                        index != null -> index[albumName]?.songs.orEmpty()
+                        else -> library.filter { (it.album ?: defaultAlbum) == albumName }
+                    }
+                    AlbumDetail(tracks)
+                }
+            }
         }
-        val hideMusic = albumName.isEmpty() || rawSongs.isEmpty()
-        if (hideMusic) {
+        val album = detail
+        if (album == null) {
+            Title(title = albumName, onBack = onBack, showLargeTitle = false) {}
+        } else if (album.songs.isEmpty()) {
             val message = stringResource(id = R.string.tip_no_album_info)
             Title(
                 title = stringResource(id = R.string.page_library_album_info_title), onBack = onBack
@@ -129,79 +152,40 @@ fun AlbumInfo(
                 }
             }
         } else {
-            val songs = remember(rawSongs) {
-                rawSongs.sortedWith(
-                    compareBy<YosMediaItem>({ it.discNumber ?: 1 }, { it.trackNumber ?: 0 }, { it.title })
-                )
-            }
-            val discGroups = remember(songs) {
-                songs.groupBy { it.discNumber ?: 1 }.toSortedMap()
-            }
+            val songs = album.songs
+            val discGroups = album.discs
             val isMultiDisc = discGroups.size > 1
+            val mainArtists = remember(album) { songs.first().artistsList ?: defaultArtists }
+            val albumArtists = album.artists
 
-            val mainArtists = remember(songs) { songs.firstOrNull()?.artistsList ?: defaultArtists }
-            val albumArtists = remember(songs) { songs.flatMap { it.artistsList ?: emptyList() }.distinct().sorted() }
-
-            val credits by produceState<Map<String, List<YosMediaItem>>>(emptyMap(), albumArtists, library) {
-                if (albumArtists.isEmpty()) return@produceState
-                value = withContext(Dispatchers.Default) {
-                    val participants = albumArtists.associateWith { mutableListOf<YosMediaItem>() }
-                    for (song in library) {
-                        for (name in song.artistsList ?: defaultArtists) {
-                            val tracks = participants[name] ?: continue
-                            if (tracks.lastOrNull() !== song) tracks.add(song)
+            val credits by key(album) {
+                produceState<Map<String, List<YosMediaItem>>>(emptyMap(), source) {
+                    if (albumArtists.isEmpty()) return@produceState
+                    value = withContext(Dispatchers.Default) {
+                        val index = LibraryIndexCache.peekArtists(library)
+                        if (index != null) {
+                            return@withContext albumArtists.associateWith { index[it]?.songs.orEmpty() }
                         }
+                        val participants = albumArtists.associateWith { mutableListOf<YosMediaItem>() }
+                        for (song in library) {
+                            for (name in song.artistsList ?: defaultArtists) {
+                                val tracks = participants[name] ?: continue
+                                if (tracks.lastOrNull() !== song) tracks.add(song)
+                            }
+                        }
+                        participants
                     }
-                    participants
                 }
             }
-
-            val (songCount, totalMinutes) = remember(songs) {
-                val totalDuration = songs.sumOf { it.duration }
-                val totalMinutes = totalDuration / 60000
-                val songCount = songs.size
-                songCount to totalMinutes
-            }
-
+            val songCount = songs.size
+            val totalMinutes = album.minutes
             val scope = rememberCoroutineScope()
-            val context = LocalContext.current
             val completedUris by OfflineDownloadManager.completedUris.collectAsState()
-            val showBatchConfirm = remember { mutableStateOf(false) }
-            val hasRemoteSongs = remember(songs) { songs.any { it.serverId != null } }
-            val allRemoteDownloaded = remember(songs, completedUris) {
-                hasRemoteSongs && songs.all { it.serverId == null || it.uri?.toString() in completedUris }
-            }
-
-            if (showBatchConfirm.value) {
-                val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
-                BatchDownloadConfirmDialog(
-                    pendingCount = pendingBatch.size,
-                    title = "下载整张专辑",
-                    onConfirm = { triggerBatchDownloadWithFeedback(pendingBatch, context) },
-                    onDismiss = { showBatchConfirm.value = false }
-                )
-            }
-
             Title(
                 title = albumName,
                 onBack = onBack,
                 showLargeTitle = false,
-                rightBarIcon = if (hasRemoteSongs) {
-                    {
-                        TitleBarIcon(
-                            icon = if (allRemoteDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                            onBack = {
-                                val pendingBatch = songs.filter { it.serverId != null && it.uri?.toString() !in completedUris }
-                                if (pendingBatch.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD) {
-                                    showBatchConfirm.value = true
-                                } else {
-                                    val target = if (pendingBatch.isNotEmpty()) pendingBatch else songs.filter { it.serverId != null }
-                                    triggerBatchDownloadWithFeedback(target, context)
-                                }
-                            }
-                        )
-                    }
-                } else null
+                rightBarIcon = { LibraryDownloadButton(songs, completedUris, "下载整张专辑") }
             ) {
                 item("AlbumInfo") {
                     Column(
@@ -240,7 +224,7 @@ fun AlbumInfo(
                             color = MaterialTheme.colorScheme.primary
                         )
 
-                        val albumYear = remember(rawSongs) { MusicLibrary.inferAlbumYear(rawSongs) }
+                        val albumYear = album.year
                         Text(
                             text = if (albumYear != null) "ALBUM · $albumYear" else "ALBUM",
                             fontSize = 11.5.sp,
@@ -265,10 +249,7 @@ fun AlbumInfo(
                                 ) {
                                     if (songs.isNotEmpty()) {
                                         scope.launch(Dispatchers.IO) {
-                                            MediaController.prepare(
-                                                songs.first(),
-                                                songs
-                                            )
+                                            MediaController.prepare(songs.first(), songs, queueIndex = 0)
                                         }
                                     }
                                 }
@@ -280,11 +261,7 @@ fun AlbumInfo(
                                 ) {
                                     if (songs.isNotEmpty()) {
                                         scope.launch(Dispatchers.IO) {
-                                            MediaController.prepare(
-                                                songs.random(),
-                                                songs,
-                                                shuffleModeEnabled = true
-                                            )
+                                            shuffleLibrarySongs(songs)
                                         }
                                     }
                                 }
@@ -298,7 +275,10 @@ fun AlbumInfo(
                 }
 
                 // 按碟号分组展示，多碟专辑显示碟片标题
+                var nextDiscStart = 0
                 discGroups.forEach { (disc, discSongs) ->
+                    val discStart = nextDiscStart
+                    nextDiscStart += discSongs.size
                     if (isMultiDisc) {
                         item("disc_header_$disc") {
                             Text(
@@ -311,9 +291,9 @@ fun AlbumInfo(
                             )
                         }
                     }
-                    val discSongsSorted = discSongs.sortedWith(compareBy({ it.trackNumber ?: 0 }, { it.title }))
                     itemsIndexed(
-                        discSongsSorted,
+                        discSongs,
+                        contentType = { _, _ -> "album_track" },
                         key = { idx, music -> "disc${disc}_${idx}_${music.uri?.toString() ?: music.mediaId ?: "album_song"}" }
                     ) { index, music ->
                         key(music) {
@@ -323,17 +303,14 @@ fun AlbumInfo(
                                 isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                             ) {
                                 scope.launch(Dispatchers.IO) {
-                                    MediaController.prepare(
-                                        music,
-                                        songs
-                                    )
+                                    MediaController.prepare(music, songs, queueIndex = discStart + index)
                                 }
                             }
                         }
 
                         key(index) {
                             val isLastInDisc = index == discSongs.size - 1
-                            val isLastOverall = disc == discGroups.keys.last() && isLastInDisc
+                            val isLastOverall = disc == album.lastDisc && isLastInDisc
                             if (!isLastOverall) {
                                 Spacer(
                                     modifier = Modifier
@@ -369,7 +346,7 @@ fun AlbumInfo(
                         AlbumDivider()
                         Text("歌手", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 18.dp).padding(top = 16.dp, bottom = 8.dp))
                     }
-                    itemsIndexed(albumArtists, key = { _, artist -> artist }) { _, artist ->
+                    itemsIndexed(albumArtists, key = { _, artist -> "artist_$artist" }, contentType = { _, _ -> "artist" }) { _, artist ->
                         val artistSongs = credits[artist].orEmpty()
                         val artistCover = artistSongs.firstOrNull()?.thumb
                         Row(
@@ -457,7 +434,9 @@ private fun AlbumSongsItem(
     isDownloaded: Boolean = false,
     onClick: () -> Unit
 ) {
-    val isPlaying = MediaController.musicPlaying.value?.uri == music.uri
+    val isPlaying by remember(music.uri) {
+        derivedStateOf { music.uri != null && MediaController.musicPlaying.value?.uri == music.uri }
+    }
     val highlightColor = MaterialTheme.colorScheme.primary
     val normalColor = Color.Black withNight Color.White
 
@@ -495,18 +474,16 @@ private fun AlbumSongsItem(
                 color = if (isPlaying) highlightColor else normalColor
             )
             YosWrapper {
-                val needShowArtists = remember(music) {
-                    derivedStateOf {
-                        !mainArtists.containsAll(music.artistsList ?: defaultArtists)
-                    }
+                val needShowArtists = remember(music.artists, mainArtists) {
+                    !mainArtists.containsAll(music.artistsList ?: defaultArtists)
                 }
-                if (needShowArtists.value || isDownloaded) {
+                if (needShowArtists || isDownloaded) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (isDownloaded) {
                             OfflineDownloadedBadge()
                             Spacer(Modifier.width(4.dp))
                         }
-                        if (needShowArtists.value) {
+                        if (needShowArtists) {
                             Text(
                                 text = music.artistsName ?: defaultArtistsName,
                                 fontSize = 11.sp,

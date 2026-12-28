@@ -66,14 +66,21 @@ internal class NativeLyricScrollMotion {
 
     fun visibleDisplacements(travel: Float, reset: Int): List<Float> {
         revision.intValue
-        val offsets = rows.values.map {
-            resolveWaveOffset(it.offset, it.consumedTravel, it.consumedReset, travel, reset)
+        val current = resolveWaveOffset(viewport.offset, viewport.consumedTravel, viewport.consumedReset, travel, reset)
+        if (rows.isEmpty()) return listOf(current)
+        var low = Float.POSITIVE_INFINITY
+        var high = Float.NEGATIVE_INFINITY
+        for (row in rows.values) {
+            val offset = resolveWaveOffset(row.offset, row.consumedTravel, row.consumedReset, travel, reset)
+            low = minOf(low, offset)
+            high = maxOf(high, offset)
         }
-        return listOf(
-            resolveWaveOffset(viewport.offset, viewport.consumedTravel, viewport.consumedReset, travel, reset),
-            offsets.minOrNull() ?: 0f,
-            offsets.maxOrNull() ?: 0f
-        )
+        return when {
+            current == low && current == high -> listOf(current)
+            current == low -> listOf(current, high)
+            current == high -> listOf(current, low)
+            else -> listOf(current, low, high)
+        }
     }
 
     fun retarget(travel: Float, reset: Int, anchor: Int, nowNanos: Long) {

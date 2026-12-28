@@ -38,6 +38,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import yos.music.player.code.utils.lrc.YosLyricLine
 import yos.music.player.code.utils.lrc.YosLyricToken
@@ -54,13 +56,28 @@ internal data class NativeLyricLayoutKey(
     val density: Float,
     val fontScale: Float,
     val direction: LayoutDirection,
-    val staticText: Boolean
-)
+    val staticText: Boolean,
+    val wordTiming: Boolean = !staticText
+) {
+    // Static text and line highlights draw the whole layout at one baseline.
+    // Only per-word rendering consumes glyph geometry or individual masks.
+    fun paragraph(layout: androidx.compose.ui.text.TextLayoutResult): NativeLyricParagraph =
+        if (wordTiming && !staticText) nativeLyricParagraph(layout, tokens)
+        else NativeLyricParagraph(layout, emptyList())
+}
 
-internal class PreparedLyricDocument(entries: List<YosLyricLine>) {
+internal class PreparedLyricDocument(val entries: List<YosLyricLine>) {
     val rows = nativeLyricDocument(entries)
     val lines = rows.map { it.line }
-    val followTargets = rows.withIndex().groupBy { it.value.sourceIndex }.mapValues { it.value.first().index }
+    val followTargets = buildMap(entries.size) {
+        rows.forEachIndexed { index, row ->
+            if (index == 0 || row.sourceIndex != rows[index - 1].sourceIndex) put(row.sourceIndex, index)
+        }
+    }
+    val countdownIndexes = buildSet {
+        rows.forEachIndexed { index, row -> if (row.line.isCountdown) add(index) }
+    }
+    val followTimeline = NativeLyricFollowTimeline(entries)
     val seekTimeline = LyricSeekTimeline(entries, followTargets)
 }
 
@@ -68,7 +85,23 @@ internal class NativeLyricRenderCache(
     private val maxEntries: Int = 64,
     private val maxBytes: Long = 24L * 1024 * 1024
 ) {
-    var document: PreparedLyricDocument? = null
+    private var document: PreparedLyricDocument? = null
+    private val documentLock = Mutex()
+
+    fun documentFor(entries: List<YosLyricLine>): PreparedLyricDocument? =
+        document?.takeIf { it.entries === entries }
+
+    fun prepareNow(entries: List<YosLyricLine>): PreparedLyricDocument =
+        documentFor(entries) ?: PreparedLyricDocument(entries).also { document = it }
+
+    // The idle warmer and the first on-screen composition can race. Share one
+    // build, publishing on the UI thread only if the owning effect is still live.
+    suspend fun prepare(entries: List<YosLyricLine>): PreparedLyricDocument = documentLock.withLock {
+        documentFor(entries) ?: withContext(Dispatchers.Default) {
+            PreparedLyricDocument(entries)
+        }.let { prepared -> documentFor(entries) ?: prepared.also { document = it } }
+    }
+
     private val paragraphs = LinkedHashMap<NativeLyricLayoutKey, NativeLyricParagraph>(8, 0.75f, true)
 
     fun contains(key: NativeLyricLayoutKey): Boolean = paragraphs.containsKey(key)
@@ -151,15 +184,13 @@ internal class NativeLyricWarmupHandle internal constructor(
         job = null
     }
 
-    /** Warm rows by distance around [anchor], replacing an in-flight request. */
-    fun requestAround(anchor: Int, radius: Int) {
+    /** Accept document coordinates, including split paragraphs in long introductions. */
+    fun requestAround(anchorRow: Int, radius: Int) {
         if (!scope.isActive) return
         job?.cancel()
         job = scope.launch {
             val rows = document.rows
             if (rows.isEmpty()) return@launch
-            val anchorRow = rows.indexOfFirst { it.sourceIndex == anchor.coerceAtLeast(0) }
-                .takeIf { it >= 0 } ?: anchor.coerceIn(0, rows.lastIndex)
             for (index in nativeLyricWarmupOrder(anchorRow, radius, rows.size)) warmRow(rows[index])
         }
     }
@@ -183,21 +214,21 @@ internal class NativeLyricWarmupHandle internal constructor(
             } else {
                 baseStyle.copy(textAlign = if (side) TextAlign.End else TextAlign.Start)
             }
-            val independent = if (line.hasWordTiming && !staticText && wordByWord)
+            val wordTiming = !staticText && wordByWord && line.hasWordTiming
+            val independent = if (wordTiming)
                 nativeIndependentGlyphStyle(sizedStyle) else sizedStyle
             val inset = with(density) { 29.dp.toPx() }
             val trailing = if (staticText) inset else nativeLyricFocusTrailingInset(widthPx.toFloat(), inset)
             val textWidth = (widthPx - inset.roundToInt() - trailing.roundToInt()).coerceAtLeast(1)
             val key = NativeLyricLayoutKey(tokens, independent, textWidth,
-                density.density, density.fontScale, direction, staticText)
+                density.density, density.fontScale, direction, staticText, wordTiming)
             if (cache.contains(key)) continue
             val layout = measurer.measure(AnnotatedString(tokens.joinToString("") { it.text }),
                 independent, constraints = Constraints(maxWidth = textWidth),
                 layoutDirection = direction, skipCache = true)
             val paragraph = withContext(Dispatchers.Default) {
-                val result = if (staticText) NativeLyricParagraph(layout, emptyList())
-                    else nativeLyricParagraph(layout, tokens)
-                if (!staticText) result.surface.prepare(result.glyphs, line.hasWordTiming && wordByWord)
+                val result = key.paragraph(layout)
+                if (!staticText) result.surface.prepare(result.glyphs, wordTiming)
                 result
             }
             cache.put(key, paragraph)
@@ -246,11 +277,7 @@ internal fun PrepareNativeLyrics(
         if (!mayPrepare || entries.isEmpty() || widthPx <= 0) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             awaitLyricIdle(transitions)
-            val document = cache.document ?: withContext(Dispatchers.Default) {
-                PreparedLyricDocument(entries)
-            }.let { prepared ->
-                cache.document ?: prepared.also { cache.document = it }
-            }
+            val document = cache.prepare(entries)
             // Publish the warmer only while resumed; exiting the block cancels
             // its scope so in-flight idle work cannot outlive the page.
             coroutineScope {
@@ -264,7 +291,7 @@ internal fun PrepareNativeLyrics(
                     snapshotFlow {
                         source.value().currentLineIndex
                     }.collectLatest { sourceIndex ->
-                        handle.requestAround(sourceIndex, radius = 2)
+                        handle.requestAround(document.followTargets[sourceIndex] ?: 0, radius = 2)
                     }
                 } finally {
                     warmupState?.value = null

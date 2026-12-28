@@ -227,7 +227,6 @@ internal class RemoteTrackCacheManager(
     }
 
     fun startFullTrackCacheNow(uriString: String) {
-        if (OfflineDownloadManager.isDownloaded(uriString)) return
         cacheRemainingTrack(uriString)
     }
 
@@ -248,9 +247,6 @@ internal class RemoteTrackCacheManager(
 
     fun resumeFullTrackCacheAfterEdit() {
         val uriString = musicPlaying.value?.uri?.toString() ?: return
-        if (RemoteUri.parseServerId(uriString) == null) return
-        val len = RemoteTrackCacheStore.cachedContentLength(uriString)
-        if (len > 0L && RemoteTrackCacheStore.cachedTotalBytes(uriString) >= len) return
         cacheRemainingTrack(uriString)
     }
 
@@ -264,11 +260,10 @@ internal class RemoteTrackCacheManager(
     }
 
     fun scheduleFullTrackCacheResume(uriString: String, delayMs: Long = 2000L) {
-        if (RemoteUri.parseServerId(uriString) == null) return
-        if (OfflineDownloadManager.isDownloaded(uriString)) return
-        val len = RemoteTrackCacheStore.cachedContentLength(uriString)
-        if (len > 0L && RemoteTrackCacheStore.cachedTotalBytes(uriString) >= len) return
         if (fullTrackCacheJob?.isActive == true || fullTrackCacheResumeJob?.isActive == true) return
+        if (playbackCache == null || RemoteUri.parseServerId(uriString) == null) return
+        // This method is reached by every READY event, including lyric changes.
+        // File validation and SimpleCache locks belong to the delayed IO job.
         fullTrackCacheResumeJob = serviceScope.launch {
             delay(delayMs)
             val p = currentPlayer() ?: return@launch
@@ -296,12 +291,12 @@ internal class RemoteTrackCacheManager(
 
     fun prefetchAudioHead(uriString: String) {
         if (uriString == musicPlaying.value?.uri?.toString()) return
-        if (OfflineDownloadManager.isDownloaded(uriString)) return
         val cache = playbackCache ?: return
         val upstream = cacheWarmUpstreamFactory ?: return
         audioPrefetchJob?.cancel()
         audioPrefetchJob = serviceScope.launch(Dispatchers.IO) {
             runCatching {
+                if (OfflineDownloadManager.isDownloaded(uriString)) return@launch
                 val cacheDataSource = CacheDataSource.Factory()
                     .setCache(cache)
                     .setUpstreamDataSourceFactory(upstream)
@@ -332,7 +327,6 @@ internal class RemoteTrackCacheManager(
 
     fun cacheRemainingTrack(uriString: String) {
         val serverId = RemoteUri.parseServerId(uriString) ?: return
-        if (OfflineDownloadManager.isDownloaded(uriString)) return
         if (WebDavDataSource.isRangeUnsupported(serverId)) return
         val cache = playbackCache ?: return
         val upstream = cacheWarmUpstreamFactory ?: return
@@ -341,6 +335,7 @@ internal class RemoteTrackCacheManager(
         previousJob?.cancel()
         fullTrackCacheJob = serviceScope.launch(Dispatchers.IO) {
             previousJob?.join()
+            if (OfflineDownloadManager.isDownloaded(uriString)) return@launch
             var attempt = 0
             var noProgressRounds = 0
             while (currentCoroutineContext().isActive) {

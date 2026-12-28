@@ -1,5 +1,6 @@
 package yos.music.player.ui.pages.settings.library
 
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -32,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawOutline
@@ -44,7 +44,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -58,14 +57,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import yos.music.player.ui.widgets.basic.OptionDialog
-import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.ui.pages.settings.remote.displayLabel
 import yos.music.player.data.libraries.MusicLibrary
-import yos.music.player.data.libraries.MusicLibrary.allFolders
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.settings.SettingBackground
@@ -85,33 +82,21 @@ fun LibraryOverview(
     onOpenFolderSongs: (() -> Unit)? = null
 ) =
     SettingBackground {
-    // 观察 folderListVersion 确保远程文件夹变更时重组
-    @Suppress("UNUSED_VARIABLE") val fv = MusicLibrary.folderListVersion
-    val folders = allFolders.sortedBy { it.name }
+    val folders = MusicLibrary.sortedFolders
     Title(title = stringResource(id = R.string.settings_library_overview),
         onBack = {
             navController.backOr(onBack)
         },
         content = {
-            if (folders.isNotEmpty()) {
-                item(key = "library_overview_card") {
-                    // iOS 分组卡片：所有文件夹一张卡，行间分隔线在 FolderItem 内部
-                    RoundColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.5.dp)
-                    ) {
-                        folders.forEachIndexed { index, folder ->
-                            FolderItem(
-                                folder = folder,
-                                isFirst = index == 0,
-                                isLast = index == folders.size - 1
-                            ) {
-                                LibraryObject.setTargetListWithTitle(folder.name, folder.songs, yos.music.player.data.objects.LibraryListKind.FOLDER)
-                                    if (onOpenFolderSongs != null) onOpenFolderSongs() else navController.toUI(UI.NormalMusic)
-                            }
-                        }
-                    }
+            items(
+                count = folders.size,
+                key = { index -> folders[index].let { "${it.serverId.orEmpty()}:${it.path}" } },
+                contentType = { "folder" }
+            ) { index ->
+                val folder = folders[index]
+                FolderItem(folder, isFirst = index == 0, isLast = index == folders.lastIndex) {
+                    LibraryObject.openFolder(folder)
+                    if (onOpenFolderSongs != null) onOpenFolderSongs() else navController.toUI(UI.NormalMusic)
                 }
             }
         }
@@ -155,7 +140,8 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
         }
     }
 
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.5.dp)
+        .background(MaterialTheme.colorScheme.onSecondary, rowShape)) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -243,13 +229,9 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
                     .size(64.dp)
                     .clip(shape)
                     .drawWithCache {
+                        val outline = shape.createOutline(size, layoutDirection, this)
                         onDrawWithContent {
                             drawContent()
-                            val outline = shape.createOutline(
-                                Size(size.width, size.height),
-                                LayoutDirection.Ltr,
-                                density
-                            )
                             drawOutline(
                                 outline = outline,
                                 color = Color.Gray.copy(alpha = 0.1f),
@@ -293,12 +275,9 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
             }
 
             CupertinoSwitch(checked = !MusicLibrary.isFolderHidden(folder), onCheckedChange = {
-                scope.launch(Dispatchers.IO) {
-                    Vibrator.click(context)
-                    withContext(Dispatchers.Main) {
-                        if (it) MusicLibrary.unHideFolder(folder)
-                        else MusicLibrary.hideFolder(folder)
-                    }
+                Vibrator.click(context)
+                scope.launch(Dispatchers.Default) {
+                    if (it) MusicLibrary.unHideFolder(folder) else MusicLibrary.hideFolder(folder)
                 }
             }, modifier = Modifier.height(25.dp))
 
@@ -334,7 +313,10 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
             positiveContent = "卸载",
             onPositive = {
                 scope.launch {
-                    MusicLibrary.unmountRemoteFolder(folder.serverId ?: "", folder.path)
+                    val removed = withContext(Dispatchers.IO) {
+                        MusicLibrary.unmountRemoteFolder(folder.serverId ?: "", folder.path)
+                    }
+                    if (!removed) Toast.makeText(context, "未能卸载文件夹", Toast.LENGTH_SHORT).show()
                     showUnmount = false
                 }
             },

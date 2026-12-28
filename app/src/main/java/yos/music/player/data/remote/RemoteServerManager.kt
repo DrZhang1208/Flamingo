@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.InputStream
+import java.io.IOException
 import java.util.UUID
+import yos.music.player.data.libraries.MusicLibrary
 
 enum class ServerType { WEBDAV, SMB }
 enum class RemoteConnectionState { UNKNOWN, CHECKING, CONNECTED, DISCONNECTED }
@@ -38,6 +40,40 @@ data class RemoteFile(
     val modifiedDate: Long
 )
 
+internal fun ServerConfig.assignedId(): ServerConfig =
+    if (id.isEmpty()) copy(id = UUID.randomUUID().toString()) else this
+
+internal class ServerRemovalIncomplete(cause: Exception) :
+    IOException("媒体库已卸载，但服务器删除失败。请重试或重新挂载目录。", cause)
+
+// Callers publish the returned list only after all stores have accepted the change.
+internal fun commitServerConfig(
+    previous: List<ServerConfig>,
+    server: ServerConfig,
+    remove: Boolean,
+    persist: (List<ServerConfig>) -> Boolean,
+    unmount: (String) -> Boolean,
+    saveCredential: () -> Boolean
+): List<ServerConfig> {
+    val remaining = previous.filterNot { it.id == server.id }
+    val next = if (remove) remaining else remaining + server
+    if (!persist(next)) throw IOException("服务器配置保存失败")
+    var unmounted = false
+    try {
+        if (remove) {
+            if (!unmount(server.id)) throw IOException("媒体库保存失败")
+            unmounted = true
+        }
+        if (!saveCredential()) throw IOException("服务器凭据保存失败")
+    } catch (failure: Exception) {
+        val restored = persist(previous)
+        if (unmounted) throw ServerRemovalIncomplete(failure)
+        if (!restored) throw IOException("服务器配置恢复失败", failure)
+        throw failure
+    }
+    return next
+}
+
 object RemoteServerManager {
     private const val CRED_PREFS_NAME = "remote_servers_creds"
 
@@ -45,6 +81,7 @@ object RemoteServerManager {
     private val credLock = Any()
 
     private val configLock = Any()
+    @Volatile private var configsLoaded = false
     @Volatile private var configCache: List<ServerConfig> = emptyList()
     @Volatile private var credPrefs: android.content.SharedPreferences? = null
 
@@ -100,33 +137,66 @@ object RemoteServerManager {
 
     // --- Config persistence ---
 
-    fun addServer(config: ServerConfig, password: String?): ServerConfig {
-        val finalConfig = config.copy(id = config.id.ifEmpty { UUID.randomUUID().toString() })
+    private enum class Change { ADD, UPDATE, REMOVE }
+
+    private fun commit(config: ServerConfig, password: String?, change: Change) {
+        val remove = change == Change.REMOVE
         synchronized(configLock) {
-            configCache = configCache + finalConfig
+            if (!configsLoaded) {
+                val saved = MusicLibrary.loadRemoteServers()
+                if (!saved.isNullOrBlank()) {
+                    loadConfigs(saved)
+                    if (!configsLoaded) throw IOException("服务器配置读取失败")
+                }
+            }
+            val exists = configCache.any { it.id == config.id }
+            if (change == Change.ADD && exists || change != Change.ADD && !exists) {
+                throw IOException("服务器列表已变更，请重新打开设置")
+            }
+            // Check credential access before an unmount can evict any cached data.
+            val key = "pwd_${config.id}"
+            val prefs = if (remove || password != null || !config.authRequired) {
+                ensureCredPrefs() ?: throw IOException("服务器凭据读取失败")
+            } else null
+            val old = prefs?.getString(key, null)
+            val next = if (remove) null else password?.ifBlank { null }
+            configCache = commitServerConfig(
+                configCache, config, remove,
+                persist = { MusicLibrary.saveRemoteServers(gson.toJson(it)) },
+                unmount = { MusicLibrary.unmountRemoteServer(it) >= 0 }
+            ) {
+                if (prefs == null || old == next) return@commitServerConfig true
+                // commit() may change the process-local value even when disk I/O fails.
+                fun write(value: String?) = prefs.edit().apply {
+                    if (value == null) this.remove(key) else putString(key, value)
+                }.commit()
+                if (runCatching { write(next) }.getOrDefault(false)) true else {
+                    write(old)
+                    false
+                }
+            }
+            configsLoaded = true
         }
-        if (password != null) ensureCredPrefs()?.edit()?.putString("pwd_${finalConfig.id}", password)?.apply()
+    }
+
+    fun addServer(config: ServerConfig, password: String?): ServerConfig {
+        val finalConfig = config.assignedId()
+        commit(finalConfig, password, Change.ADD)
         updateConnectionState(finalConfig.id, RemoteConnectionState.UNKNOWN)
         serverErrors.remove(finalConfig.id)
         return finalConfig
     }
 
     fun updateServer(config: ServerConfig, password: String?) {
-        synchronized(configLock) {
-            configCache = configCache.filterNot { it.id == config.id } + config
-        }
-        if (password != null) ensureCredPrefs()?.edit()?.putString("pwd_${config.id}", password)?.apply()
-        else if (!config.authRequired) ensureCredPrefs()?.edit()?.remove("pwd_${config.id}")?.apply()
+        commit(config, password, Change.UPDATE)
         disconnect(config.id)
         updateConnectionState(config.id, RemoteConnectionState.UNKNOWN)
         serverErrors.remove(config.id)
     }
 
     fun removeServer(serverId: String) {
-        synchronized(configLock) {
-            configCache = configCache.filterNot { it.id == serverId }
-        }
-        ensureCredPrefs()?.edit()?.remove("pwd_$serverId")?.apply()
+        val current = getServer(serverId) ?: return
+        commit(current, null, Change.REMOVE)
         disconnect(serverId)
         _connectionStates.update { it - serverId }
         serverErrors.remove(serverId)
@@ -136,16 +206,17 @@ object RemoteServerManager {
     fun getAllServers() = configCache
     fun getPassword(serverId: String) = ensureCredPrefs()?.getString("pwd_$serverId", null)
 
+    /** Boot, playback and scanning may all try to restore the same saved snapshot.
+     * Once a configuration has been installed, a stale disk read must never overwrite edits. */
     fun loadConfigs(json: String?) {
-        val parsed = if (json.isNullOrBlank()) {
-            emptyList()
-        } else {
-            runCatching {
-                gson.fromJson<List<ServerConfig>>(json, object : TypeToken<List<ServerConfig>>() {}.type)
-            }.getOrNull().orEmpty()
-        }
+        if (configsLoaded || json.isNullOrBlank()) return
+        val parsed = runCatching {
+            gson.fromJson<List<ServerConfig>>(json, object : TypeToken<List<ServerConfig>>() {}.type)
+        }.getOrNull() ?: return
         synchronized(configLock) {
+            if (configsLoaded) return
             configCache = parsed
+            configsLoaded = true
         }
         syncConnectionStates()
     }

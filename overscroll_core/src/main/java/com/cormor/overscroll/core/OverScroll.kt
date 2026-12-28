@@ -5,8 +5,11 @@ package com.cormor.overscroll.core
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.DecayAnimation
 import androidx.compose.animation.core.DecayAnimationSpec
+import androidx.compose.animation.core.getVelocityFromNanos
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
@@ -24,10 +27,13 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
@@ -115,7 +121,9 @@ internal const val OverscrollVisibilityThreshold = 1f
 class OverscrollController internal constructor(
     private val scope: CoroutineScope
 ) {
-    private var flingJob: Job? = null
+    private var flingJob by mutableStateOf<Job?>(null)
+    /** Raw deltas keep ScrollableState idle for first-tap handling. Observers can track inertia here. */
+    val isFlingInProgress: Boolean get() = flingJob != null
     internal var onBoundaryFling: ((Float) -> Unit)? = null
 
     fun cancelFling() {
@@ -129,33 +137,44 @@ class OverscrollController internal constructor(
         getScrollState: () -> ScrollableState
     ) {
         cancelFling()
-        flingJob = scope.launch {
-            var velocityLeft = initialVelocity
+        val releasedAt = System.nanoTime()
+        val job = scope.launch {
+            val decay = DecayAnimation(decaySpec, Float.VectorConverter, 0f, AnimationVector1D(initialVelocity))
+            var start = Long.MIN_VALUE
             var lastValue = 0f
-            var hitBoundary = false
-            AnimationState(
-                initialValue = 0f,
-                initialVelocity = initialVelocity
-            ).animateDecay(decaySpec) {
+            // Apply movement inside the frame callback. Returning only its
+            // timestamp can defer the scroll until after this frame's traversal.
+            val step: (Long) -> Boolean = step@{ frame ->
+                // Carry the time since finger-up into the first frame. A normal
+                // animateDecay starts at zero on that frame, leaving a one-frame
+                // pause. Ignore unrelated virtual clock epochs and long stalls.
+                if (start == Long.MIN_VALUE) {
+                    start = if (frame - releasedAt in 0L..32_000_000L) releasedAt else frame
+                }
+                val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+                val elapsed = if (scale > 0f) ((frame - start) / scale).toLong() else decay.durationNanos
+                val value = decay.getValueFromNanos(elapsed)
+                val velocityLeft = decay.getVelocityFromNanos(elapsed)
                 val state = getScrollState()
                 val delta = value - lastValue
                 val consumed = state.dispatchRawDelta(delta)
                 lastValue = value
-                velocityLeft = this.velocity
+                if (abs(velocityLeft) < MinFlingStopVelocity || elapsed >= decay.durationNanos) return@step false
                 val cannotConsumeMore = !(velocityLeft < 0f && state.canScrollBackward ||
                     velocityLeft > 0f && state.canScrollForward)
                 if (abs(delta - consumed) > 0.5f || cannotConsumeMore) {
-                    hitBoundary = true
-                    cancelAnimation()
-                } else if (abs(velocityLeft) < MinFlingStopVelocity) {
-                    velocityLeft = 0f
-                    cancelAnimation()
+                    // ScrollableState positive velocity scrolls content upward (negative screen translationY)
+                    onBoundaryFling?.invoke(-velocityLeft)
+                    return@step false
                 }
+                true
             }
-            if (hitBoundary && abs(velocityLeft) >= MinFlingStopVelocity) {
-                // ScrollableState positive velocity scrolls content upward (negative screen translationY)
-                onBoundaryFling?.invoke(-velocityLeft)
-            }
+            var moving = true
+            while (moving) moving = withFrameNanos(step)
+        }
+        flingJob = job
+        job.invokeOnCompletion {
+            if (flingJob === job) flingJob = null
         }
     }
 }

@@ -551,12 +551,17 @@ half4 main(float2 fragCoord) {
     float fineRadius = min(fineSigma * 2.05, 10.0);
     float stepPx = fineRadius / 4.0;
     float invTwoSigmaSq = 0.5 / max(fineSigma * fineSigma, 1e-3);
+    // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
+    float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
+    float ratioStep = ratio * ratio;
+    float w = 1.0;
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
     for (int i = 1; i <= 4; i++) {
         float offset = float(i) * stepPx;
-        float w = exp(-(offset * offset) * invTwoSigmaSq);
+        w *= ratio;
+        ratio *= ratioStep;
         sum += (sampleClamped(float2(fragCoord.x + offset, fragCoord.y))
               + sampleClamped(float2(fragCoord.x - offset, fragCoord.y))) * w;
         total += 2.0 * w;
@@ -594,12 +599,17 @@ half4 main(float2 fragCoord) {
     float fineRadius = min(fineSigma * 2.05, 10.0);
     float stepPx = fineRadius / 4.0;
     float invTwoSigmaSq = 0.5 / max(fineSigma * fineSigma, 1e-3);
+    // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
+    float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
+    float ratioStep = ratio * ratio;
+    float w = 1.0;
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
     for (int i = 1; i <= 4; i++) {
         float offset = float(i) * stepPx;
-        float w = exp(-(offset * offset) * invTwoSigmaSq);
+        w *= ratio;
+        ratio *= ratioStep;
         sum += (sampleClamped(float2(fragCoord.x, fragCoord.y + offset))
               + sampleClamped(float2(fragCoord.x, fragCoord.y - offset))) * w;
         total += 2.0 * w;
@@ -609,7 +619,7 @@ half4 main(float2 fragCoord) {
 """
 
 /**
- * Half-resolution Stage 2 Pass 1 (1D Horizontal, 25 taps) of true variable-radius
+ * Half-resolution Stage 2 Pass 1 (1D Horizontal, 17 taps) of true variable-radius
  * progressive Gaussian content blur for [LiquidGlassQuality.ULTRA].
  */
 const val LIQUID_GLASS_PROGRESSIVE_BLUR_H_SHADER = """
@@ -637,12 +647,17 @@ half4 main(float2 fragCoord) {
     float radius = min(sigma * 2.20, uSizePx.x * 0.45);
     float stepPx = radius / 8.0;
     float invTwoSigmaSq = 0.5 / max(sigma * sigma, 1e-3);
+    // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
+    float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
+    float ratioStep = ratio * ratio;
+    float w = 1.0;
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
     for (int i = 1; i <= 8; i++) {
         float offset = float(i) * stepPx;
-        float w = exp(-(offset * offset) * invTwoSigmaSq);
+        w *= ratio;
+        ratio *= ratioStep;
         sum += (sampleClamped(float2(fragCoord.x + offset, fragCoord.y))
               + sampleClamped(float2(fragCoord.x - offset, fragCoord.y))) * w;
         total += 2.0 * w;
@@ -652,7 +667,7 @@ half4 main(float2 fragCoord) {
 """
 
 /**
- * Half-resolution Stage 2 Pass 2 (1D Vertical, 25 taps + gentle atmospheric veil +
+ * Half-resolution Stage 2 Pass 2 (1D Vertical, 17 taps + gentle atmospheric veil +
  * seamless trailing-edge feather) of true variable-radius progressive content blur
  * for [LiquidGlassQuality.ULTRA]. Avoids the double-vision ghosting of alpha-masked
  * uniform blur by varying Gaussian sigma continuously to 0 along Y.
@@ -690,12 +705,17 @@ half4 main(float2 fragCoord) {
         float radius = min(sigma * 2.20, h * 0.65);
         float stepPx = radius / 8.0;
         float invTwoSigmaSq = 0.5 / max(sigma * sigma, 1e-3);
+        // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
+        float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
+        float ratioStep = ratio * ratio;
+        float w = 1.0;
 
         float4 sum = sampleClamped(fragCoord);
         float total = 1.0;
         for (int i = 1; i <= 8; i++) {
             float offset = float(i) * stepPx;
-            float w = exp(-(offset * offset) * invTwoSigmaSq);
+            w *= ratio;
+            ratio *= ratioStep;
             sum += (sampleClamped(float2(fragCoord.x, fragCoord.y + offset))
                   + sampleClamped(float2(fragCoord.x, fragCoord.y - offset))) * w;
             total += 2.0 * w;

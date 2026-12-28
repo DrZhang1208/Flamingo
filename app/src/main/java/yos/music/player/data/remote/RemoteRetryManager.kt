@@ -208,11 +208,11 @@ object RemoteRetryManager {
                 }
                 val result = RemoteTagExtractor.extract(state.serverId, state.remotePath, state.uri)
                 currentCoroutineContext().ensureActive()
-                withContext(Dispatchers.Main) {
-                    if (MediaController.musicPlaying.value?.uri?.toString() != state.uri) return@withContext
-                    MediaController.applyExtractedTags(
-                        state.uri, state.serverId, state.remotePath, result
-                    )
+                val current = MediaController.musicPlaying.value ?: return@optionalPlaybackTask
+                if (current.uri?.toString() != state.uri) return@optionalPlaybackTask
+                RemoteTagDatabase.putPlaybackTags(state.uri, current, result)
+                withContext(yos.music.player.code.PlaybackThread.dispatcher) {
+                    MediaController.applyExtractedTags(state.uri, result)
                 }
                 onTagExtractSuccess(state.uri)
             }
@@ -292,14 +292,7 @@ object RemoteRetryManager {
                     channels = updated.channels,
                     fileSize = updated.fileSize
                 ))
-                withContext(Dispatchers.Main) {
-                    MusicLibrary.updateSongInFullList(updated)
-                    MusicLibrary.updateFolderSongs(
-                        state.serverId,
-                        state.remotePath.substringBeforeLast('/', ""),
-                        updated
-                    )
-                }
+                MusicLibrary.updateSongInFullList(updated)
                 onBackgroundScanSuccess(state.uri)
             }
         }
