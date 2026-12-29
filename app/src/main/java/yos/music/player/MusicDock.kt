@@ -48,9 +48,13 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.widgets.basic.LiquidGlassBottomDock
 import yos.music.player.ui.widgets.basic.NavItem
-import yos.music.player.ui.widgets.basic.NavigatorItem
+import yos.music.player.ui.theme.rememberAdaptive
 
-// Reserve both ends before lowering the player, including when a search interrupts a fold.
+// The parent scales the whole player around its bottom edge. Use its *visible*
+// height for both side buttons and for reserving space inside the player.
+internal fun playerRestScale(width: Float, edge: Float, insetGlass: Boolean): Float =
+    if (insetGlass && width > 1f) ((width - 2 * edge) / width).coerceIn(0.84f, 0.96f) else 0.93f
+
 internal fun dockEase(value: Float): Float {
     val t = value.coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
@@ -98,10 +102,10 @@ internal class MusicDock(
     val keyboardLift: State<Int>,
     val expand: () -> Unit
 ) {
-    val insetFraction get() = dockEase(inline.value / 0.65f)
+    val insetFraction get() = dockEase(inline.value / 0.72f)
     val dropFraction get() = dockEase((inline.value - 0.42f) / 0.58f)
-    val tabFraction get() = (inline.value / 0.54f + search.value).coerceIn(0f, 1f)
-    val searchFraction get() = search.value.coerceIn(0f, 1f) * (1f - dockEase(inline.value / 0.42f))
+    val tabFraction get() = dockEase(inline.value / 0.72f + search.value)
+    val searchFraction get() = dockEase(search.value) * (1f - dockEase(inline.value / 0.42f))
 }
 
 @Composable
@@ -122,7 +126,8 @@ internal fun rememberMusicDock(route: String, page: Int, landscape: Boolean): Mu
     val travel = remember(density, searching, canFold, route, page) {
         DockTravel(density.density) { if (!searching && canFold) folded = it }
     }
-    val spec = spring<Float>(dampingRatio = 0.9f, stiffness = 365f, visibilityThreshold = 0.001f)
+    // Leave enough travel time for the label, icon and cover to move together.
+    val spec = spring<Float>(dampingRatio = 0.9f, stiffness = 170f, visibilityThreshold = 0.001f)
     val inline = animateFloatAsState(if (canFold && folded && !searching) 1f else 0f, spec, label = "InlinePlayer")
     val search = animateFloatAsState(if (searching) 1f else 0f, spec, label = "SearchTab")
     val ime = WindowInsets.ime
@@ -158,7 +163,6 @@ internal fun MusicTabBar(
     val container = MaterialTheme.colorScheme.surfaceContainer
     val style = remember(dark, container) { LiquidGlassStyle.pill(dark, container) }
     val shadows = remember(dark) { LiquidGlassShadow.dockShadows(dark) }
-    val selected = items.firstOrNull { it.label == current } ?: items.first()
     val focusManager = LocalFocusManager.current
     val focus = remember { FocusRequester() }
     val primary = MaterialTheme.colorScheme.primary
@@ -174,51 +178,26 @@ internal fun MusicTabBar(
             .padding(start = 16.dp, end = 16.dp, bottom = maxOf(10.dp, bottom))
             .height(62.dp)
     ) {
-        val side = minOf(62.dp, maxWidth * .22f)
-        val gap = 10.dp
-        val travel = (maxWidth - side * 2 - gap).coerceAtLeast(0.dp)
+        val expanded = minOf(62.dp, maxWidth * 0.22f)
+        val miniHeight = rememberAdaptive(62)
+        val compact = with(LocalDensity.current) {
+            val edge = 16.dp.toPx()
+            val scale = playerRestScale(constraints.maxWidth + 2 * edge, edge, backdrop != null)
+            (miniHeight.toPx() * scale).toDp()
+        }
+        val side = expanded + (compact - expanded) * dock.insetFraction
+        val travel = (maxWidth - side * 2 - 10.dp).coerceAtLeast(0.dp)
         val fold = dock.tabFraction
         val field = dock.searchFraction
         val leading = side + travel * (1f - fold)
         val iconSize = minOf(32.dp, side * 0.55f)
-        val group = Modifier.align(Alignment.CenterStart).width(leading).height(side)
-        // The lens remains interactive until the tabs have actually folded.
-        val blend = dockEase(fold / 0.21f)
-        if (blend < 1f) {
-            val tabs = group.graphicsLayer { alpha = 1f - blend }
-            if (backdrop != null) {
-                LiquidGlassBottomDock({ current }, select, items, backdrop, tabs)
-            } else {
-                Row(tabs) { items.forEach { item -> NavigatorItem(item, { current }, select) } }
-            }
-        }
-        if (blend > 0f) {
-            LiquidGlassBox(backdrop, style, group.graphicsLayer { alpha = blend },
-                shadows = shadows, pressGlow = blend >= 1f) {
-                Row(Modifier.fillMaxSize().clip(CircleShape)
-                    .then(if (blend >= 1f) Modifier.clickable(role = Role.Button,
-                        onClick = if (dock.searching) close else dock.expand) else Modifier),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    items.forEach { item ->
-                        val active = item == selected
-                        val weight = if (active) 1f + 3f * fold else 1f - fold
-                        if (weight > 0.001f) {
-                            Column(
-                                Modifier.weight(weight).graphicsLayer { alpha = if (active) 1f else (1f - fold * 2f).coerceAtLeast(0f) },
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(painterResource(item.iconResId),
-                                    if (active) stringResource(if (dock.searching) R.string.search_return else R.string.tabs_expand) else null,
-                                    Modifier.size(24.dp + (iconSize - 24.dp) * fold),
-                                    tint = if (active) primary else ink)
-                                if (fold < 0.6f) Text(item.label, color = if (active) primary else ink, fontSize = 11.sp,
-                                    maxLines = 1, modifier = Modifier.height(13.dp * (1 - fold / .6f)).graphicsLayer { alpha = 1 - fold / .6f })
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        LiquidGlassBottomDock(
+            nowLabel = { current }, onLabelChange = select, items = items, backdrop = backdrop,
+            modifier = Modifier.align(Alignment.CenterStart).width(leading).height(side),
+            height = side, collapse = fold, compactLabel = stringResource(
+                if (dock.searching) R.string.search_return else R.string.tabs_expand
+            ), onExpand = if (dock.searching) close else dock.expand
+        )
 
         LiquidGlassBox(backdrop, style, Modifier.align(Alignment.CenterEnd)
             .width(side + travel * field).height(side), shadows = shadows) {

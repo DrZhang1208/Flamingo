@@ -258,13 +258,11 @@ internal fun MiniPlayerOverlay(
         val edgePx = with(density) { 16.dp.toPx() }
         val dockHeightPx = with(density) { 62.dp.toPx() }
         val gapPx = with(density) { 8.dp.toPx() }
-        fun scaleAtRest(width: Float): Float = if (useGlassOuter && !isLandscapeNow && width > 1f) {
-            ((width - 2 * edgePx) / width).coerceIn(0.84f, 0.96f)
-        } else 0.93f
+        fun scaleAtRest(width: Float) = playerRestScale(width, edgePx, useGlassOuter && !isLandscapeNow)
         fun inlineInset(width: Float): Float {
             if (isLandscapeNow || dock.insetFraction == 0f) return 0f
             val scale = scaleAtRest(width)
-            val side = edgePx + dockHeightPx + gapPx - width * (1 - scale) / 2
+            val side = edgePx + miniPlayerHeightPx * scale + gapPx - width * (1 - scale) / 2
             return side.coerceAtLeast(0f) * dock.insetFraction / scale
         }
         fun bounds(width: Float, progress: Float) = computeMiniPlayerHorizontalBounds(
@@ -731,7 +729,12 @@ internal fun MiniPlayerOverlay(
                                                             val next = measurable.measure(constraints)
                                                             val fraction = if (isLandscapeNow) 1f else 1f - dock.insetFraction
                                                             layout((next.width * fraction).roundToInt(), next.height) {
-                                                                next.placeWithLayer(0, 0) { alpha = fraction }
+                                                                next.placeWithLayer(0, 0) {
+                                                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                                                    scaleX = fraction
+                                                                    scaleY = fraction
+                                                                    alpha = fraction
+                                                                }
                                                             }
                                                         }
                                                 ) {

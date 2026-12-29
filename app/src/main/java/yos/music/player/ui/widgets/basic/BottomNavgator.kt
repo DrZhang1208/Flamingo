@@ -23,6 +23,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import yos.music.player.dockEase
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -227,7 +232,11 @@ fun LiquidGlassBottomDock(
     onLabelChange: (String) -> Unit,
     items: List<NavItem>,
     backdrop: LiquidGlassBackdropState?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    height: Dp,
+    collapse: Float,
+    compactLabel: String,
+    onExpand: () -> Unit
 ) {
     val isDark = isFlamingoInDarkMode()
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
@@ -238,7 +247,15 @@ fun LiquidGlassBottomDock(
     }
     val inactiveColor = if (isDark) Color(0xFFC4C4CC) else Color(0xFF424248)
 
-    Box(modifier, contentAlignment = Alignment.Center) {
+    val folded = collapse > 0.01f
+    val interaction = remember { MutableInteractionSource() }
+    val compactModifier = if (folded) Modifier
+        .clickable(interactionSource = interaction, indication = null, onClick = onExpand)
+        .clearAndSetSemantics {
+            contentDescription = compactLabel
+            onClick { onExpand(); true }
+        } else Modifier
+    Box(modifier.then(compactModifier), contentAlignment = Alignment.Center) {
         LiquidGlassDock(
             itemCount = items.size,
             selectedIndex = selectedIndex,
@@ -247,15 +264,19 @@ fun LiquidGlassBottomDock(
             },
             backdrop = backdrop,
             isDark = isDark,
-            dockHeight = 62.dp,
+            dockHeight = height,
+            collapse = collapse,
             barPadding = 4.dp,
             surfaceContainer = surfaceContainer,
             activeColor = activeColor,
             modifier = Modifier.fillMaxWidth()
-        ) { index, _ ->
+        ) { index, selected ->
             val item = items[index]
+            // Preserve the same glyph, lens and measured label throughout. Its
+            // centre travels to the middle of the pill as the caption dissolves.
+            val fade = dockEase(collapse / 0.54f)
             Column(
-                modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 1.dp),
+                modifier = Modifier.graphicsLayer { alpha = if (selected) 1f else 1f - fade },
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -263,7 +284,11 @@ fun LiquidGlassBottomDock(
                     painter = painterResource(item.iconResId),
                     contentDescription = item.label,
                     tint = inactiveColor,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(24.dp).graphicsLayer {
+                        translationY = 6.5.dp.toPx() * fade
+                        scaleX = 1f + 0.25f * collapse
+                        scaleY = scaleX
+                    }
                 )
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
@@ -272,7 +297,8 @@ fun LiquidGlassBottomDock(
                     fontSize = 11.sp,
                     lineHeight = 12.sp,
                     maxLines = 1,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.height(12.dp).graphicsLayer { alpha = 1f - fade }
                 )
             }
         }

@@ -413,6 +413,7 @@ fun LiquidGlassDock(
     isDark: Boolean,
     modifier: Modifier = Modifier,
     dockHeight: Dp = 62.dp,
+    collapse: Float = 0f,
     barPadding: Dp = 4.dp,
     cornerRadius: Dp = Dp.Unspecified,
     surfaceContainer: Color = Color(0xFF18181A),
@@ -446,7 +447,9 @@ fun LiquidGlassDock(
     val dockShadows = remember(isDark) { LiquidGlassShadow.dockShadows(isDark) }
     val baseLensStyle = remember(isDark) { LiquidGlassStyle.lens(isDark) }
     val baseLensContentStyle = remember(isDark) { LiquidGlassStyle.lensContent(isDark) }
-    val restingPlatter = remember(isDark, activeColor) { dockRestingPlatterColor(isDark, activeColor) }
+    val platter = remember(isDark, activeColor) { dockRestingPlatterColor(isDark, activeColor) }
+    val restingPlatter = platter.copy(alpha = platter.alpha * (1f - collapse))
+    val compact = collapse > 0.01f
     val fallbackColor = if (isDark) surfaceContainer else Color.White
     val contentGroundColor = if (isDark) surfaceContainer else Color.White
     val restBoundsHolder = remember { DockBoundsHolder() }
@@ -499,7 +502,8 @@ fun LiquidGlassDock(
                     }
                 }
             }
-            .pointerInput(itemCount, barPadding) {
+            .pointerInput(itemCount, barPadding, compact) {
+                if (compact) return@pointerInput
                 val padPx = barPadding.toPx()
                 awaitEachGesture {
                     val innerSpanPx = (size.width - padPx * 2f).coerceAtLeast(1f)
@@ -596,11 +600,10 @@ fun LiquidGlassDock(
             val innerSpanPx = (barWidthPx - padPx * 2f).coerceAtLeast(1f)
             val innerHeightPx = (barHeightPx - padPx * 2f).coerceAtLeast(1f)
             val baseInnerRadiusPx = if (innerCornerDp == Dp.Unspecified) -1f else with(density) { innerCornerDp.toPx() }
-            val layout = remember(innerSpanPx, itemCount, padPx) {
-                DockEvenLayout(innerSpanPx, itemCount, padPx)
+            val layout = remember(innerSpanPx, itemCount, padPx, safeSelected, collapse) {
+                DockEvenLayout(innerSpanPx, itemCount, padPx, safeSelected, collapse)
             }
             val insetDp = with(density) { layout.insetPx.toDp() }
-            val cellWidthDp = with(density) { layout.cellWidthPx.toDp() }
 
             // Layers 0 + 1 + 2: Unified zero-flicker draw-phase renderer for frosted dock pill,
             // resting platter (`_Lens`), flat offscreen Level-1 GPU bake, and raised convex `_GlassLens`.
@@ -686,7 +689,7 @@ fun LiquidGlassDock(
                         val isTabSelected = index == safeSelected
                         Box(
                             modifier = Modifier
-                                .width(cellWidthDp)
+                                .width(with(density) { layout.cellWidth(index).toDp() })
                                 .fillMaxHeight()
                                 .semantics(mergeDescendants = true) {
                                     role = Role.Tab
@@ -756,7 +759,7 @@ fun LiquidGlassDock(
                                 val isTabSelected = index == safeSelected
                                 Box(
                                     modifier = Modifier
-                                        .width(cellWidthDp)
+                                        .width(with(density) { layout.cellWidth(index).toDp() })
                                         .fillMaxHeight()
                                         .dockItemLensTint(
                                             part = DockLensPart.INSIDE,
@@ -1202,7 +1205,9 @@ private class DockMotionController(initialIndex: Float) {
 private class DockEvenLayout(
     val innerSpanPx: Float,
     val count: Int,
-    barPaddingPx: Float
+    barPaddingPx: Float,
+    private val selected: Int = 0,
+    private val collapse: Float = 0f
 ) {
     val lastIndex: Int = max(0, count - 1)
     val lensWidthPx: Float
@@ -1225,7 +1230,13 @@ private class DockEvenLayout(
         }
     }
 
-    fun cellStart(index: Int): Float = insetPx + index * cellWidthPx
+    // Transfer the other cells' space to the active one. The renderer and
+    // the two lens passes must agree on the same continuous set of bounds.
+    fun cellWidth(index: Int): Float =
+        cellWidthPx * (1f - collapse + if (index == selected) count * collapse else 0f)
+
+    fun cellStart(index: Int): Float = insetPx + cellWidthPx *
+        (index * (1f - collapse) + if (index > selected) count * collapse else 0f)
 
     fun centerAt(position: Float): Float = insetPx + cellWidthPx * 0.5f + position * pitchPx
 
@@ -1262,9 +1273,10 @@ private class DockEvenLayout(
         lensGrowthPx: Float
     ): Rect {
         val growth = lensGrowthPx * 2f * lift
-        val w = max((lensWidthPx + growth) * (1f + stretch), 2f)
+        val width = lensWidthPx + (innerSpanPx - lensWidthPx) * collapse
+        val w = max((width + growth) * (1f + stretch), 2f)
         val h = max((innerHeightPx + growth) * (1f - stretch * DOCK_JELLY_ASPECT), 2f)
-        val cx = centerAt(position)
+        val cx = centerAt(position) * (1f - collapse) + innerSpanPx * 0.5f * collapse
         return Rect(
             left = cx - w * 0.5f,
             top = (innerHeightPx - h) * 0.5f,
