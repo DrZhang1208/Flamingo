@@ -77,6 +77,7 @@ private class AlbumDetail(tracks: List<YosMediaItem>) {
             ?: (a.trackNumber ?: 0).compareTo(b.trackNumber ?: 0).takeIf { it != 0 }
             ?: compareValues(a.title, b.title)
     }
+    val cover = songs.firstNotNullOfOrNull { it.thumb }
     val discs = songs.groupBy { it.discNumber ?: 1 }
     val lastDisc = songs.lastOrNull()?.discNumber ?: 1
     val artists = songs.flatMapTo(HashSet()) { it.artistsList.orEmpty() }.sorted()
@@ -171,7 +172,7 @@ fun AlbumInfo(
                 }
             }
             AlbumScreen(
-                albumName, songs, album.year, navController,
+                albumName, songs, album.cover, album.year, navController,
                 onBack = onBack ?: { navController.popBackStack(); Unit },
                 onOpenArtist = ::openArtist
             ) {

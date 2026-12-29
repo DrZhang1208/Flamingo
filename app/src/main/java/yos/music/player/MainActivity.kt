@@ -32,6 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,6 +87,10 @@ import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.rememberAdaptive
 import yos.music.player.ui.widgets.basic.SongMetadataEditorHost
 import yos.music.player.ui.widgets.basic.YosWrapper
+
+// Only full-bleed artwork may override the status icons. The player and
+// system navigation bar keep their own appearance.
+internal val LocalDarkStatusIcons = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
 
 class MainActivity : ComponentActivity() {
 
@@ -263,10 +269,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    val statusIcons = remember { mutableStateOf<Boolean?>(null) }
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
                         val useDarkIcons = !showNowPlaying.value && !isNight
-                        DisposableEffect(drawingView, useDarkIcons) {
+                        val darkStatus = !showNowPlaying.value && (statusIcons.value ?: !isNight)
+                        DisposableEffect(drawingView, useDarkIcons, darkStatus) {
                             val window = (drawingView.context as? Activity)?.window
                             if (window != null) {
                                 window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -275,7 +283,7 @@ class MainActivity : ComponentActivity() {
                                     window.isNavigationBarContrastEnforced = false
                                 }
                                 WindowCompat.getInsetsController(window, drawingView).apply {
-                                    isAppearanceLightStatusBars = useDarkIcons
+                                    isAppearanceLightStatusBars = darkStatus
                                     isAppearanceLightNavigationBars = useDarkIcons
                                 }
                             }
@@ -304,6 +312,7 @@ class MainActivity : ComponentActivity() {
                     val transitionWork = remember { TransitionWork() }
                     val visibleRoutes = navController.visibleEntries.collectAsState()
                     CompositionLocalProvider(
+                        LocalDarkStatusIcons provides statusIcons,
                         LocalTransitionWork provides transitionWork,
                         LocalLiquidGlassConfig provides glassConfig,
                         LocalLiquidGlassBackdrop provides glassBackdropState,

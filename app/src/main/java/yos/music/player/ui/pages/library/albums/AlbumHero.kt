@@ -1,34 +1,26 @@
 package yos.music.player.ui.pages.library.albums
 
-import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.widthIn
-import yos.music.player.ui.widgets.basic.ShadowImage
-import yos.music.player.ui.widgets.basic.ImageQuality
-import yos.music.player.ui.theme.isLandscape
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -36,61 +28,32 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.ColorUtils
-import coil.imageLoader
-import coil.request.ImageRequest
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import yos.music.liquidglass.LiquidGlassBlurDirection
+import yos.music.liquidglass.liquidGlassProgressiveBlur
+import yos.music.liquidglass.liquidGlassSource
+import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.player.R
-import yos.music.player.code.utils.lrc.LyricCardBackground
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.displayArtists
-import yos.music.player.ui.widgets.effects.ARTWORK_TEXTURE_SIZE
+import yos.music.player.ui.theme.isLandscape
+import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.ShadowImage
 import yos.music.player.ui.widgets.rememberNowPlayingArtwork
 
-// Cache the untinted sample so changing theme never requires reading the cover again.
-private val albumTints = LruCache<Uri, Int>(96)
-
-@Composable
-internal fun rememberAlbumSurface(firstTrack: YosMediaItem, dark: Boolean): Color {
-    val neutral = if (dark) Color(0xFF101014) else Color(0xFFF8F7F9)
-    val uri = firstTrack.thumb ?: return neutral
-    val context = LocalContext.current.applicationContext
-    val tint by key(uri) {
-        produceState<Int?>(albumTints.get(uri)) {
-            if (value != null) return@produceState
-            value = withContext(Dispatchers.Default) {
-                // Same software thumbnail as the playback texture. WebDAV scans
-                // supply a cached cover URI, never request the audio file here.
-                val request = ImageRequest.Builder(context).data(uri)
-                    .size(ARTWORK_TEXTURE_SIZE).allowHardware(false).build()
-                val drawable = context.imageLoader.execute(request).drawable as? BitmapDrawable
-                    ?: return@withContext null
-                val sample = Bitmap.createScaledBitmap(drawable.bitmap, 24, 24, true)
-                val pixels = IntArray(24 * 24)
-                sample.getPixels(pixels, 0, 24, 0, 0, 24, 24)
-                val corners = LyricCardBackground.palette(pixels, 24, 24).corners
-                val top = ColorUtils.blendARGB(corners[0], corners[1], 0.5f)
-                val bottom = ColorUtils.blendARGB(corners[2], corners[3], 0.5f)
-                ColorUtils.blendARGB(top, bottom, 0.56f).also { albumTints.put(uri, it) }
-            }
-        }
-    }
-    return tint?.let { Color(it).copy(alpha = if (dark) 0.21f else 0.23f).compositeOver(neutral) }
-        ?: neutral
-}
+internal val AlbumCoverLimit = 540.dp
 
 @Composable
 internal fun AlbumHero(
     albumName: String,
     firstTrack: YosMediaItem,
+    cover: Uri?,
     year: Int?,
     surface: Color,
-    modifier: Modifier = Modifier
+    blur: Boolean,
+    coverModifier: Modifier = Modifier
 ) {
     val ink = if (surface.luminance() > 0.5f) Color.Black else Color.White
-    val bars = WindowInsets.statusBars
     val artist = remember(firstTrack.albumArtists, firstTrack.artists) {
         (firstTrack.albumArtists?.takeIf { it.isNotBlank() } ?: firstTrack.artists)
             ?.displayArtists()?.takeIf { it.isNotBlank() } ?: defaultArtistsName
@@ -103,45 +66,17 @@ internal fun AlbumHero(
         listOfNotNull(firstTrack.genre?.trim()?.takeIf { it.isNotEmpty() }, year?.toString(), quality)
             .joinToString(" · ")
     }
-    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (isLandscape()) {
             // Leave room for title, actions and mini player on a landscape phone.
             val available = (LocalConfiguration.current.screenHeightDp - 276).coerceAtLeast(88).dp
             ShadowImage(
-                dataLambda = { firstTrack.thumb }, contentDescription = null,
+                dataLambda = { cover }, contentDescription = null,
                 modifier = Modifier.padding(top = 18.dp).widthIn(max = minOf(382.dp, available / 0.55f)).fillMaxWidth(0.55f),
                 cornerRadius = 8.dp, imageQuality = ImageQuality.RAW
             )
         } else {
-            Image(
-                painter = key(firstTrack.thumb) { rememberNowPlayingArtwork(firstTrack.thumb) },
-                contentDescription = null,
-                modifier = Modifier.fillMaxWidth()
-                    .layout { measurable, constraints ->
-                        val height = minOf(constraints.maxWidth, 540.dp.roundToPx(), constraints.maxHeight)
-                        val image = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-                        layout(image.width, image.height) { image.place(0, 0) }
-                    }
-                    .drawWithCache {
-                        // Fade to a completely solid surface before the text. Printed
-                        // titles on the cover must never show through the album title.
-                        val clear = surface.copy(alpha = 0f)
-                        val status = (bars.getTop(this) / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.28f)
-                        val fade = Brush.verticalGradient(
-                            0f to surface.copy(alpha = 0.9f),
-                            status to surface.copy(alpha = 0.75f),
-                            status + 0.09f to clear,
-                            0.68f to clear,
-                            0.8f to surface.copy(alpha = 0.12f),
-                            0.93f to surface.copy(alpha = 0.76f),
-                            1f to surface
-                        )
-                        onDrawWithContent {
-                            drawContent()
-                            drawRect(fade)
-                        }
-                    }
-            )
+            AlbumCover(cover, surface, blur, coverModifier)
         }
         Text(
             text = albumName, color = ink, fontSize = 21.sp, lineHeight = 27.sp,
@@ -160,5 +95,54 @@ internal fun AlbumHero(
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun AlbumCover(thumb: Uri?, surface: Color, blur: Boolean, modifier: Modifier) {
+    val artwork = rememberLiquidGlassBackdropState()
+    Box(
+        Modifier.fillMaxWidth().layout { measurable, constraints ->
+            val height = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx(), constraints.maxHeight)
+            val image = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+            layout(image.width, image.height) { image.place(0, 0) }
+        }
+    ) {
+        Image(
+            painter = key(thumb) { rememberNowPlayingArtwork(thumb) },
+            contentDescription = null,
+            modifier = Modifier.matchParentSize().then(modifier)
+                .liquidGlassSource(artwork, enabled = blur, backgroundColor = surface)
+        )
+        // Both the source and its bottom strip belong to the same lazy item.
+        // Neither the text nor the controls can bleed back into the cover.
+        Spacer(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.29f)
+                .clipToBounds()
+                .drawWithCache {
+                    val edge = Brush.verticalGradient(
+                        0f to surface.copy(alpha = 0f),
+                        0.22f to surface.copy(alpha = 0.035f),
+                        0.42f to surface.copy(alpha = 0.16f),
+                        0.62f to surface.copy(alpha = 0.47f),
+                        0.8f to surface.copy(alpha = 0.82f),
+                        0.93f to surface.copy(alpha = 0.98f),
+                        1f to surface
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(edge)
+                    }
+                }
+                .then(
+                    if (blur) Modifier.liquidGlassProgressiveBlur(
+                        backdrop = artwork,
+                        maxBlurDp = 16f,
+                        curveExponent = 0.94f,
+                        direction = LiquidGlassBlurDirection.BOTTOM_TO_TOP,
+                        enabledOverride = true
+                    ) else Modifier
+                )
+        )
     }
 }

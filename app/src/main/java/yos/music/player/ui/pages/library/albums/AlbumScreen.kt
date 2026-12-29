@@ -1,5 +1,9 @@
 package yos.music.player.ui.pages.library.albums
 
+import android.net.Uri
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -15,7 +19,9 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -27,6 +33,8 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.LocalDarkStatusIcons
+import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.dockEase
 import yos.music.player.ui.UI
 import yos.music.player.ui.rememberTransitionListState
@@ -36,11 +44,14 @@ import yos.music.player.ui.widgets.basic.FloatingMenuItem
 import yos.music.player.ui.widgets.basic.FloatingPopupMenu
 import yos.music.player.ui.widgets.basic.captureAnchorBounds
 
+internal val AlbumBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AlbumScreen(
     albumName: String,
     songs: List<YosMediaItem>,
+    cover: Uri?,
     year: Int?,
     navController: NavController,
     onBack: () -> Unit,
@@ -52,7 +63,14 @@ internal fun AlbumScreen(
     val safeEnd = LocalLandscapeEndInset.current
     val dark = isFlamingoInDarkMode()
     val ink = if (dark) Color.White else Color.Black
-    val surface = rememberAlbumSurface(songs.first(), dark)
+    val sample = rememberAlbumSample(cover)
+    val surface by key(dark) {
+        animateColorAsState(
+            if (dark) sample?.colors?.dark ?: Color(0xFF101014)
+            else sample?.colors?.light ?: Color(0xFFF8F7F9),
+            animationSpec = tween(200), label = "AlbumSurface"
+        )
+    }
     val density = LocalDensity.current
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val range = with(density) { 116.dp.toPx() }
@@ -64,7 +82,29 @@ internal fun AlbumScreen(
             if (header == null) 0f else dockEase(1f - header.offset / range)
         }
     }
-    val glass = LocalLiquidGlassConfig.current.enabled
+    val statusIcons = LocalDarkStatusIcons.current
+    if (!wide && statusInset > 0.dp && sample != null && statusIcons != null) {
+        val middle = with(density) { statusInset.toPx() / 2f }
+        val limit = with(density) { AlbumCoverLimit.toPx() }
+        LaunchedEffect(state, statusIcons, sample, limit, middle) {
+            try {
+                snapshotFlow {
+                    val height = minOf(state.layoutInfo.viewportSize.width.toFloat(), limit)
+                    if (height <= 0 || state.firstVisibleItemIndex != 0) null
+                    else sample.iconBand((state.firstVisibleItemScrollOffset + middle) / height)
+                }.collect { band ->
+                    statusIcons.value = band?.let { sample.darkIcons(it, statusIcons.value) }
+                }
+            } finally {
+                statusIcons.value = null
+            }
+        }
+    }
+    val mode = SettingsLibrary.liquidGlassRenderMode
+    val glass = mode.isLiquidGlass
+    val effects = mode != LiquidGlassRenderMode.OFF
+    val blur = AlbumBlurSupported && effects
+    val topHeight = statusInset + 68.dp
     val backdrop = rememberLiquidGlassBackdropState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     CompositionLocalProvider(LocalContentColor provides ink) {
@@ -72,13 +112,18 @@ internal fun AlbumScreen(
             LazyColumn(
                 state = state,
                 modifier = Modifier.fillMaxSize().then(
-                    if (glass) Modifier.liquidGlassSource(backdrop, enabled = true, backgroundColor = surface)
+                    if (glass || blur) Modifier.liquidGlassSource(backdrop, backgroundColor = surface)
                     else Modifier
                 ),
                 contentPadding = PaddingValues(bottom = bottom + if (wide) 88.dp else 152.dp)
             ) {
                 item("albumHero") {
-                    AlbumHero(albumName, songs.first(), year, surface)
+                    val coverModifier = if (effects && !AlbumBlurSupported) {
+                        Modifier.legacyAlbumBlur(sample?.legacy, {
+                            if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset else Int.MAX_VALUE
+                        }, topHeight)
+                    } else Modifier
+                    AlbumHero(albumName, songs.first(), cover, year, surface, blur, coverModifier)
                 }
                 stickyHeader(key = "albumActions") {
                     Column(Modifier.fillMaxWidth().drawWithCache {
@@ -94,17 +139,31 @@ internal fun AlbumScreen(
                 }
                 content()
             }
-            // The cover's own gradient scrolls away. Keep status icons legible
-            // above the remaining artwork until the sticky header takes over.
-            Spacer(Modifier.fillMaxWidth().height(statusInset + 24.dp).drawWithCache {
-                val veil = Brush.verticalGradient(0f to surface, 0.52f to surface.copy(alpha = 0.88f),
-                    1f to surface.copy(alpha = 0f))
-                onDrawBehind {
-                    val amount = if (state.firstVisibleItemIndex == 0)
-                        (state.firstVisibleItemScrollOffset / size.height).coerceIn(0f, 1f) else 1f
-                    drawRect(veil, alpha = amount)
+            // Blur the moving content only. Fade out before the sticky buttons
+            // reach the strip, without rebuilding the blur filter on every frame.
+            val opacity = remember(wide, fold, state, density) {
+                val reveal = with(density) { 36.dp.toPx() }
+                derivedStateOf {
+                    // A landscape cover is an inset thumbnail, clear at rest.
+                    val strength = if (wide && state.firstVisibleItemIndex == 0)
+                        dockEase(state.firstVisibleItemScrollOffset / reveal) else 1f
+                    strength * (1f - fold.value)
                 }
-            })
+            }
+            val showBlur by remember(opacity) { derivedStateOf { opacity.value > 0f } }
+            if (blur && showBlur) {
+                Spacer(
+                    Modifier.fillMaxWidth().height(topHeight)
+                        .clipToBounds()
+                        .graphicsLayer { alpha = opacity.value }
+                        .liquidGlassProgressiveBlur(
+                            backdrop = backdrop,
+                            maxBlurDp = 15f,
+                            curveExponent = 1.24f,
+                            enabledOverride = true
+                        )
+                )
+            }
             Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(84.dp + bottom)
                 .drawWithCache {
                     val shade = Brush.verticalGradient(0f to surface.copy(alpha = 0f),
