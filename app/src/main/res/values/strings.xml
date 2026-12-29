@@ -257,4 +257,12 @@
     <string name="download_action_cancel">Cancel</string>
     <string name="download_notification_completed_title">Downloads complete</string>
     <string name="download_notification_completed_text">%1$d songs ready for offline playback</string>
+    <string name="search_tab">Search</string>
+    <string name="search_hint">Songs, albums, artists, playlists</string>
+    <string name="search_clear">Clear search</string>
+    <string name="search_return">Return from search</string>
+    <string name="tabs_expand">Show tabs</string>
+    <string name="search_browse">Browse Categories</string>
+    <string name="search_all">All</string>
+    <string name="search_empty">No results found</string>
 </resources>

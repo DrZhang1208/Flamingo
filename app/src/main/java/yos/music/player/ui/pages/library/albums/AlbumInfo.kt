@@ -17,9 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,10 +42,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,9 +52,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import yos.music.player.ui.UI
 import yos.music.player.ui.toUI
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.WindowInsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,8 +62,6 @@ import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.defaultAlbum
 import yos.music.player.ui.pages.library.LibraryRef
-import yos.music.player.ui.pages.library.shuffleLibrarySongs
-import yos.music.player.ui.pages.library.LibraryDownloadButton
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.artistsName
@@ -78,15 +69,11 @@ import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
-import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
-import yos.music.player.ui.widgets.basic.ShadowImage
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.YosWrapper
-import yos.music.player.ui.widgets.effects.ShadowType
 
 private class AlbumDetail(tracks: List<YosMediaItem>) {
     val songs = tracks.sortedWith { a, b ->
@@ -115,7 +102,6 @@ fun AlbumInfo(
     Box(
         Modifier
             .fillMaxSize()
-        /*.statusBarsPadding()*/
     ) {
         val albumName = paneAlbumName ?: rememberSaveable { LibraryObject.getTargetAlbumName() }
         val library = MusicLibrary.songs
@@ -181,95 +167,18 @@ fun AlbumInfo(
             val totalMinutes = album.minutes
             val scope = rememberCoroutineScope()
             val completedUris by OfflineDownloadManager.completedUris.collectAsState()
-            Title(
-                title = albumName,
-                onBack = onBack,
-                showLargeTitle = false,
-                rightBarIcon = { LibraryDownloadButton(songs, completedUris, "下载整张专辑") }
-            ) {
-                item("AlbumInfo") {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 9.5.dp)
-                            .padding(horizontal = 18.dp)
-                            .statusBarsPadding(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        /*with(sharedTransitionScope) {*/
-                        ShadowImage(
-                            modifier = if (isLandscape()) {
-                                // 依据右栏实际可用宽度缩放，避免固定边距挤掉整个封面。
-                                Modifier.widthIn(max = 382.dp).fillMaxWidth(0.55f)
-                            } else Modifier.fillMaxWidth().padding(horizontal = 54.5.dp)
-                            /*.sharedElement(
-                                sharedTransitionScope.rememberSharedContentState(key = "image-$albumName"),
-                                animatedVisibilityScope = animatedContentScope
-                            )*/,
-                            dataLambda = { songs.getOrNull(0)?.thumb },
-                            contentDescription = null,
-                            cornerRadius = 7.dp,
-                            imageQuality = ImageQuality.RAW,
-                            shadowType = ShadowType.Medium
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Text(
-                            text = albumName,
-                            fontSize = 17.5.sp,
-                            textAlign = TextAlign.Center,
-                            lineHeight = 23.5.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-
-                        val albumYear = album.year
-                        Text(
-                            text = if (albumYear != null) "ALBUM · $albumYear" else "ALBUM",
-                            fontSize = 11.5.sp,
-                            modifier = Modifier
-                                .alpha(0.4f)
-                                .padding(top = 2.dp)
-                        )
-
-                        YosWrapper {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 12.dp, bottom = 15.dp)
-                                    // 横屏挖孔让位：播放/随机按钮行右缘缩进
-                                    .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
-                            ) {
-
-                                NormalButton(
-                                    icon = painterResource(id = R.drawable.button_icon_play),
-                                    label = stringResource(id = R.string.normal_button_play),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (songs.isNotEmpty()) {
-                                        scope.launch(Dispatchers.IO) {
-                                            MediaController.prepare(songs.first(), songs, queueIndex = 0)
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(15.dp))
-                                NormalButton(
-                                    icon = painterResource(id = R.drawable.button_icon_shuffle),
-                                    label = stringResource(id = R.string.normal_button_shuffle),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (songs.isNotEmpty()) {
-                                        scope.launch(Dispatchers.IO) {
-                                            shuffleLibrarySongs(songs)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            fun openArtist(name: String) {
+                if (onOpenArtist != null) onOpenArtist(name)
+                else {
+                    LibraryObject.setTargetArtistName(name)
+                    navController.toUI(UI.ArtistInfo)
                 }
-
+            }
+            AlbumScreen(
+                albumName, songs, album.year, navController,
+                onBack = onBack ?: { navController.popBackStack(); Unit },
+                onOpenArtist = ::openArtist
+            ) {
                 item {
                     AlbumDivider()
                 }
@@ -351,12 +260,7 @@ fun AlbumInfo(
                         val artistCover = artistSongs.firstOrNull()?.thumb
                         Row(
                             Modifier.fillMaxWidth() .clickable {
-                                if (onOpenArtist != null) {
-                                    onOpenArtist(artist)
-                                } else {
-                                    yos.music.player.data.objects.LibraryObject.setTargetArtistName(artist)
-                                    navController.toUI(UI.ArtistInfo)
-                                }
+                                openArtist(artist)
                             }.padding(horizontal = 18.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -372,10 +276,6 @@ fun AlbumInfo(
                             }
                         }
                     }
-                }
-
-                item("album_bottom_navbar") {
-                    Spacer(modifier = Modifier.height(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp))
                 }
             }
         }

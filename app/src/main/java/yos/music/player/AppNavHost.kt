@@ -5,6 +5,10 @@ package yos.music.player
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import yos.music.player.ui.pages.library.LibrarySearchPage
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -31,7 +35,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -41,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import dev.chrisbanes.haze.HazeState
@@ -86,8 +91,6 @@ import yos.music.player.ui.pages.settings.performance.NotificationSetting
 import yos.music.player.ui.pages.settings.performance.userinterface.UserInterfaceSetting
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
-import yos.music.player.ui.widgets.basic.BottomNavigator
-import yos.music.player.ui.widgets.basic.LiquidGlassBottomDock
 import yos.music.player.ui.widgets.basic.NavItem
 import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.SideNavigator
@@ -97,6 +100,7 @@ import yos.music.player.ui.widgets.basic.YosWrapper
 @Composable
 internal fun SharedTransitionScope.AppNavHost(
     navController: NavHostController,
+    dock: MusicDock,
     tabState: MainTabState,
     hazeState: HazeState,
     glassBackdropState: LiquidGlassBackdropState,
@@ -112,6 +116,7 @@ internal fun SharedTransitionScope.AppNavHost(
             // 背景源常驻，不随播放页展开/收起挂摘：
             // 否则底栏液态玻璃/模糊背景会在切换帧采样不到内容源，出现底部闪条
             modifier = Modifier
+                .nestedScroll(dock.travel)
                 .then(
                     when {
                         glassMode.isLiquidGlass -> Modifier.liquidGlassSource(
@@ -139,8 +144,14 @@ internal fun SharedTransitionScope.AppNavHost(
             navController = navController,
             startDestination = UI.HomePage,
             enterTransition = NavigationTransitions.enter,
-            exitTransition = NavigationTransitions.exit,
-            popEnterTransition = NavigationTransitions.popEnter,
+            exitTransition = {
+                if (targetState.destination.route == UI.Search) fadeOut(tween(170))
+                else NavigationTransitions.exit(this)
+            },
+            popEnterTransition = {
+                if (initialState.destination.route == UI.Search) fadeIn(tween(190))
+                else NavigationTransitions.popEnter(this)
+            },
             popExitTransition = NavigationTransitions.popExit
         ) {
             composable(UI.HomePage) {
@@ -150,6 +161,10 @@ internal fun SharedTransitionScope.AppNavHost(
                 ) {
                     onLabelChange(it)
                 }
+            }
+            composable(UI.Search, enterTransition = { fadeIn(tween(210)) }, popExitTransition = { fadeOut(tween(155)) }) {
+                val query = viewModel<LibraryQuery>(it)
+                LibrarySearchPage(navController, query.text, query::edit)
             }
             composable(UI.Library) {
                 Library(navController)
@@ -303,6 +318,7 @@ internal fun SharedTransitionScope.AppNavHost(
 @Composable
 internal fun MainNavigationChrome(
     navController: NavHostController,
+    dock: MusicDock,
     tabState: MainTabState,
     route: State<String>,
     nowLabel: MutableState<String>,
@@ -347,6 +363,10 @@ internal fun MainNavigationChrome(
                     NavItem(mineLabel, R.drawable.ic_tab_mine)
                 )
             }
+            val searchLabel = stringResource(R.string.search_tab)
+            // A search is scoped to the point of entry. Reopening it from an
+            // album must not pop that album or discard its saved scroll position.
+            val openSearch = remember(navController) { { navController.toUI(UI.Search) } }
             val onTabSelected: (String) -> Unit = remember(
                 homeLabel,
                 playlistsLabel,
@@ -397,6 +417,7 @@ internal fun MainNavigationChrome(
                 )
             }
             LaunchedEffect(route.value, tabState.currentPage, homeLabel, playlistsLabel, libraryLabel, mineLabel) {
+                if (route.value == UI.Search) return@LaunchedEffect
                 nowLabel.value = MainTabIndex.resolveHighlightedLabel(
                     route = route.value,
                     pagerTargetPage = tabState.currentPage,
@@ -490,9 +511,9 @@ internal fun MainNavigationChrome(
                         modifier = Modifier.align(Alignment.CenterEnd)
                     )
                     SideNavigator(
-                        nowLabel = { nowLabel.value },
-                        onLabelChange = onTabSelected,
-                        items = navItems,
+                        nowLabel = { if (dock.searching) searchLabel else nowLabel.value },
+                        onLabelChange = { if (it == searchLabel) openSearch() else onTabSelected(it) },
+                        items = navItems + NavItem(searchLabel, R.drawable.ic_uitabbar_search),
                         // 栏本体保持原样式（渐变从屏幕左缘开始），
                         // 仅图标+文字缩进避开挖孔
                         contentStartInset = landscapeRailInset,
@@ -500,26 +521,19 @@ internal fun MainNavigationChrome(
                     )
                 }
             } else {
-                if (glassMode.isLiquidGlass) {
-                    LiquidGlassBottomDock(
-                        nowLabel = { nowLabel.value },
-                        onLabelChange = onTabSelected,
-                        items = navItems,
-                        backdrop = glassBackdropState,
-                        modifier = Modifier.onSizeChanged {
-                            onBottomBarHeightChanged(it.height)
-                        }
-                    )
-                } else {
-                    BottomNavigator(
-                        nowLabel = { nowLabel.value },
-                        onLabelChange = onTabSelected,
-                        items = navItems,
-                        modifier = Modifier.onSizeChanged {
-                            onBottomBarHeightChanged(it.height)
-                        }
-                    )
-                }
+                val entry = navController.currentBackStackEntryAsState().value
+                MusicTabBar(
+                    dock = dock,
+                    query = if (entry?.destination?.route == UI.Search) viewModel<LibraryQuery>(entry) else null,
+                    items = navItems,
+                    current = nowLabel.value,
+                    select = onTabSelected,
+                    backdrop = glassBackdropState.takeIf { glassMode.isLiquidGlass },
+                    bottom = navBarBottom,
+                    onHeight = onBottomBarHeightChanged,
+                    onSearch = openSearch,
+                    onBack = { if (navController.currentDestination?.route == UI.Search) navController.popBackStack() }
+                )
             }
         }
     }

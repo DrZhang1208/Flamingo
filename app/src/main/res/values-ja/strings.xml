@@ -245,4 +245,12 @@
     <string name="download_action_cancel">キャンセル</string>
     <string name="download_notification_completed_title">ダウンロード完了</string>
     <string name="download_notification_completed_text">%1$d 曲をオフライン再生できます</string>
+    <string name="search_tab">検索</string>
+    <string name="search_hint">曲、アルバム、アーティスト、プレイリスト</string>
+    <string name="search_clear">検索を消去</string>
+    <string name="search_return">検索を終了</string>
+    <string name="tabs_expand">タブを表示</string>
+    <string name="search_browse">カテゴリをブラウズ</string>
+    <string name="search_all">すべて</string>
+    <string name="search_empty">検索結果がありません</string>
 </resources>

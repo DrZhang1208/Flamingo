@@ -53,6 +53,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -70,6 +74,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -138,16 +143,15 @@ internal fun computeMiniPlayerHorizontalBounds(
     isLandscape: Boolean,
     restingStartInset: Float,
     restingEndInset: Float,
-    progress: Float
+    progress: Float,
+    inlineInset: Float = 0f
 ): MiniPlayerHorizontalBounds {
+    val factor = 1f - progress.coerceIn(0f, 1f)
     if (!isLandscape) {
-        return MiniPlayerHorizontalBounds(
-            startInset = 0f,
-            endInset = 0f,
-            width = totalWidth.coerceAtLeast(0f)
-        )
+        val width = totalWidth.coerceAtLeast(0f)
+        val side = inlineInset.coerceIn(0f, width * 0.5f) * factor
+        return MiniPlayerHorizontalBounds(side, side, width - side * 2f)
     }
-    val factor = (1f - progress.coerceIn(0f, 1f))
     val start = restingStartInset.coerceAtLeast(0f) * factor
     val end = restingEndInset.coerceAtLeast(0f) * factor
     return MiniPlayerHorizontalBounds(
@@ -208,6 +212,7 @@ internal fun SettleInterruptedPlayerSheet(
 
 @Composable
 internal fun MiniPlayerOverlay(
+    dock: MusicDock,
     sheetState: PlayerSheetState,
     showNowPlaying: State<Boolean>,
     nowPageNowPlaying: MutableState<String>,
@@ -227,6 +232,12 @@ internal fun MiniPlayerOverlay(
     val scope = rememberCoroutineScope()
     val sheetProgress = sheetState.sheetProgress
     val parentHeight = sheetState.parentHeight
+    val focusManager = LocalFocusManager.current
+    if (dock.searching) {
+        LaunchedEffect(sheetState, dock) {
+            snapshotFlow { sheetState.progress > 0f }.collect { if (it) focusManager.clearFocus(force = true) }
+        }
+    }
 
     // 播放条&播放界面
     YosWrapper {
@@ -240,12 +251,29 @@ internal fun MiniPlayerOverlay(
         val glassEnabledOuter = LocalLiquidGlassConfig.current.enabled
         val useGlassOuter = glassEnabledOuter && glassBackdropState != null
         // 控件和实时玻璃背景共用收起位置，随展开进度一起消除底部偏移。
-        val collapsedBottomPx = with(density) {
-            bottomInsetPx + when {
-                isLandscapeNow -> 10.dp.toPx()
-                useGlassOuter -> 8.dp.toPx()
-                else -> 10f
-            }
+        // Use the same physical bounds for backdrop sampling, touch clipping, shadow and artwork.
+        val railPx = with(density) { (landscapeRailInset + SideNavigatorWidth).toPx() }
+        val endPx = with(density) { landscapeContentEndInset.toPx() }
+        val miniPlayerHeightPx = with(density) { miniPlayerHeight.toPx() }
+        val edgePx = with(density) { 16.dp.toPx() }
+        val dockHeightPx = with(density) { 62.dp.toPx() }
+        val gapPx = with(density) { 8.dp.toPx() }
+        fun scaleAtRest(width: Float): Float = if (useGlassOuter && !isLandscapeNow && width > 1f) {
+            ((width - 2 * edgePx) / width).coerceIn(0.84f, 0.96f)
+        } else 0.93f
+        fun inlineInset(width: Float): Float {
+            if (isLandscapeNow || dock.insetFraction == 0f) return 0f
+            val scale = scaleAtRest(width)
+            val side = edgePx + dockHeightPx + gapPx - width * (1 - scale) / 2
+            return side.coerceAtLeast(0f) * dock.insetFraction / scale
+        }
+        fun bounds(width: Float, progress: Float) = computeMiniPlayerHorizontalBounds(
+            width, isLandscapeNow, railPx, endPx, progress, inlineInset(width)
+        )
+        fun bottomAtRest(width: Float): Float {
+            if (isLandscapeNow) return bottomInsetPx + 10f * density.density
+            val center = (dockHeightPx + miniPlayerHeightPx * scaleAtRest(width)) / 2f
+            return bottomInsetPx + dock.keyboardLift.value + gapPx - (center + gapPx) * dock.dropFraction
         }
 
         var outerBoxRootOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -269,26 +297,16 @@ internal fun MiniPlayerOverlay(
                 .graphicsLayer {
                     // 液态玻璃模式：收起态左右精确留出 16dp 悬浮边距，与下方 LiquidGlassBottomDock 完全左右对齐；
                     // 竖屏收起态底部紧贴底栏上方 8dp 间距，呈现 iOS 26 Apple Music 双层悬浮平滑圆角叠放布局
-                    val collapsedScale = if (useGlassOuter && !isLandscapeNow && size.width > 1f) {
-                        ((size.width - 32.dp.toPx()) / size.width).coerceIn(0.84f, 0.96f)
-                    } else {
-                        0.93f
-                    }
+                    val collapsedScale = scaleAtRest(size.width)
                     val scaleNow = collapsedScale + (1f - collapsedScale) * sheetState.progress
                     this.scaleX = scaleNow
                     this.scaleY = scaleNow
-                    this.translationY = -collapsedBottomPx * sheetState.menuAlpha
+                    this.translationY = -bottomAtRest(size.width) * sheetState.menuAlpha
                     this.transformOrigin = TransformOrigin(0.5f, 1f)
                 },
             contentAlignment = Alignment.BottomCenter
         ) {
             YosWrapper {
-                val miniPlayerHeightPx = remember(density, miniPlayerHeight) {
-                    with(density) {
-                        miniPlayerHeight.toPx()
-                    }
-                }
-
                 val miniPlayerShadow = remember(density) {
                     with(density) {
                         7.5.dp.toPx()
@@ -334,13 +352,7 @@ internal fun MiniPlayerOverlay(
                                 shadows = miniBaseShadows,
                                 rectProvider = { boxSize ->
                                     val p = sheetState.progress
-                                    val horiz = computeMiniPlayerHorizontalBounds(
-                                        totalWidth = boxSize.width,
-                                        isLandscape = isLandscapeNow,
-                                        restingStartInset = (landscapeRailInset + SideNavigatorWidth).toPx(),
-                                        restingEndInset = landscapeContentEndInset.toPx(),
-                                        progress = p
-                                    )
+                                    val horiz = bounds(boxSize.width, p)
                                     val currentH = miniPlayerHeightPx + (boxSize.height - miniPlayerHeightPx) * p
                                     Rect(horiz.startInset, 0f, horiz.startInset + horiz.width, currentH)
                                 },
@@ -373,13 +385,7 @@ internal fun MiniPlayerOverlay(
                                 }
                                 shadowElevation = 0f
                                 if (sheetState.barShowCorner) {
-                                    val horizBounds = computeMiniPlayerHorizontalBounds(
-                                        totalWidth = size.width,
-                                        isLandscape = isLandscapeNow,
-                                        restingStartInset = (landscapeRailInset + SideNavigatorWidth).toPx(),
-                                        restingEndInset = landscapeContentEndInset.toPx(),
-                                        progress = p
-                                    )
+                                    val horizBounds = bounds(size.width, p)
                                     val currentH = miniPlayerHeightPx + (size.height - miniPlayerHeightPx) * p
                                     clip = true
                                     shape = RectClipShape(
@@ -400,13 +406,7 @@ internal fun MiniPlayerOverlay(
                                     } else {
                                         CompositingStrategy.Auto
                                     }
-                                    val horizBounds = computeMiniPlayerHorizontalBounds(
-                                        totalWidth = size.width,
-                                        isLandscape = isLandscapeNow,
-                                        restingStartInset = (landscapeRailInset + SideNavigatorWidth).toPx(),
-                                        restingEndInset = landscapeContentEndInset.toPx(),
-                                        progress = p
-                                    )
+                                    val horizBounds = bounds(size.width, p)
                                     val currentW = horizBounds.width
                                     val currentH = miniPlayerHeightPx + (size.height - miniPlayerHeightPx) * p
                                     clip = true
@@ -468,13 +468,7 @@ internal fun MiniPlayerOverlay(
                                         fallbackColor = color,
                                         rectProvider = { boxSize ->
                                             val p = sheetState.progress
-                                            val horiz = computeMiniPlayerHorizontalBounds(
-                                                totalWidth = boxSize.width,
-                                                isLandscape = isLandscapeNow,
-                                                restingStartInset = (landscapeRailInset + SideNavigatorWidth).toPx(),
-                                                restingEndInset = landscapeContentEndInset.toPx(),
-                                                progress = p
-                                            )
+                                            val horiz = bounds(boxSize.width, p)
                                             val currentH = miniPlayerHeightPx + (boxSize.height - miniPlayerHeightPx) * p
                                             Rect(horiz.startInset, 0f, horiz.startInset + horiz.width, currentH)
                                         },
@@ -486,21 +480,11 @@ internal fun MiniPlayerOverlay(
                                         },
                                         placementProvider = { boxSize ->
                                             val p = sheetState.progress
-                                            val collapsedScale = if (!isLandscapeNow && boxSize.width > 1f) {
-                                                ((boxSize.width - 32.dp.toPx()) / boxSize.width).coerceIn(0.84f, 0.96f)
-                                            } else {
-                                                0.93f
-                                            }
+                                            val collapsedScale = scaleAtRest(boxSize.width)
                                             val scaleNow = collapsedScale + (1f - collapsedScale) * p
-                                            val outerTy = -collapsedBottomPx * (1f - p)
+                                            val outerTy = -bottomAtRest(boxSize.width) * (1f - p)
                                             val surfaceTy = (boxSize.height - miniPlayerHeightPx) * (1f - p)
-                                            val horiz = computeMiniPlayerHorizontalBounds(
-                                                totalWidth = boxSize.width,
-                                                isLandscape = isLandscapeNow,
-                                                restingStartInset = (landscapeRailInset + SideNavigatorWidth).toPx(),
-                                                restingEndInset = landscapeContentEndInset.toPx(),
-                                                progress = p
-                                            )
+                                            val horiz = bounds(boxSize.width, p)
                                             val rootLeft = outerBoxRootOrigin.x + boxSize.width * 0.5f +
                                                 (horiz.startInset - boxSize.width * 0.5f) * scaleNow
                                             val rootTop = outerBoxRootOrigin.y + boxSize.height +
@@ -592,13 +576,7 @@ internal fun MiniPlayerOverlay(
                                                 Modifier
                                             } else {
                                                 Modifier.drawBehind {
-                                                    val horizBounds = computeMiniPlayerHorizontalBounds(
-                                                        totalWidth = size.width,
-                                                        isLandscape = isLandscapeNow,
-                                                        restingStartInset = (landscapeRailInset + SideNavigatorWidth).toPx(),
-                                                        restingEndInset = landscapeContentEndInset.toPx(),
-                                                        progress = sheetState.progress
-                                                    )
+                                                    val horizBounds = bounds(size.width, sheetState.progress)
                                                     drawRect(
                                                         color = color,
                                                         topLeft = Offset(horizBounds.startInset, 0f),
@@ -608,10 +586,16 @@ internal fun MiniPlayerOverlay(
                                             }
                                         )
                                 ) {
-                                    // 迷你条内容行保持静态左右留白，避免展开动画中 MINI_ARTWORK_ENDPOINT 漂移
+                                    // The mini artwork endpoint stays fixed during sheet expansion.
+                                    // Only dock travel changes its resting position.
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .layout { measurable, constraints ->
+                                                val side = inlineInset(constraints.maxWidth.toFloat()).roundToInt()
+                                                val child = measurable.measure(constraints.offset(horizontal = -2 * side))
+                                                layout(constraints.maxWidth, child.height) { child.place(side, 0) }
+                                            }
                                             .padding(
                                                 start = if (isLandscapeNow) landscapeRailInset + SideNavigatorWidth else 0.dp,
                                                 end = if (isLandscapeNow) landscapeContentEndInset else 0.dp
@@ -741,25 +725,36 @@ internal fun MiniPlayerOverlay(
                                                         }
                                                     }
                                                 }
-                                                Spacer(modifier = Modifier.width(18.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(rememberAdaptive(36))
-                                                        .clickable(
-                                                            interactionSource = remember { MutableInteractionSource() },
-                                                            indication = UnboundedRippleIndication,
-                                                            onClick = {
-                                                                Vibrator.click(context)
-                                                                MediaController.skipToNext()
-                                                            }),
-                                                    contentAlignment = Alignment.Center
+                                                Row(
+                                                    Modifier.clipToBounds()
+                                                        .layout { measurable, constraints ->
+                                                            val next = measurable.measure(constraints)
+                                                            val fraction = if (isLandscapeNow) 1f else 1f - dock.insetFraction
+                                                            layout((next.width * fraction).roundToInt(), next.height) {
+                                                                next.placeWithLayer(0, 0) { alpha = fraction }
+                                                            }
+                                                        }
                                                 ) {
-                                                    Icon(
-                                                        painterResource(id = R.drawable.ic_nowplaying_mp_fforward),
-                                                        contentDescription = "Next",
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        tint = Color.Black withNight Color.White
-                                                    )
+                                                    Spacer(modifier = Modifier.width(18.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(rememberAdaptive(36))
+                                                            .clickable(
+                                                                interactionSource = remember { MutableInteractionSource() },
+                                                                indication = UnboundedRippleIndication,
+                                                                onClick = {
+                                                                    Vibrator.click(context)
+                                                                    MediaController.skipToNext()
+                                                                }),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            painterResource(id = R.drawable.ic_nowplaying_mp_fforward),
+                                                            contentDescription = "Next",
+                                                            modifier = Modifier.fillMaxSize(),
+                                                            tint = Color.Black withNight Color.White
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

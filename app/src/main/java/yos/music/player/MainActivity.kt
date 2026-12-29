@@ -298,6 +298,7 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(defaultHome)
                     }
                     val tabState = rememberMainTabState()
+                    val dock = rememberMusicDock(route.value, tabState.currentPage, isLandscapeNow)
 
                     // 主界面
                     val transitionWork = remember { TransitionWork() }
@@ -372,6 +373,7 @@ class MainActivity : ComponentActivity() {
                                         return@content
                                     }
                                     AppNavHost(
+                                        dock = dock,
                                         navController = navController,
                                         tabState = tabState,
                                         hazeState = hazeState,
@@ -382,6 +384,7 @@ class MainActivity : ComponentActivity() {
                                     )
 
                                     MainNavigationChrome(
+                                        dock = dock,
                                         navController = navController,
                                         tabState = tabState,
                                         route = route,
@@ -415,6 +418,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     MiniPlayerOverlay(
+                        dock = dock,
                         sheetState = sheetState,
                         showNowPlaying = showNowPlaying,
                         nowPageNowPlaying = nowPageNowPlaying,

@@ -18,6 +18,7 @@ interface UI {
     companion object {
         const val HomePage = "HomePage"
         const val Library = "Library"
+        const val Search = "Search"
 
         const val NormalMusic = "NormalMusic"
         const val PlayLists = "PlayLists"

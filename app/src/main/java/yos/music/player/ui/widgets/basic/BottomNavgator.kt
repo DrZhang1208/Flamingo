@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +71,7 @@ fun SideNavigator(
         verticalArrangement = Arrangement.Center
     ) {
         items.forEach { item ->
-            SideNavigatorItem(item, nowLabel, onLabelChange, contentStartInset)
+            SideNavigatorItem(item, nowLabel, onLabelChange, contentStartInset, Modifier.weight(1f, fill = false))
         }
     }
 }
@@ -82,13 +81,14 @@ private fun SideNavigatorItem(
     item: NavItem,
     nowLabel: () -> String,
     onLabelChange: (String) -> Unit,
-    contentStartInset: Dp = 0.dp
+    contentStartInset: Dp,
+    modifier: Modifier
 ) =
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(56.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -99,12 +99,7 @@ private fun SideNavigatorItem(
             // 避免双重 padding 把文字挤出栏宽；点击热区仍是整行
             .padding(start = contentStartInset)
     ) {
-        val isSelected = remember(item) {
-            derivedStateOf {
-                nowLabel() == item.label
-            }
-        }
-        val color = animateColorAsState(if (isSelected.value) MaterialTheme.colorScheme.primary else Color.Gray)
+        val color = animateColorAsState(if (nowLabel() == item.label) MaterialTheme.colorScheme.primary else Color.Gray)
 
         Icon(
             painterResource(item.iconResId),
@@ -203,12 +198,7 @@ fun RowScope.NavigatorItem(
                 onLabelChange(item.label)
             }
     ) {
-        val isSelected = remember(item) {
-            derivedStateOf {
-                nowLabel() == item.label
-            }
-        }
-        val color = animateColorAsState(if (isSelected.value) MaterialTheme.colorScheme.primary else Color.Gray)
+        val color = animateColorAsState(if (nowLabel() == item.label) MaterialTheme.colorScheme.primary else Color.Gray)
 
         Icon(
             painterResource(item.iconResId),
@@ -240,8 +230,6 @@ fun LiquidGlassBottomDock(
     modifier: Modifier = Modifier
 ) {
     val isDark = isFlamingoInDarkMode()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomMargin = if (navBottom > 10.dp) navBottom else 10.dp
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
     val activeColor = MaterialTheme.colorScheme.primary
     val currentLabel = nowLabel()
@@ -250,17 +238,7 @@ fun LiquidGlassBottomDock(
     }
     val inactiveColor = if (isDark) Color(0xFFC4C4CC) else Color(0xFF424248)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                start = 16.dp,
-                end = 16.dp,
-                top = 0.dp,
-                bottom = bottomMargin
-            ),
-        contentAlignment = Alignment.Center
-    ) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         LiquidGlassDock(
             itemCount = items.size,
             selectedIndex = selectedIndex,
