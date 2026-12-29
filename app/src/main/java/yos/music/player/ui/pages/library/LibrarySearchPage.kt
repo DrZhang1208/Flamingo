@@ -1,6 +1,11 @@
 package yos.music.player.ui.pages.library
 
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.drawWithCache
+import yos.music.player.ui.pages.MusicSectionTitle
+import yos.music.player.ui.pages.musicPress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -191,6 +196,12 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
         }
     }
     val downloaded by OfflineDownloadManager.completedUris.collectAsState()
+    // Only use local cover references from a bounded sample. Opening search
+    // must not build a URI index or read audio from a private server.
+    val artwork = remember(songs) {
+        songs.source.asSequence().take(96).distinctBy { it.album }.mapNotNull { it.thumb }
+            .distinct().take(3).toList()
+    }
     val matches = results?.takeIf { it.query == needle && it.section == selected }
 
     fun open(section: SearchSection, label: String, hit: SearchLink? = null) {
@@ -227,8 +238,7 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
             }
             if (needle.isEmpty()) {
                 item("browse") {
-                    Text(stringResource(R.string.search_browse), fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                    MusicSectionTitle(stringResource(R.string.search_browse))
                 }
                 items(SearchSection.entries.size / 2, key = { "cards-$it" }) { row ->
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + endInset, bottom = 12.dp),
@@ -236,7 +246,9 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
                         repeat(2) { column ->
                             val section = SearchSection.entries[row * 2 + column]
                             val label = stringResource(section.label)
-                            BrowseCard(section, label, Modifier.weight(1f)) { open(section, label) }
+                            BrowseCard(section, label, artwork.getOrNull(row * 2 + column), Modifier.weight(1f)) {
+                                open(section, label)
+                            }
                         }
                     }
                 }
@@ -307,13 +319,24 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
 }
 
 @Composable
-private fun BrowseCard(section: SearchSection, label: String, modifier: Modifier, onClick: () -> Unit) {
+private fun BrowseCard(section: SearchSection, label: String, cover: Uri?, modifier: Modifier, onClick: () -> Unit) {
     val brush = remember(section) { Brush.linearGradient(listOf(section.tint, section.tint.copy(alpha = 0.78f))) }
-    Box(modifier.height(104.dp).clip(RoundedCornerShape(14.dp)).background(brush).clickable(onClick = onClick)) {
-        Icon(painterResource(section.icon), null, tint = Color.White.copy(alpha = 0.26f),
-            modifier = Modifier.align(Alignment.CenterEnd).size(100.dp).rotate(14f))
-        Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.BottomStart).padding(12.dp))
+    Box(modifier.height(106.dp).musicPress(onClick).clip(RoundedCornerShape(14.dp)).background(brush)) {
+        val tile = Modifier.align(Alignment.BottomEnd).offset(x = 9.dp, y = 17.dp).rotate(14f).size(80.dp)
+        if (cover != null) {
+            ShadowImageWithCache({ cover }, null, tile, cornerRadius = 9.dp, shadowAlpha = 0f,
+                imageQuality = ImageQuality.LOW)
+        } else {
+            Icon(painterResource(section.icon), null, tint = Color.White.copy(alpha = 0.44f), modifier = tile)
+        }
+        // A light cover must never wash out a two-line category name.
+        Spacer(Modifier.fillMaxSize().drawWithCache {
+            val veil = Brush.verticalGradient(0f to section.tint, 0.3f to section.tint.copy(alpha = 0.94f),
+                0.74f to section.tint.copy(alpha = 0f))
+            onDrawBehind { drawRect(veil) }
+        })
+        Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 22.sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(12.dp))
     }
 }
 
@@ -324,23 +347,24 @@ private fun SearchFilters(current: SearchSection?, select: (SearchSection?) -> U
         for (section in listOf(null) + searchSections) {
             val active = section == current
             val colors = MaterialTheme.colorScheme
-            Text(stringResource(section?.label ?: R.string.search_all), fontWeight = FontWeight.Medium,
-                fontSize = 14.sp, color = if (active) colors.background else colors.onBackground,
-                modifier = Modifier.clip(CircleShape).background(if (active) colors.onBackground else colors.surfaceVariant)
-                    .semantics { selected = active }.clickable { select(section) }
-                    .padding(horizontal = 14.dp, vertical = 9.dp))
+            val tint by animateColorAsState(if (active) colors.background else colors.onBackground, label = "FilterInk")
+            val fill by animateColorAsState(if (active) colors.onBackground else colors.surfaceVariant, label = "FilterFill")
+            Text(stringResource(section?.label ?: R.string.search_all), fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp, color = tint,
+                modifier = Modifier.semantics { selected = active }.musicPress { select(section) }
+                    .background(fill, CircleShape).padding(horizontal = 14.dp, vertical = 10.dp))
         }
     }
 }
 
 @Composable
 private fun SearchLinkRow(section: SearchSection, hit: SearchLink, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 22.dp, vertical = 7.dp),
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 20.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        val shape = if (section == SearchSection.Artists) CircleShape else RoundedCornerShape(6.dp)
+        val shape = if (section == SearchSection.Artists) CircleShape else RoundedCornerShape(10.dp)
         if (hit.cover != null) {
             ShadowImageWithCache({ hit.cover }, null, Modifier.size(48.dp).clip(shape), shadowAlpha = 0f,
-                cornerRadius = 5.dp, imageQuality = ImageQuality.LOW)
+                cornerRadius = 10.dp, imageQuality = ImageQuality.LOW)
         } else {
             Icon(painterResource(section.icon), null, Modifier.size(48.dp).clip(shape)
                 .background(section.tint.copy(alpha = 0.13f)).padding(3.dp), tint = MaterialTheme.colorScheme.primary)

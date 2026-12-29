@@ -3,8 +3,9 @@ package yos.music.player.ui.pages.settings.others
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -34,8 +35,10 @@ fun About(navController: NavController, onBack: (() -> Unit)? = null) =
                         val context = LocalContext.current
 
                         ListHeader(content = stringResource(id = R.string.settings_others_about_info))
-                        val appVersion = remember("About_appVersion") {
-                            mutableStateOf(AppUtils.getAppVersionName())
+                        val appVersion = produceState("") {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching { AppUtils.getAppVersionName() }.getOrNull().orEmpty()
+                            }
                         }
 
                         RoundColumn {

@@ -9,7 +9,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,10 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -32,24 +29,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.libraries.YosMediaItem
+import yos.music.player.data.libraries.defaultAlbum
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary.songs
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.MusicSectionTitle
 import yos.music.player.ui.pages.library.albums.AlbumInfo
 import yos.music.player.ui.pages.library.albums.LocalAlbums
 import yos.music.player.ui.pages.library.artists.ArtistInfo
@@ -64,8 +65,8 @@ import yos.music.player.ui.widgets.basic.LocalPageContainerColor
 import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
-import yos.music.player.ui.widgets.basic.YosWrapper
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import java.lang.ref.WeakReference
 
 /** 横屏右栏导航栈的层级：分类列表在栈底，详情页压栈、右栏内切换 */
 /** 横屏从整页路由进入分栏时的初始分栏（用于路由→分栏形态映射） */
@@ -116,85 +117,101 @@ fun Library(
         LibraryPortrait(navController)
     }
 }
-/** 竖屏：原有入口列表，逐项 push 路由 */
+
+private const val RecentAlbumLimit = 12
+
+// Restore the list's previous height on the first frame after returning from an
+// album. Do not pin a superseded library snapshot just to retain this preview.
+private class RecentPreview(source: List<YosMediaItem>, val rows: List<YosMediaItem>) {
+    val source = WeakReference(source)
+}
+
+private var recentPreview: RecentPreview? = null
+
+// A short, stable top-K avoids grouping or sorting a large remote library just to
+// fill the preview. MediaStore uses seconds, some network sources use milliseconds.
+internal suspend fun recentLibraryAlbums(library: List<YosMediaItem>): List<YosMediaItem> {
+    val context = currentCoroutineContext()
+    val rows = ArrayList<YosMediaItem>(RecentAlbumLimit)
+    val dates = LongArray(RecentAlbumLimit)
+    for ((index, song) in library.withIndex()) {
+        if (index % 1024 == 0) context.ensureActive()
+        val raw = song.addDate?.takeIf { it > 0L } ?: 0L
+        val timestamp = if (raw in 1L until 100_000_000_000L) raw * 1000L else raw
+        if (rows.size == RecentAlbumLimit && timestamp <= dates.last()) continue
+        val name = song.album ?: defaultAlbum
+        val existing = rows.indexOfFirst { (it.album ?: defaultAlbum) == name }
+        if (existing >= 0 && timestamp <= dates[existing]) continue
+        val last = if (existing >= 0) existing else minOf(rows.size, RecentAlbumLimit - 1)
+        if (last == rows.size) rows.add(song)
+        var at = last
+        while (at > 0 && dates[at - 1] < timestamp) {
+            dates[at] = dates[at - 1]
+            rows[at] = rows[at - 1]
+            at--
+        }
+        dates[at] = timestamp
+        rows[at] = song
+    }
+    return rows
+}
+
 @Composable
-private fun LibraryPortrait(navController: NavController) =
-    Column(
-        Modifier
-            .fillMaxSize()
-    ) {
-        Title(
-            title = stringResource(id = R.string.page_library_title)
-        ) {
-            item("Library") {
-                Column(
-                    Modifier
-                        .fillMaxSize(),
-                ) {
-                    SmallLabelItem(
-                        icon = painterResource(id = R.drawable.ic_library_link_icon_playlists),
-                        label = stringResource(
-                            id = R.string.page_library_playlists
-                        )
-                    ) {
-                        navController.toUI(UI.PlayLists)
+private fun LibraryPortrait(navController: NavController) {
+    val library = songs
+    val cached = recentPreview?.takeIf { it.source.get() === library }?.rows
+    val recent by produceState(cached.orEmpty(), LibraryRef(library)) {
+        value = cached ?: withContext(Dispatchers.Default) { recentLibraryAlbums(library) }
+            .also { recentPreview = RecentPreview(library, it) }
+    }
+    Title(title = stringResource(R.string.page_library_title)) {
+        item("Library") {
+            Column(Modifier.fillMaxWidth()) {
+                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_playlists),
+                    stringResource(R.string.page_library_playlists)) { navController.toUI(UI.PlayLists) }
+                LibraryDivider(start = 66.dp)
+                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_artists),
+                    stringResource(R.string.page_library_artists)) { navController.toUI(UI.LocalArtists) }
+                LibraryDivider(start = 66.dp)
+                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_album),
+                    stringResource(R.string.page_library_albums)) { navController.toUI(UI.LocalAlbums) }
+                LibraryDivider(start = 66.dp)
+                val songsLabel = stringResource(R.string.page_library_songs)
+                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_songs), songsLabel) {
+                    LibraryObject.setTargetListWithTitle(songsLabel, library, LibraryListKind.SONGS)
+                    navController.toUI(UI.NormalMusic)
+                }
+                LibraryDivider(start = 66.dp)
+                val summary by OfflineDownloadManager.summary.collectAsState()
+                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_downloads),
+                    stringResource(R.string.page_library_downloads),
+                    trailingText = if (summary.activeCount > 0) "${summary.activeCount} 首下载中" else null
+                ) { navController.toUI(UI.Downloads) }
+            }
+        }
+        if (recent.isNotEmpty() && library.isNotEmpty()) {
+            item("recent_heading") {
+                LibraryDivider(start = 20.dp)
+                MusicSectionTitle(stringResource(R.string.home_quick_recent_added))
+            }
+            items((recent.size + 1) / 2, key = { "recent_row_$it" }, contentType = { "recent_albums" }) { row ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    repeat(2) { column ->
+                        val track = recent.getOrNull(row * 2 + column)
+                        if (track != null) {
+                            val name = track.album ?: defaultAlbum
+                            LibraryAlbumTile(name, track, Modifier.weight(1f)) {
+                                LibraryObject.setTargetAlbumName(name)
+                                navController.toUI(UI.AlbumInfo)
+                            }
+                        } else Spacer(Modifier.weight(1f))
                     }
-                    LibraryDivider()
-                    SmallLabelItem(
-                        icon = painterResource(id = R.drawable.ic_library_link_icon_artists),
-                        label = stringResource(
-                            id = R.string.page_library_artists
-                        )
-                    ) {
-                        navController.toUI(UI.LocalArtists)
-                    }
-                    LibraryDivider()
-                    SmallLabelItem(
-                        icon = painterResource(id = R.drawable.ic_library_link_icon_album),
-                        label = stringResource(
-                            id = R.string.page_library_albums
-                        )
-                    ) {
-                        navController.toUI(UI.LocalAlbums)
-                    }
-                    LibraryDivider()
-
-                    YosWrapper {
-                        val targetTitle = stringResource(
-                            id = R.string.page_library_songs
-                        )
-                        val targetList = songs
-                        SmallLabelItem(
-                            icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
-                            label = targetTitle
-                        ) {
-                            LibraryObject.setTargetListWithTitle(targetTitle, targetList, LibraryListKind.SONGS)
-                            navController.toUI(UI.NormalMusic)
-                        }
-                    }
-
-                    LibraryDivider()
-
-                    YosWrapper {
-                        val downloadsTitle = stringResource(id = R.string.page_library_downloads)
-                        val downloadSummary by OfflineDownloadManager.summary.collectAsState()
-                        val badgeText = if (downloadSummary.activeCount > 0) {
-                            "${downloadSummary.activeCount} 首下载中"
-                        } else null
-                        SmallLabelItem(
-                            icon = painterResource(id = R.drawable.ic_library_link_icon_downloads),
-                            label = downloadsTitle,
-                            trailingText = badgeText
-                        ) {
-                            navController.toUI(UI.Downloads)
-                        }
-                    }
-
-                    LibraryDivider()
                 }
             }
         }
     }
+}
 
 /** 横屏：左列分类菜单（竖屏同款行 + 选中态），右栏为内容栈，
  *  点专辑/艺人/歌单在右栏内切换，各栏独立滚动互不带动 */
@@ -259,7 +276,7 @@ private fun LibraryLandscape(
                         Spacer(Modifier.height(6.dp))
                         // 与设置左列同款：圆角矩形分组卡内的菜单行（默认白底容器）
                         RoundColumn {
-                            LibraryMenuRow(
+                            SmallLabelItem(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_playlists),
                                 label = stringResource(id = R.string.page_library_playlists),
                                 selected = detail.matches(LibraryPane.Playlists)
@@ -267,7 +284,7 @@ private fun LibraryLandscape(
 
                             MenuRowDivider()
 
-                            LibraryMenuRow(
+                            SmallLabelItem(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_artists),
                                 label = stringResource(id = R.string.page_library_artists),
                                 selected = detail.matches(LibraryPane.Artists)
@@ -275,7 +292,7 @@ private fun LibraryLandscape(
 
                             MenuRowDivider()
 
-                            LibraryMenuRow(
+                            SmallLabelItem(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_album),
                                 label = stringResource(id = R.string.page_library_albums),
                                 selected = detail.matches(LibraryPane.Albums)
@@ -283,7 +300,7 @@ private fun LibraryLandscape(
 
                             MenuRowDivider()
 
-                            LibraryMenuRow(
+                            SmallLabelItem(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
                                 label = stringResource(id = R.string.page_library_songs),
                                 selected = detail.matches(LibraryPane.Songs)
@@ -295,7 +312,7 @@ private fun LibraryLandscape(
                             val badgeText = if (downloadSummary.activeCount > 0) {
                                 "${downloadSummary.activeCount} 首下载中"
                             } else null
-                            LibraryMenuRow(
+                            SmallLabelItem(
                                 icon = painterResource(id = R.drawable.ic_library_link_icon_downloads),
                                 label = downloadsTitle,
                                 selected = detail.matches(LibraryPane.Downloads),
@@ -376,7 +393,7 @@ private fun MenuRowDivider() =
     Spacer(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 15.dp)
+            .padding(start = 50.dp, end = 12.dp)
             .alpha(0.2f)
             .height(0.3.dp)
             .background(Color.Black withNight Color.White)
@@ -390,63 +407,4 @@ private fun LibraryPane.matches(section: LibraryPane): Boolean = when (section) 
     LibraryPane.Songs -> this is LibraryPane.Songs
     LibraryPane.Downloads -> this is LibraryPane.Downloads
     else -> false
-}
-
-/** 与竖屏 SmallLabelItem 同款的分类菜单行，叠加选中态（浅红底 + 珊瑚红文字） */
-@Composable
-private fun LibraryMenuRow(
-    icon: Painter,
-    label: String,
-    selected: Boolean,
-    trailingText: String? = null,
-    onClick: () -> Unit
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            // 48dp：四行在横屏小屏（320dp 高）也能整体露出在底栏之上
-            .height(48.dp)
-            .then(
-                if (selected) Modifier.background(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                ) else Modifier
-            )
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            modifier = Modifier
-                .padding(start = 15.dp, end = 4.dp)
-                .size(36.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
-        Text(
-            text = label,
-            fontSize = 20.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else null,
-            color = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        )
-        if (!trailingText.isNullOrBlank()) {
-            Text(
-                text = trailingText,
-                fontSize = 12.5.sp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                modifier = Modifier.padding(end = 8.dp)
-            )
-        }
-        Icon(
-            painter = painterResource(id = R.drawable.ic_action_next),
-            contentDescription = null,
-            modifier = Modifier
-                .padding(end = 21.dp)
-                .height(12.dp)
-                .alpha(if (selected) 0.75f else 0.3f),
-            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
-        )
-    }
 }

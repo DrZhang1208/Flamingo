@@ -1,7 +1,6 @@
 package yos.music.player.ui.pages.settings.performance.userinterface
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Row
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.runtime.Composable
@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -73,19 +72,14 @@ fun ScreenCornerSetDialog(modifier: Modifier = Modifier, onDismiss: () -> Unit) 
                             ),
                             shape = YosRoundedCornerShape(14.dp)
                         )
-                        .padding(vertical = 15.dp, horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .padding(vertical = 4.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
 
-                    Icon(painter = painterResource(id = R.drawable.ic_tips_minus), contentDescription = null, modifier = Modifier
-                        .size(12.dp)
-                        .alpha(0.45f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {
-                                if (cornerValue.floatValue <= 0f) return@clickable
-                                Vibrator.click(context)
-                                cornerValue.floatValue -= 1f
-                            }))
+                    IconButton(enabled = cornerValue.floatValue > 0f, onClick = {
+                        Vibrator.click(context)
+                        cornerValue.floatValue = (cornerValue.floatValue - 1f).coerceAtLeast(0f)
+                    }) {
+                        Icon(painterResource(R.drawable.ic_tips_minus), "减小", Modifier.size(14.dp))
+                    }
                     CupertinoSlider(value = cornerValue.floatValue, onValueChange = {
                         cornerValue.floatValue = it
                     }, thumb = {
@@ -102,22 +96,14 @@ fun ScreenCornerSetDialog(modifier: Modifier = Modifier, onDismiss: () -> Unit) 
                                 .background(Color.White, CircleShape)
                         )
                     }, interactionSource = interactionSource, modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(end = 8.dp, start = 12.dp),
+                        .weight(1f),
                         valueRange = 0f..130f)
-                    Icon(painter = painterResource(id = R.drawable.ic_tips_plus), contentDescription = null, modifier = Modifier
-                        .padding(end = 2.dp)
-                        .size(14.dp)
-                        .alpha(0.45f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {
-                                if (cornerValue.floatValue >= 130f) return@clickable
-                                Vibrator.click(context)
-                                cornerValue.floatValue += 1f
-                            }))
+                    IconButton(enabled = cornerValue.floatValue < 130f, onClick = {
+                        Vibrator.click(context)
+                        cornerValue.floatValue = (cornerValue.floatValue + 1f).coerceAtMost(130f)
+                    }) {
+                        Icon(painterResource(R.drawable.ic_tips_plus), "增大", Modifier.size(16.dp))
+                    }
                 }
                 DialogContent(text = stringResource(id = R.string.tip_corner_desc), modifier = Modifier.padding(top = 6.dp))
             }

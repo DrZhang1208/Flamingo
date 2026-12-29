@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,7 +93,7 @@ import yos.music.player.ui.toUI
 /** 歌曲菜单的二级对话框页面（浮动菜单关闭后呈现的完整表单/信息对话框） */
 private enum class SongDialogPage { PlaylistPicker, CreatePlaylist, Detail }
 
-private val SongMenuHeaderCoverShape = YosRoundedCornerShape(6.dp)
+private val SongMenuHeaderCoverShape = YosRoundedCornerShape(10.dp)
 
 /** Menus only render the selected track's status and whole percent. */
 @Composable
@@ -134,11 +136,11 @@ fun SongMenuIcon(
     val landscapeEnd = yos.music.player.ui.theme.LocalLandscapeEndInset.current
 
     Icon(
-        painterResource(R.drawable.ic_nowplaying_more), "菜单",
+        Icons.Rounded.MoreHoriz, stringResource(R.string.track_more),
         Modifier
             .padding(end = landscapeEnd)
-            .size(20.dp)
-            .alpha(0.3f)
+            .size(40.dp)
+            .alpha(0.82f)
             .floatingPopupMenuTrigger(
                 controller = menuController,
                 isOpen = { showMenu },
@@ -146,6 +148,7 @@ fun SongMenuIcon(
                 onOpen = { showMenu = true },
                 holdDelayMs = PopupTriggerScrollDelayMs
             )
+            .padding(8.dp)
     )
 
     if (showMenu) {
@@ -245,12 +248,10 @@ fun SongMenuIcon(
                         FloatingMenuItem(
                             label = "专辑 · ${music.album}",
                             icon = Icons.Filled.Album,
-                            dividerBefore = !(showArtistMenuItem && navController != null),
+                            dividerBefore = !showArtistMenuItem,
                             onClick = {
-                                music.album?.let { album ->
-                                    yos.music.player.data.objects.LibraryObject.setTargetAlbumName(album)
-                                    navController.toUI(UI.AlbumInfo)
-                                }
+                                yos.music.player.data.objects.LibraryObject.setTargetAlbumName(music.album)
+                                navController.toUI(UI.AlbumInfo)
                             }
                         )
                     )
@@ -536,7 +537,7 @@ private fun SongDetailContent(music: YosMediaItem) {
                     }
                     // 远程歌曲：优先读缓存/离线文件信息，不访问网络
                     val format = music.mimeType?.substringAfterLast("/")?.uppercase()
-                        ?: music.uri?.path?.substringAfterLast(".")?.uppercase()
+                        ?: filePath.substringAfterLast("/").substringAfterLast(".", "").takeIf { it.isNotBlank() }?.uppercase()
                         ?: localInfo?.format
                         ?: ""
                     val sourceLabel = yos.music.player.data.remote.RemoteUri.parseServerId(uriStr)
@@ -611,9 +612,9 @@ private data class DetailTuple(
 
 @Composable
 private fun DetailRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text(label, fontSize = 13.sp, modifier = Modifier.alpha(0.5f).width(60.dp))
-        Text(value, fontSize = 13.sp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(label, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.alpha(0.64f).width(84.dp))
+        Text(value, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f))
     }
 }
 

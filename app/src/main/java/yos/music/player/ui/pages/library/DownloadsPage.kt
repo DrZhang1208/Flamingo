@@ -6,6 +6,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,7 +42,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -71,7 +72,6 @@ import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.ui.UI
-import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.pages.settings.formatStorageSize
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
@@ -103,8 +103,7 @@ internal fun resolveInitialDownloadsTab(
 
 private val DownloadsSegmentContainerShape = YosRoundedCornerShape(12.dp)
 private val DownloadsSegmentPillShape = YosRoundedCornerShape(9.5.dp)
-private val QueueCoverShape = YosRoundedCornerShape(6.dp)
-private val DownloadsActionAccent = Color(0xFF10B981)
+private val QueueCoverShape = YosRoundedCornerShape(10.dp)
 private val DownloadsDangerColor = Color(0xFFE53935)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -234,7 +233,7 @@ fun DownloadsPage(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
+                        .padding(horizontal = 20.dp)
                         .padding(top = 6.dp, bottom = 10.dp)
                         .padding(end = LocalLandscapeEndInset.current)
                 )
@@ -304,7 +303,7 @@ private fun LazyListScope.downloadedTabContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 48.dp),
+                    .padding(horizontal = 20.dp, vertical = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -325,7 +324,7 @@ private fun LazyListScope.downloadedTabContent(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(DownloadsActionAccent.copy(alpha = 0.14f))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                             .clickable(onClick = onSwitchToActive)
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
@@ -333,7 +332,7 @@ private fun LazyListScope.downloadedTabContent(
                             text = "查看正在下载 ($pendingCount)",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = DownloadsActionAccent
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -350,7 +349,7 @@ private fun LazyListScope.downloadedTabContent(
             onValueChange = { searchText.value = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 20.dp)
                 .padding(top = 2.dp)
                 .padding(end = LocalLandscapeEndInset.current),
             onSearch = {
@@ -360,29 +359,11 @@ private fun LazyListScope.downloadedTabContent(
     }
 
     item("downloads_options") {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(top = 12.dp, bottom = 14.dp)
-                .padding(end = LocalLandscapeEndInset.current)
-        ) {
-            NormalButton(
-                icon = painterResource(id = R.drawable.button_icon_play),
-                label = stringResource(id = R.string.normal_button_play),
-                modifier = Modifier.weight(1f)
-            ) {
-                if (items.isNotEmpty()) onPlay(0, items)
-            }
-            Spacer(modifier = Modifier.width(15.dp))
-            NormalButton(
-                icon = painterResource(id = R.drawable.button_icon_shuffle),
-                label = stringResource(id = R.string.normal_button_shuffle),
-                modifier = Modifier.weight(1f)
-            ) {
-                if (items.isNotEmpty()) onShuffle(items)
-            }
-        }
+        LibraryPlaybackActions(
+            enabled = items.isNotEmpty(),
+            onPlay = { if (items.isNotEmpty()) onPlay(0, items) },
+            onShuffle = { if (items.isNotEmpty()) onShuffle(items) }
+        )
     }
 
     itemsIndexed(
@@ -398,19 +379,11 @@ private fun LazyListScope.downloadedTabContent(
         ) {
             onPlay(index, items)
         }
-        if (index < items.size - 1) {
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 88.dp)
-                    .alpha(0.15f)
-                    .height(0.5.dp)
-                    .background(Color.Black withNight Color.White)
-            )
-        }
+        if (index < items.lastIndex) LibraryDivider(start = 82.dp)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 private fun LazyListScope.activeQueueTabContent(
     tasks: List<DownloadRecord>,
     hasActiveTasks: Boolean,
@@ -428,7 +401,7 @@ private fun LazyListScope.activeQueueTabContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 48.dp),
+                    .padding(horizontal = 20.dp, vertical = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -450,23 +423,23 @@ private fun LazyListScope.activeQueueTabContent(
     }
 
     item("downloads_queue_actions") {
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 22.dp,
-                    end = 22.dp + LocalLandscapeEndInset.current,
+                    start = 20.dp,
+                    end = 20.dp + LocalLandscapeEndInset.current,
                     top = 6.dp,
                     bottom = 6.dp
                 ),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "共 ${tasks.size} 项任务",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.align(Alignment.CenterVertically).weight(1f)
             )
             QueueControlChip(
                 label = if (hasActiveTasks) "全部暂停" else "全部继续",
@@ -477,7 +450,7 @@ private fun LazyListScope.activeQueueTabContent(
             if (failedCount > 0) {
                 QueueControlChip(
                     label = "重试失败",
-                    tint = DownloadsActionAccent,
+                    tint = MaterialTheme.colorScheme.primary,
                     isDark = isDark,
                     onClick = onRetryAllFailed
                 )
@@ -575,11 +548,11 @@ private fun QueueControlChip(
             .clip(CircleShape)
             .background(tint.copy(alpha = if (isDark) 0.18f else 0.10f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(
             text = label,
-            fontSize = 11.5.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = tint
         )
@@ -595,6 +568,7 @@ private fun DownloadQueueRow(
     onCancelTask: (DownloadRecord) -> Unit
 ) {
     val context = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     val coverRequest = remember(context, record.coverThumbUri) {
         val coverUri = record.coverThumbUri?.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
         val cacheKey = "${coverUri}_${ImageQuality.LOW.name}"
@@ -627,7 +601,7 @@ private fun DownloadQueueRow(
     }
     val statusColor = when (record.status) {
         DownloadStatus.FAILED -> DownloadsDangerColor
-        DownloadStatus.DOWNLOADING -> DownloadsActionAccent
+        DownloadStatus.DOWNLOADING -> accent
         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f)
     }
     val toggleIcon = when (record.status) {
@@ -640,22 +614,13 @@ private fun DownloadQueueRow(
     val buttonBg = (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.10f else 0.06f)
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (showTopDivider) {
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 82.dp, end = 22.dp + LocalLandscapeEndInset.current)
-                    .alpha(0.14f)
-                    .height(0.5.dp)
-                    .background(Color.Black withNight Color.White)
-            )
-        }
+        if (showTopDivider) LibraryDivider(start = 80.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 22.dp,
-                    end = 22.dp + LocalLandscapeEndInset.current,
+                    start = 20.dp,
+                    end = 20.dp + LocalLandscapeEndInset.current,
                     top = 11.dp,
                     bottom = 11.dp
                 ),
@@ -673,7 +638,7 @@ private fun DownloadQueueRow(
             Column(Modifier.weight(1f)) {
                 Text(
                     text = record.title,
-                    fontSize = 14.5.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -689,7 +654,7 @@ private fun DownloadQueueRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = statusColor
@@ -706,7 +671,7 @@ private fun DownloadQueueRow(
                                 drawRoundRect(color = trackBg, cornerRadius = radius)
                                 if (frac > 0f) {
                                     drawRoundRect(
-                                        color = DownloadsActionAccent,
+                                        color = accent,
                                         size = Size(size.width * frac, size.height),
                                         cornerRadius = radius
                                     )
@@ -718,31 +683,34 @@ private fun DownloadQueueRow(
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(buttonBg)
-                    .clickable { onToggleTask(record) },
+                    .clickable { onToggleTask(record) }
+                    .padding(4.dp).background(buttonBg, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = toggleIcon,
-                    contentDescription = null,
-                    tint = if (record.status == DownloadStatus.FAILED) DownloadsDangerColor else MaterialTheme.colorScheme.onSurface,
+                    contentDescription = when (record.status) {
+                        DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> "暂停下载"
+                        DownloadStatus.FAILED -> "重试下载"
+                        else -> "继续下载"
+                    },
+                    tint = if (record.status == DownloadStatus.FAILED) DownloadsDangerColor else accent,
                     modifier = Modifier.size(17.dp)
                 )
             }
-            Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(buttonBg)
-                    .clickable { onCancelTask(record) },
+                    .clickable { onCancelTask(record) }
+                    .padding(4.dp).background(buttonBg, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = null,
+                    contentDescription = "取消下载",
                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                     modifier = Modifier.size(16.dp)
                 )

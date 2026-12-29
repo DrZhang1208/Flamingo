@@ -261,4 +261,13 @@
     <string name="search_browse">浏览类别</string>
     <string name="search_all">全部</string>
     <string name="search_empty">没有匹配的结果</string>
+    <string name="navigation_back">返回</string>
+    <string name="playback_queue">播放队列</string>
+    <string name="playback_lyrics">歌词</string>
+    <string name="playback_repeat">循环播放</string>
+    <string name="playback_repeat_one">单曲循环</string>
+    <string name="track_more">更多选项</string>
+    <string name="track_favorite">喜爱</string>
+    <string name="playback_previous">上一首</string>
+    <string name="playback_next">下一首</string>
 </resources>

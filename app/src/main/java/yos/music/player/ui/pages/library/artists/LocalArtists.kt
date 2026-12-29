@@ -1,12 +1,9 @@
 package yos.music.player.ui.pages.library.artists
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,17 +19,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import yos.music.player.ui.pages.library.LibraryDivider
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -57,13 +51,11 @@ import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
-import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.SearchTextField
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
-import yos.music.player.ui.widgets.basic.YosWrapper
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
@@ -156,7 +148,7 @@ fun LocalArtists(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp)
+                            .padding(horizontal = 20.dp)
                             .padding(top = 5.dp, bottom = 12.dp)
                             .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
                         onSearch = {
@@ -180,19 +172,7 @@ fun LocalArtists(
                         }
                     }
 
-                    key(index) {
-                        val needDivider = index < list.size - 1
-                        if (needDivider) {
-                            Spacer(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 81.dp)
-                                    .alpha(0.15f)
-                                    .height(0.5.dp)
-                                    .background(Color.Black withNight Color.White)
-                            )
-                        }
-                    }
+                    if (index < list.lastIndex) LibraryDivider(start = 84.dp)
                 }
             }
         }
@@ -206,77 +186,50 @@ private fun LazyItemScope.ArtistItem(
     onClick: () -> Unit
 ) =
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .height(68.dp)
             .clickable(onClick = onClick)
             // 横屏挖孔让位：行内容缩进
-            .padding(start = 18.dp, end = 14.dp + yos.music.player.ui.theme.LocalLandscapeEndInset.current),
+            .padding(start = 20.dp, end = 20.dp + yos.music.player.ui.theme.LocalLandscapeEndInset.current),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val artistName = entry.name
         val songs = entry.songs
         val albumCount = entry.albumCount
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
-            YosWrapper {
-                val shape = CircleShape
-                val context = LocalContext.current
-                val thumb = songs.getOrNull(0)?.thumb
-                val request = remember(context, thumb) {
-                    ImageRequest.Builder(context)
-                        .data(data = thumb)
-                        .crossfade(true)
-                        .error(R.drawable.songcredits_monogram_person)
-                        .placeholder(R.drawable.songcredits_monogram_person)
-                        .fallback(R.drawable.songcredits_monogram_person)
-                        .allowHardware(true)
-                        .precision(Precision.INEXACT)
-                        .size(128)
-                        .build()
-                }
-                AsyncImage(
-                    model = request,
-                    contentDescription = "Artist_Image",
-                    contentScale = ContentScale.Crop,
-                    modifier = modifier
-                        .size(48.dp)
-                        .aspectRatio(1f)
-                        .graphicsLayer {
-                            clip = true
-                            this.shape = shape
-                        }
-                        .drawWithCache {
-                            val outline = shape.createOutline(size, layoutDirection, this)
-                            val borderColor = Color.DarkGray.copy(alpha = 0.14f)
-                            val borderStroke = Stroke(width = 1.dp.toPx())
-                            onDrawWithContent {
-                                drawContent()
-                                drawOutline(
-                                    outline = outline,
-                                    color = borderColor,
-                                    style = borderStroke
-                                )
-                            }
-                        }
-                )
-            }
+        val context = LocalContext.current
+        val thumb = songs.firstOrNull()?.thumb
+        val request = remember(context, thumb) {
+            ImageRequest.Builder(context)
+                .data(thumb)
+                .error(R.drawable.songcredits_monogram_person)
+                .placeholder(R.drawable.songcredits_monogram_person)
+                .fallback(R.drawable.songcredits_monogram_person)
+                .allowHardware(true)
+                .precision(Precision.INEXACT)
+                .size(128)
+                .build()
         }
-        Spacer(modifier = Modifier.width(15.dp))
+        AsyncImage(
+            model = request, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(52.dp).clip(CircleShape)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
             Text(
                 text = artistName,
-                fontSize = 16.5.sp,
+                fontSize = 17.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 20.sp
             )
             Text(
                 text = stringResource(R.string.page_library_artist_counts, songs.size, albumCount),
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 lineHeight = 17.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
@@ -284,7 +237,7 @@ private fun LazyItemScope.ArtistItem(
         Icon(
             painter = painterResource(id = R.drawable.ic_action_next), contentDescription = null,
             modifier = Modifier
-                .height(12.dp).padding(end = 8.dp)
+                .height(12.dp)
                 .alpha(0.3f), tint = MaterialTheme.colorScheme.onBackground
         )
     }

@@ -5,24 +5,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.theme.LocalLandscapeEndInset
 
-/**
- * 资料库的横向分割线
- */
 @Composable
-fun LibraryDivider(modifier: Modifier = Modifier) =
+fun LibraryDivider(modifier: Modifier = Modifier, start: Dp = 60.dp) {
     Spacer(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 60.dp)
-            .alpha(0.15f)
-            .height(0.5.dp)
-            .background(Color.Black withNight Color.White)
+        modifier.fillMaxWidth().padding(start = start, end = 20.dp + LocalLandscapeEndInset.current)
+            .height(0.5.dp).background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.14f))
     )
+}

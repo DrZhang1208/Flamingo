@@ -5,9 +5,7 @@ import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -52,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -87,11 +87,10 @@ import yos.music.player.ui.widgets.basic.Title
 import java.io.File
 import java.util.Locale
 
-private val StorageHeroCardShape = YosRoundedCornerShape(20.dp)
+private val StorageHeroCardShape = YosRoundedCornerShape(16.dp)
 private val StorageHeroBadgeShape = YosRoundedCornerShape(12.dp)
-private val CacheLimitCardShape = YosRoundedCornerShape(18.dp)
+private val CacheLimitCardShape = YosRoundedCornerShape(16.dp)
 private val CacheRowIconShape = YosRoundedCornerShape(9.dp)
-private val StorageHeroBadgeBrush = Brush.linearGradient(listOf(Color(0xFF10B981), Color(0xFF0EA5E9)))
 private val DownloadAccentColor = Color(0xFF10B981)
 private val CoverAccentColor = Color(0xFF5E5CE6)
 private val LyricAccentColor = Color(0xFF30B94C)
@@ -272,8 +271,7 @@ fun DownloadAndCache(
     }
 
     val audioColor = MaterialTheme.colorScheme.primary
-    val cardSurface = MaterialTheme.colorScheme.surfaceContainer
-    val borderColor = (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.08f else 0.06f)
+    val cardSurface = MaterialTheme.colorScheme.onSecondary
     val trackBgColor = (Color.Black withNight Color.White).copy(alpha = 0.08f)
 
     // Draw-phase animated bar fractions (zero per-frame layout / recomposition).
@@ -298,10 +296,9 @@ fun DownloadAndCache(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
+                        .padding(horizontal = 20.dp)
                         .clip(StorageHeroCardShape)
                         .background(cardSurface)
-                        .border(0.75.dp, borderColor, StorageHeroCardShape)
                         .padding(18.dp)
                 ) {
                     Row(
@@ -312,13 +309,13 @@ fun DownloadAndCache(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(StorageHeroBadgeShape)
-                                .background(StorageHeroBadgeBrush),
+                                .background(audioColor.copy(alpha = 0.12f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Storage,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = audioColor,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -327,7 +324,7 @@ fun DownloadAndCache(
                             Text(
                                 text = "已占用存储空间",
                                 fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 text = formatStorageSize(breakdown.totalBytes),
@@ -452,14 +449,15 @@ fun DownloadAndCache(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = "下载列表",
-                                fontSize = 15.5.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = queueSubtitle,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -512,7 +510,7 @@ fun DownloadAndCache(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = "已下载音乐",
-                                fontSize = 15.5.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -522,8 +520,9 @@ fun DownloadAndCache(
                                 } else {
                                     "尚未下载远程歌曲"
                                 },
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -546,7 +545,7 @@ fun DownloadAndCache(
                             ) {
                                 Text(
                                     text = "播放",
-                                    fontSize = 12.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = DownloadAccentColor
                                 )
@@ -587,19 +586,20 @@ fun DownloadAndCache(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
+                        .padding(horizontal = 20.dp)
                         .clip(CacheLimitCardShape)
                         .background(cardSurface)
                         .padding(14.dp)
                 ) {
                     Text(
                         text = "播放远程 SMB / WebDAV 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响已下载的离线音乐）。",
-                        fontSize = 12.5.sp,
+                        fontSize = 13.sp,
                         lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(12.dp))
                     FlowRow(
+                        modifier = Modifier.selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -612,15 +612,12 @@ fun DownloadAndCache(
                                         if (selected) audioColor
                                         else (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.10f else 0.06f)
                                     )
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) {
+                                    .selectable(selected, role = Role.RadioButton) {
                                         Vibrator.click(context)
                                         selectedLimitMb = option.sizeMb
                                         SettingsLibrary.RemoteCacheSizeMB = option.sizeMb
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Text(
                                     text = option.label,
@@ -791,7 +788,7 @@ private fun StorageLegendChip(
             Text(
                 text = label,
                 fontSize = 11.5.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
             Text(
@@ -851,14 +848,15 @@ private fun CacheActionRow(
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 15.5.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (isDestructive) DangerAccentColor else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = subtitle,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -867,7 +865,7 @@ private fun CacheActionRow(
         Text(
             text = trailing,
             fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

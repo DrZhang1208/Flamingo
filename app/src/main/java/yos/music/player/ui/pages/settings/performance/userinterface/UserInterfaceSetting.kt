@@ -16,7 +16,7 @@ import yos.music.player.ui.pages.settings.Divider
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.GroupSpacerMedium
 import yos.music.player.ui.pages.settings.LabelItem
-import yos.music.player.ui.pages.settings.ListHeader
+import yos.music.player.ui.pages.settings.ListHint
 import yos.music.player.ui.pages.settings.SelectItem
 import yos.music.player.ui.pages.settings.SettingBackground
 import yos.music.player.ui.pages.settings.SwitchItem
@@ -78,7 +78,7 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                                 }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_glass_effect_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_glass_effect_desc))
 
                         GroupSpacerMedium()
 
@@ -106,7 +106,7 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                                 }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_tab_transition_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_tab_transition_desc))
 
                         GroupSpacerMedium()
 
@@ -124,7 +124,7 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                                 showCornerSetDialog.value = true
                             }
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_screen_corner_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_screen_corner_desc))
 
                         if (showCornerSetDialog.value) {
                             ScreenCornerSetDialog {
@@ -146,7 +146,7 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                             )
                         }
 
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_nowplaying_show_volume_bar_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_nowplaying_show_volume_bar_desc))
                         GroupSpacerMedium()
 
                         RoundColumn {
@@ -161,7 +161,7 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                             )
                         }
 
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_nowplaying_background_effect_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_nowplaying_background_effect_desc))
                         GroupSpacerMedium()
 
                         RoundColumn {
@@ -173,7 +173,7 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                                 checkedLambda = { SettingsLibrary.LyricsHideControls }
                             )
                         }
-                        ListHeader(content = "开启后，在歌词页面几秒无操作后自动隐藏播放控制按钮")
+                        ListHint(content = "开启后，在歌词页面几秒无操作后自动隐藏播放控制按钮")
 
                         GroupSpacer()
 

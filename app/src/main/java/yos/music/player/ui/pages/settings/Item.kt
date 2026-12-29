@@ -1,44 +1,54 @@
 package yos.music.player.ui.pages.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.alexzhirkevich.cupertino.CupertinoSwitch
+import io.github.alexzhirkevich.cupertino.CupertinoSwitchDefaults
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
-import yos.music.player.ui.widgets.basic.YosWrapper
 
-
-/**
- * 设置页统一的垂直展开容器：无额外上下边距，统一采用垂直展开 + 淡入淡出过渡。
- */
 @Composable
 fun SettingsExpandableSection(
     visible: Boolean,
@@ -49,10 +59,7 @@ fun SettingsExpandableSection(
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut()
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            content = content
-        )
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
 }
 
@@ -65,37 +72,28 @@ fun SelectItem(
     onValueChange: (String) -> Unit,
     value: String
 ) {
-    val expanded = rememberSaveable {
-        mutableStateOf(false)
-    }
-
+    val available = enabled && items.isNotEmpty()
+    var expanded by rememberSaveable(available) { mutableStateOf(false) }
+    val shown = available && expanded
     Column(Modifier.fillMaxWidth()) {
-        DefaultItem(enabled = enabled, title = title, desc = desc, onClick = {
-            expanded.value = !expanded.value
-        }) {
-            Row(
-                modifier = Modifier
-                    .alpha(0.4f), verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = value, fontSize = 15.sp
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_action_next), contentDescription = title,
-                    modifier = Modifier
-                        .height(11.dp)
-                        .alpha(0.4f), tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-
+        DefaultItem(enabled = available, title = title, desc = desc, onClick = { expanded = !expanded }) {
+            val rotation by animateFloatAsState(if (shown) 90f else 0f, label = "settingDisclosure")
+            Text(value, fontSize = 15.sp, lineHeight = 20.sp,
+                modifier = Modifier.widthIn(max = 138.dp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = if (shown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+            SettingsChevron(Modifier.graphicsLayer { rotationZ = rotation })
         }
-
-        SettingsExpandableSection(visible = expanded.value) {
-            items.forEach {
-                key(it) {
-                    SelectObjectItem(content = it, onValueChange) { newValue ->
-                        expanded.value = newValue
+        SettingsExpandableSection(visible = shown) {
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                items.forEach { choice ->
+                    key(choice) {
+                        // The options stay composed during the collapse animation.
+                        SelectObjectItem(choice, selected = choice == value, enabled = shown) {
+                            expanded = false
+                            onValueChange(choice)
+                        }
                     }
                 }
             }
@@ -104,26 +102,28 @@ fun SelectItem(
 }
 
 @Composable
-fun SelectObjectItem(
-    content: String,
-    onValueChange: (String) -> Unit,
-    expandedOnChanged: (Boolean) -> Unit
-) =
+private fun SelectObjectItem(content: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val palette = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                onValueChange(content)
-                expandedOnChanged(false)
-            }
-            .padding(horizontal = 28.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .then(if (selected) Modifier.background(palette.primary.copy(alpha = 0.09f)) else Modifier)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 48.dp).padding(start = 28.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = content,
-            fontSize = 15.sp
-        )
+        Text(content, modifier = Modifier.weight(1f), fontSize = 16.sp, lineHeight = 21.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) palette.primary else palette.onSurface)
+        if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(21.dp), tint = palette.primary)
     }
+}
+
+@Composable
+internal fun SettingsChevron(modifier: Modifier = Modifier) {
+    Icon(painterResource(R.drawable.ic_action_next), contentDescription = null,
+        modifier = modifier.height(12.dp),
+        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+}
 
 @Composable
 fun LabelItem(
@@ -132,17 +132,29 @@ fun LabelItem(
     desc: String? = null,
     superLink: Boolean = false,
     onClick: (() -> Unit)?
-) =
-    DefaultItem(enabled = enabled, title = title, titleHighLight = superLink, desc = desc, onClick = onClick) {
-        if (!superLink) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_action_next), contentDescription = title,
-                modifier = Modifier
-                    .height(11.dp)
-                    .alpha(0.3f), tint = MaterialTheme.colorScheme.onBackground
-            )
-        }
-    }
+) = DefaultItem(enabled = enabled, title = title, titleHighLight = superLink, desc = desc, onClick = onClick) {
+    if (!superLink && onClick != null) SettingsChevron()
+}
+
+@Composable
+internal fun SettingsSwitch(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = MaterialTheme.colorScheme
+    CupertinoSwitch(
+        checked = checked,
+        enabled = enabled,
+        onCheckedChange = { if (enabled) onCheckedChange(it) },
+        modifier = modifier.height(28.dp),
+        colors = CupertinoSwitchDefaults.colors(
+            checkedTrackColor = palette.primary,
+            uncheckedTrackColor = palette.onSurface.copy(alpha = 0.19f)
+        )
+    )
+}
 
 @Composable
 fun SwitchItem(
@@ -153,18 +165,20 @@ fun SwitchItem(
     checkedLambda: () -> Boolean
 ) {
     val context = LocalContext.current
-    DefaultItem(enabled = enabled, title = title, desc = desc, onClick = {
-        if (onClick != null) {
+    val checked = checkedLambda()
+    val available = enabled && onClick != null
+    val toggle: (Boolean) -> Unit = {
+        if (available && it != checked) {
             Vibrator.click(context)
+            onClick()
         }
-        onClick?.invoke()
-    }) {
-        CupertinoSwitch(checked = checkedLambda(), onCheckedChange = {
-            if (onClick != null){
-                Vibrator.click(context)
-            }
-            onClick?.invoke()
-        }, modifier = Modifier.height(25.dp))
+    }
+    SettingsItemRow(
+        modifier = Modifier.toggleable(checked, enabled = available, role = Role.Switch, onValueChange = toggle),
+        enabled = available, title = title, desc = desc
+    ) {
+        // The row exposes a single switch to accessibility and keyboard users.
+        SettingsSwitch(checked, Modifier.clearAndSetSemantics {}, enabled = available, onCheckedChange = toggle)
     }
 }
 
@@ -177,64 +191,42 @@ fun DefaultItem(
     onClick: (() -> Unit)?,
     backIcon: (@Composable () -> Unit)? = null
 ) {
+    SettingsItemRow(
+        modifier = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick),
+        enabled = enabled, title = title, desc = desc, highlighted = titleHighLight,
+        trailing = backIcon
+    )
+}
+
+@Composable
+private fun SettingsItemRow(
+    modifier: Modifier,
+    enabled: Boolean,
+    title: String,
+    desc: String?,
+    highlighted: Boolean = false,
+    trailing: (@Composable () -> Unit)?
+) {
+    val palette = MaterialTheme.colorScheme
     Row(
-        Modifier
-            .fillMaxWidth()
-            .then(
-                if (onClick == null) Modifier else Modifier.clickable(enabled) {
-                    onClick()
-                }
-            )
-            .padding(horizontal = 15.dp, vertical = 11.dp)
-            .graphicsLayer {
-                if (!enabled) {
-                    // compositingStrategy = CompositingStrategy.Offscreen
-                    alpha = 0.6f
-                }
-            },
+        modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .align(Alignment.CenterVertically)
-                .alpha(0.94f)
-        ) {
-            if (titleHighLight) {
-                Text(
-                    text = title,
-                    fontSize = 16.5.sp,
-                    lineHeight = 20.5.sp,
-                    // fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                Text(
-                    text = title,
-                    fontSize = 16.5.sp,
-                    lineHeight = 20.5.sp,
-                    // fontWeight = FontWeight.Medium,
-                )
-            }
-
-            if (desc != null) {
-                Text(
-                    text = desc,
-                    fontSize = 13.2.sp,
-                    lineHeight = 16.2.sp,
-                    modifier = Modifier.alpha(0.5f),
-                )
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp, lineHeight = 22.sp,
+                color = when {
+                    !enabled -> palette.onSurface.copy(alpha = 0.45f)
+                    highlighted -> palette.primary
+                    else -> palette.onSurface
+                })
+            if (!desc.isNullOrEmpty()) {
+                Text(desc, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 3.dp),
+                    color = if (enabled) palette.onSurfaceVariant else palette.onSurface.copy(alpha = 0.45f))
             }
         }
-        Column(
-            Modifier.padding(start = 15.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.End
-        ) {
-            YosWrapper {
-                backIcon?.invoke()
-            }
+        if (trailing != null) {
+            Spacer(Modifier.width(12.dp))
+            trailing()
         }
     }
 }

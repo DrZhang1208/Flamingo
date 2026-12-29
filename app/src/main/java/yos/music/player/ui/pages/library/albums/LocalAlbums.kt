@@ -3,14 +3,11 @@ package yos.music.player.ui.pages.library.albums
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -22,15 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import yos.music.player.R
 import yos.music.player.data.libraries.LibraryIndexCache
+import yos.music.player.ui.pages.library.LibraryAlbumTile
 import yos.music.player.ui.pages.library.rememberCatalogRows
 import yos.music.player.ui.pages.library.rememberLibrarySearch
-import yos.music.player.data.libraries.AlbumLibraryEntry
 import yos.music.player.data.libraries.AlbumSort
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.rememberTransitionGridState
@@ -40,9 +36,7 @@ import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
-import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.SearchTextField
-import yos.music.player.ui.widgets.basic.ShadowImage
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
@@ -142,10 +136,7 @@ fun LocalAlbums(
                         onValueChange = {
                             searchText.value = it
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            // 横屏挖孔让位
-                            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
+                        modifier = Modifier.fillMaxWidth(),
                         onSearch = {
                             if (searchText.value.isNotEmpty()) {
                                 keyboardController?.hide()
@@ -157,10 +148,9 @@ fun LocalAlbums(
                     key = { _, album -> "album_${album.name}" },
                     contentType = { _, _ -> "album" }
                 ) { _, album ->
-                    AlbumItems(
-                        entry = album,
-                        animatedContentScope = animatedContentScope,
-                        sharedTransitionScope = sharedTransitionScope
+                    LibraryAlbumTile(
+                        title = album.name, track = album.songs.firstOrNull(),
+                        modifier = Modifier.fillMaxWidth(), count = album.songs.size
                     ) {
                         if (onOpenAlbum != null) {
                             onOpenAlbum(album.name)
@@ -172,66 +162,5 @@ fun LocalAlbums(
                 }
             }
         }
-    }
-}
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
-private fun LazyGridItemScope.AlbumItems(
-    entry: AlbumLibraryEntry,
-    sharedTransitionScope: SharedTransitionScope?,
-    animatedContentScope: AnimatedContentScope?,
-    onClick: () -> Unit
-) {
-    val albumName = entry.name
-    val songs = entry.songs
-    Column(
-        Modifier
-            .fillMaxWidth()
-            // 横屏挖孔让位
-            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-                onClick = onClick
-            )
-    ) {
-        /*with(sharedTransitionScope) {*/
-        ShadowImage(
-            dataLambda = { songs.getOrNull(0)?.thumb },
-            contentDescription = "Album",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 5.dp)
-            /*.sharedElement(
-                sharedTransitionScope.rememberSharedContentState(key = "image-$albumName"),
-                animatedVisibilityScope = animatedContentScope
-            )*/,
-            shadowAlpha = 0f,
-            cornerRadius = 7.dp,
-            imageQuality = ImageQuality.HIGH
-        )
-        Text(
-            text = albumName,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .alpha(0.9f)
-            /*.sharedElement(
-                sharedTransitionScope.rememberSharedContentState(key = "album_name-$albumName"),
-                animatedVisibilityScope = animatedContentScope
-            )*/
-        )
-        /*}*/
-
-        Text(
-            text = stringResource(id = R.string.page_library_album_desc, songs.size),
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(0.6f),
-            lineHeight = 17.sp
-        )
     }
 }

@@ -1,13 +1,10 @@
 package yos.music.player.ui.pages.library
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,10 +29,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,9 +53,9 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
-import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.pages.library.playlists.PlaylistCatalog
-import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.pages.library.playlists.PlaylistHeader
+import yos.music.player.ui.pages.library.playlists.rememberPlaylistCover
 import yos.music.player.ui.toUI
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
@@ -198,6 +193,9 @@ fun NormalMusic(
         } else {
             val (sortValue, sortDescending) = sortPrefOf(listKind)
             val displayedSongs = rememberDisplayedSongs(currentList, sortValue, sortDescending, searchText)
+            // The header can leave composition during a scroll. Keep its cover with
+            // the page, keyed to the unfiltered playlist. Favorites use a fixed star.
+            val playlistCover = playlistId?.let { rememberPlaylistCover(it, currentList) }
             val scope = rememberCoroutineScope()
 
             val showSortDialog = remember { mutableStateOf(false) }
@@ -240,6 +238,7 @@ fun NormalMusic(
                 PrefetchSongCovers(listState, overscrollController, displayedSongs)
                 Title(
                     state = listState,
+                    showLargeTitle = listKind != LibraryListKind.PLAYLIST,
                     overscrollController = overscrollController,
                     title = pageTitle, onBack = onBack,
                     rightBarIcon = {
@@ -267,6 +266,11 @@ fun NormalMusic(
                         )
                     }
                 ) {
+                    if (listKind == LibraryListKind.PLAYLIST) {
+                        item("PlaylistHeader") {
+                            PlaylistHeader(pageTitle, currentList.size, playlistCover?.value, favorite = playlistId == null)
+                        }
+                    }
                     item("SearchField") {
                         val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -278,7 +282,7 @@ fun NormalMusic(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp)
+                                .padding(horizontal = 20.dp)
                                 .padding(top = 5.dp)
                                 // 横屏挖孔让位
                                 .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
@@ -289,72 +293,37 @@ fun NormalMusic(
                             })
                     }
                     item("Options") {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp)
-                                .padding(top = 12.dp, bottom = 15.dp)
-                                // 横屏挖孔让位：播放/随机按钮行右缘缩进
-                                .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
-                        ) {
-                            NormalButton(
-                                icon = painterResource(id = R.drawable.button_icon_play),
-                                label = stringResource(id = R.string.normal_button_play),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val items = displayedSongs
-                                if (items.isNotEmpty()) {
+                        LibraryPlaybackActions(
+                            enabled = displayedSongs.isNotEmpty(),
+                            onPlay = {
+                                displayedSongs.firstOrNull()?.let { first ->
                                     scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(items.first(), items, queueIndex = 0)
+                                        MediaController.prepare(first, displayedSongs, queueIndex = 0)
                                     }
                                 }
-                            }
-                            Spacer(modifier = Modifier.width(15.dp))
-                            NormalButton(
-                                icon = painterResource(id = R.drawable.button_icon_shuffle),
-                                label = stringResource(id = R.string.normal_button_shuffle),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val items = displayedSongs
-                                if (items.isNotEmpty()) {
-                                    scope.launch(Dispatchers.IO) {
-                                        shuffleLibrarySongs(items)
-                                    }
-                                }
-                            }
-                        }
+                            },
+                            onShuffle = { scope.launch(Dispatchers.IO) { shuffleLibrarySongs(displayedSongs) } }
+                        )
                     }
 
-                        itemsIndexed(
-                            displayedSongs,
-                            contentType = { _, _ -> "song" },
-                            key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "music"}" }
-                        ) { index, music ->
-                            MusicList(
-                                music,
-                                navController,
-                                showRemoveFromPlaylist = playlistId != null,
-                                isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
-                            ) {
-                                scope.launch(Dispatchers.IO) {
-                                    MediaController.prepare(music, displayedSongs, queueIndex = index)
-                                }
-                            }
-
-                            if (index < displayedSongs.lastIndex) {
-                                Spacer(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 88.dp)
-                                        .height(0.5.dp)
-                                        .background((Color.Black withNight Color.White).copy(alpha = 0.15f))
-                                )
+                    itemsIndexed(
+                        displayedSongs,
+                        contentType = { _, _ -> "song" },
+                        key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "music"}" }
+                    ) { index, music ->
+                        MusicList(
+                            music,
+                            navController,
+                            showRemoveFromPlaylist = playlistId != null,
+                            isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
+                        ) {
+                            scope.launch(Dispatchers.IO) {
+                                MediaController.prepare(music, displayedSongs, queueIndex = index)
                             }
                         }
 
-                /*item("blank") {
-                    Spacer(modifier = Modifier.navigationBarsHeight(15.dp))
-                }*/
+                        if (index < displayedSongs.lastIndex) LibraryDivider(start = 82.dp)
+                    }
                 }
             }
         }

@@ -616,7 +616,7 @@ fun NowPlaying(
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(thisMusicPlaying.value?.artistsName ?: defaultArtistsName,
                                         fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
-                                        color = Color.White.copy(alpha = 0.35f),
+                                        color = Color.White.copy(alpha = 0.56f),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 ActionButtonsRow(navController = navController, closeSheet = closeSheet,
@@ -684,7 +684,7 @@ fun NowPlaying(
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(thisMusicPlaying.value?.artistsName ?: defaultArtistsName,
                                         fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
-                                        color = Color.White.copy(alpha = 0.35f),
+                                        color = Color.White.copy(alpha = 0.56f),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 ActionButtonsRow(
@@ -876,7 +876,7 @@ fun NowPlaying(
                                                                         lineHeight = 24.sp,
                                                                         maxLines = 1,
                                                                         overflow = TextOverflow.Ellipsis,
-                                                                        color = Color.White.copy(alpha = 0.35f),
+                                                                        color = Color.White.copy(alpha = 0.56f),
                                                                         fontWeight = FontWeight.SemiBold
                                                                     )
                                                                 }

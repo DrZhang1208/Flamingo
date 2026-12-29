@@ -10,6 +10,7 @@ import yos.music.player.R
 import yos.music.player.code.YosPlaybackService
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.pages.settings.GroupSpacer
+import yos.music.player.ui.pages.settings.ListHint
 import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SettingBackground
 import yos.music.player.ui.pages.settings.backOr
@@ -41,7 +42,7 @@ fun NotificationSetting(navController: NavController, onBack: (() -> Unit)? = nu
                                 checkedLambda = { SettingsLibrary.NotificationEnableIcon }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_notification_basic_enable_icon_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_notification_basic_enable_icon_desc))
 
                         GroupSpacer()
 
@@ -58,7 +59,7 @@ fun NotificationSetting(navController: NavController, onBack: (() -> Unit)? = nu
                                 checkedLambda = { SettingsLibrary.NotificationSmallerIcon }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_ui_notification_others_smaller_icon_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_ui_notification_others_smaller_icon_desc))
                         GroupSpacer()
                     }
                 }

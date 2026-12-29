@@ -13,6 +13,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -438,8 +440,21 @@ internal fun MainNavigationChrome(
                     endX = with(density) { (SideNavigatorWidth + landscapeRailInset).toPx() }
                 )
             }
-            // 背景：液态玻璃模式下不绘制任何底部渐变遮罩层，内容参考 FlClash 直接干净滚过悬浮玻璃胶囊下方
-            if (!glassMode.isLiquidGlass) {
+            if (glassMode.isLiquidGlass) {
+                // Protect Android's on-screen buttons without shading the floating
+                // tabs or adding a background to gesture navigation.
+                val buttons = WindowInsets.tappableElement.getBottom(density)
+                if (buttons > 0 && navBarBottom > 0.dp && route.value != UI.AlbumInfo) {
+                    val barColor = MaterialTheme.colorScheme.background
+                    val fade = remember(barColor, density) {
+                        Brush.verticalGradient(
+                            listOf(barColor.copy(alpha = 0f), barColor),
+                            endY = with(density) { 14.dp.toPx() }
+                        )
+                    }
+                    Spacer(Modifier.fillMaxWidth().height(navBarBottom + 14.dp).background(fade))
+                }
+            } else {
                 // 传统模式：底层常驻静态渐变；实时模糊层仅在收起静止后 240ms 淡入盖上、
                 // 展开时淡出。过渡期间露出的是同色系渐变而非页面内容，
                 // 避免"先变不透明再恢复模糊"的两段式跳变

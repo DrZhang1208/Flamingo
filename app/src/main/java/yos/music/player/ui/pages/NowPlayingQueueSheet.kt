@@ -6,6 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -155,22 +160,22 @@ internal fun PlayingList(
                         .weight(1f)
                 ) {
                     Text(
-                        text = stringResource(if (wanderMode) R.string.playlist_wander_title else R.string.page_library_playlists),
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.Medium
+                        text = stringResource(if (wanderMode) R.string.playlist_wander_title else R.string.playback_queue),
+                        fontSize = 21.sp, lineHeight = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.Bold
                     )
                     if (!wanderMode) Text(
                         text = stringResource(
                             id = R.string.page_library_playlists_music_total,
                             trackCount
                         ),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         // 入场淡入期间 Plus 混合层无法与真实背景合成，动画结束瞬间
                         // 亮度突跳（开页闪烁）；此处与下行控件改普通 alpha 分级
                         modifier = Modifier
                             .padding(top = 2.dp)
-                            .alpha(0.55f)
+                            .alpha(0.68f)
                     )
                 }
 
@@ -178,7 +183,10 @@ internal fun PlayingList(
                     modifier = Modifier
                         .alpha(if (wanderMode) 0.35f else 0.95f)
                 ) {
-                    val dp = 36.dp
+                    val shuffleLabel = stringResource(R.string.normal_button_shuffle)
+                    val repeatLabel = stringResource(
+                        if (repeatMode == REPEAT_MODE_ONE) R.string.playback_repeat_one else R.string.playback_repeat
+                    )
                     YosWrapper {
                         val shuffleBackgroundAlpha =
                             animateFloatAsState(targetValue = if (shuffleMode) 1f else 0f)
@@ -194,7 +202,7 @@ internal fun PlayingList(
                                     },
                                     indication = null,
                                     interactionSource = remember { MutableInteractionSource() })
-                                .size(36.dp),
+                                .size(44.dp).semantics { selected = shuffleMode; contentDescription = shuffleLabel },
                             contentAlignment = Alignment.Center
                         ) {
                             QueueLoopIcon(
@@ -230,8 +238,8 @@ internal fun PlayingList(
                                     },
                                     indication = null,
                                     interactionSource = remember { MutableInteractionSource() })
-                                .padding(start = 10.dp)
-                                .size(36.dp),
+                                .padding(start = 4.dp)
+                                .size(44.dp).semantics { selected = repeatHighlight; contentDescription = repeatLabel },
                             contentAlignment = Alignment.Center
                         ) {
                             QueueLoopIcon(
@@ -273,7 +281,7 @@ internal fun PlayingList(
                         }
                         Text(
                             text = stringResource(message),
-                            fontSize = 16.sp,
+                            fontSize = 15.sp, textAlign = TextAlign.Center,
                             color = Color.White,
                             modifier = Modifier
                                 .alpha(0.6f)
@@ -349,20 +357,24 @@ private fun LazyItemScope.SmallMusicListItem(index: Int, music: YosMediaItem, na
         derivedStateOf(structuralEqualityPolicy()) { MediaController.currentQueueIndex.intValue == index }
     }
     val normalColor = Color.White
+    val selection = remember { YosRoundedCornerShape(14.dp) }
 
     Row(
         modifier = Modifier
-            .height(64.dp)
+            .height(66.dp)
             .fillMaxWidth()
+            .padding(horizontal = rememberAdaptive(20))
+            .semantics { selected = isPlaying }
+            .background(if (isPlaying) Color.White.copy(alpha = 0.14f) else Color.Transparent, selection)
             .songMenuTrigger(onClick = itemClick, onLongClick = {})
-            .padding(horizontal = rememberAdaptive(30)),
+            .padding(horizontal = rememberAdaptive(10)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ShadowImageWithCache(
             dataLambda = { music.thumb },
             contentDescription = null,
             modifier = Modifier.size(48.dp),
-            cornerRadius = 4.dp,
+            cornerRadius = 10.dp,
             shadowAlpha = 0f,
             imageQuality = ImageQuality.LOW
         )
@@ -376,7 +388,7 @@ private fun LazyItemScope.SmallMusicListItem(index: Int, music: YosMediaItem, na
                 maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
                 fontSize = 16.sp,
-                lineHeight = 16.sp,
+                lineHeight = 21.sp,
                 color = normalColor,
                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal
             )
@@ -384,12 +396,11 @@ private fun LazyItemScope.SmallMusicListItem(index: Int, music: YosMediaItem, na
             Text(
                 text = music.artistsName ?: defaultArtistsName,
                 modifier = Modifier
-                    .alpha(0.5f)
                     .then(if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
                 maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                fontSize = 11.5.sp,
-                lineHeight = 11.5.sp,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
                 color = normalColor.copy(alpha = 0.7f),
                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal
             )

@@ -5,27 +5,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +40,7 @@ import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.GroupSpacerMedium
+import yos.music.player.ui.pages.settings.ListHint
 import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SettingBackground
 import yos.music.player.ui.pages.settings.SwitchItem
@@ -226,7 +224,7 @@ fun LyricSetting(navController: NavController, onBack: (() -> Unit)? = null) =
                                 checkedLambda = { SettingsLibrary.LyricLineBalance }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_lyric_line_balance_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_lyric_line_balance_desc))
 
                         GroupSpacer()
 
@@ -253,7 +251,7 @@ fun LyricSetting(navController: NavController, onBack: (() -> Unit)? = null) =
                                 100f
                             )
                         }
-                        ListHeader(content = stringResource(R.string.settings_performance_lyric_timing_offset_desc))
+                        ListHint(content = stringResource(R.string.settings_performance_lyric_timing_offset_desc))
                         GroupSpacer()
                         RoundColumn {
                             SwitchItem(
@@ -273,7 +271,7 @@ fun LyricSetting(navController: NavController, onBack: (() -> Unit)? = null) =
                                 checkedLambda = { SettingsLibrary.LyricBlurEffect }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_performance_lyric_blur_effect_desc))
+                        ListHint(content = stringResource(id = R.string.settings_performance_lyric_blur_effect_desc))
                         GroupSpacer()
 
                         ListHeader(content = stringResource(R.string.settings_mss_title))
@@ -316,8 +314,8 @@ private fun LyricPreview(mainSize: Float, transSize: Float, weightName: String) 
     }
 
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-            .clip(YosRoundedCornerShape(12.dp)).background(Color.White withNight Color(0xFF1c1c1e))
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+            .clip(YosRoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.onSecondary)
             .padding(horizontal = 20.dp, vertical = 24.dp)
     ) {
         Text(
@@ -338,15 +336,26 @@ private fun LyricPreview(mainSize: Float, transSize: Float, weightName: String) 
 @Composable
 fun SliderRow(value: Float, onValueChange: (Float) -> Unit, range: ClosedFloatingPointRange<Float>, step: Float) {
     val ctx = LocalContext.current
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.ic_tips_minus), null, Modifier.size(12.dp).alpha(0.45f).clickable(
-            remember { MutableInteractionSource() }, null) {
-            if (value > range.start) { Vibrator.click(ctx); onValueChange((value - step).coerceAtLeast(range.start)) }
-        })
-        CupertinoSlider(value, onValueChange, Modifier.weight(1f).padding(horizontal = 10.dp), valueRange = range)
-        Icon(painterResource(R.drawable.ic_tips_plus), null, Modifier.size(14.dp).alpha(0.45f).clickable(
-            remember { MutableInteractionSource() }, null) {
-            if (value < range.endInclusive) { Vibrator.click(ctx); onValueChange((value + step).coerceAtMost(range.endInclusive)) }
-        })
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            enabled = value > range.start,
+            onClick = {
+                Vibrator.click(ctx)
+                onValueChange((value - step).coerceAtLeast(range.start))
+            }
+        ) {
+            Icon(painterResource(R.drawable.ic_tips_minus), "减小", Modifier.size(14.dp))
+        }
+        CupertinoSlider(value, onValueChange, Modifier.weight(1f), valueRange = range)
+        IconButton(
+            enabled = value < range.endInclusive,
+            onClick = {
+                Vibrator.click(ctx)
+                onValueChange((value + step).coerceAtMost(range.endInclusive))
+            }
+        ) {
+            Icon(painterResource(R.drawable.ic_tips_plus), "增大", Modifier.size(16.dp))
+        }
     }
 }

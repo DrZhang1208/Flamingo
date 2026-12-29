@@ -17,45 +17,33 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.material3.Text
 import androidx.navigation.NavController
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.MediaController
@@ -152,9 +140,8 @@ fun Settings(
                             Text(
                                 text = stringResource(id = R.string.settings_pane_empty_hint),
                                 fontSize = 15.sp,
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .alpha(0.4f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center)
                             )
                         }
                     } else {
@@ -273,7 +260,7 @@ fun Settings(
  */
 @Composable
 private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
-    val context = LocalContext.current
+    val scan = rememberLibraryScan()
 
     ListHeader(stringResource(id = R.string.page_library_title))
     RoundColumn {
@@ -297,40 +284,13 @@ private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
 
     GroupSpacerMedium()
     RoundColumn {
-        val scope = rememberCoroutineScope()
         LabelItem(
-            title = stringResource(id = R.string.settings_library_refresh_now),
-            //desc = stringResource(id = R.string.settings_library_refresh_now_desc)
-            superLink = true
-        ) {
-            scope.launch(Dispatchers.Main) {
-                var toast = Toast.makeText(
-                    context,
-                    R.string.tip_scanning,
-                    Toast.LENGTH_SHORT
-                )
-                toast.show()
-                val scanned = MusicLibrary.scanMedia(context)
-                toast.cancel()
-                val size = MediaController.mainMusicList.size
-                if (scanned == null) {
-                    toast = Toast.makeText(context, "媒体库刷新失败", Toast.LENGTH_SHORT)
-                } else if (size == 0) {
-                    toast = Toast.makeText(
-                        context,
-                        R.string.tip_no_song,
-                        Toast.LENGTH_SHORT
-                    )
-                } else {
-                    val msg =
-                        context.getString(R.string.tip_scan_finished, size)
-                    toast = Toast.makeText(context, msg, Toast.LENGTH_SHORT)
-                }
-                toast.show()
-            }
-        }
+            enabled = !scan.running,
+            title = stringResource(if (scan.running) R.string.tip_scanning else R.string.settings_library_refresh_now),
+            superLink = true,
+            onClick = scan.run
+        )
     }
-    ListHeader(content = stringResource(id = R.string.settings_library_refresh_now_desc))
 
     GroupSpacer()
     ListHeader(stringResource(id = R.string.settings_remote_title))
@@ -392,7 +352,7 @@ private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
             checkedLambda = { SettingsLibrary.FadePlay }
         )
     }
-    ListHeader(content = stringResource(id = R.string.settings_audio_fade_in_out_desc))
+    ListHint(content = stringResource(id = R.string.settings_audio_fade_in_out_desc))
 
     GroupSpacer()
     ListHeader(stringResource(id = R.string.settings_play))
@@ -404,7 +364,7 @@ private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
             checkedLambda = { SettingsLibrary.ListenHistory }
         )
     }
-    ListHeader(content = stringResource(id = R.string.settings_play_history_desc))
+    ListHint(content = stringResource(id = R.string.settings_play_history_desc))
 
     GroupSpacer()
     ListHeader(stringResource(id = R.string.settings_extend))
@@ -430,43 +390,63 @@ private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
 }
 
 
-/** 设置左栏菜单行：LabelItem 同款视觉，叠加选中态（红竖条 + 浅红底 + 红字，与资料库菜单同语言） */
 @Composable
-private fun SettingsMenuRow(
-    title: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) =
+private fun SettingsMenuRow(title: String, selected: Boolean, onClick: () -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    val active = selected
     Row(
-        Modifier
-            .fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            ),
+        Modifier.fillMaxWidth()
+            .then(if (selected) Modifier.background(palette.primary.copy(alpha = 0.11f)) else Modifier)
+            .semantics { this.selected = active }
+            .clickable(onClick = onClick)
+            .heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            fontSize = 16.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else null,
-            color = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 11.dp)
-        )
-        if (!selected) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_action_next), contentDescription = null,
-                modifier = Modifier
-                    .padding(end = 12.dp)
-                    .height(11.dp)
-                    .alpha(0.3f), tint = MaterialTheme.colorScheme.onBackground
-            )
+        Text(title, fontSize = 16.sp, lineHeight = 22.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) palette.primary else palette.onSurface,
+            modifier = Modifier.weight(1f).padding(end = 10.dp))
+        if (!selected) SettingsChevron()
+    }
+}
+
+internal class LibraryScanAction(val running: Boolean, val run: () -> Unit)
+
+@Composable
+internal fun rememberLibraryScan(): LibraryScanAction {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    return LibraryScanAction(running) {
+        if (!running) {
+            running = true
+            val toast = Toast.makeText(context, R.string.tip_scanning, Toast.LENGTH_SHORT)
+            toast.show()
+            scope.launch {
+                try {
+                    val scanned = try {
+                        MusicLibrary.scanMedia(context)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (failure: Exception) {
+                        android.util.Log.e("Flamingo", "Library refresh failed", failure)
+                        null
+                    }
+                    val count = MediaController.mainMusicList.size
+                    val message = when {
+                        scanned == null -> context.getString(R.string.mine_scan_failed)
+                        count == 0 -> context.getString(R.string.tip_no_song)
+                        else -> context.getString(R.string.tip_scan_finished, count)
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                } finally {
+                    toast.cancel()
+                    running = false
+                }
+            }
         }
     }
+}
 
 fun safeStartActivity(context: Context, intent: Intent, options: Bundle?) {
     val launched = if (intent.resolveActivity(context.packageManager) != null) {

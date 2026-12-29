@@ -6,7 +6,6 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,8 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,7 +190,7 @@ fun AlbumInfo(
                                 text = "碟片 $disc",
                                 fontSize = 15.sp,
                                 modifier = Modifier
-                                    .padding(horizontal = 18.dp)
+                                    .padding(horizontal = 20.dp)
                                     .padding(top = 12.dp, bottom = 6.dp)
                                     .alpha(0.5f)
                             )
@@ -224,7 +220,7 @@ fun AlbumInfo(
                                 Spacer(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 50.dp, end = 18.dp)
+                                        .padding(start = 54.dp, end = 20.dp)
                                         .alpha(0.25f)
                                         .height(0.5.dp)
                                         .background(Color.Black withNight Color.White)
@@ -242,8 +238,8 @@ fun AlbumInfo(
                     Text(
                         text = "$songCount 首歌曲，约 $totalMinutes 分钟",
                         fontSize = 15.sp, modifier = Modifier
-                            .alpha(0.4f)
-                            .padding(horizontal = 18.dp)
+                            .alpha(0.62f)
+                            .padding(horizontal = 20.dp)
                             .padding(top = 18.dp)
                     )
                 }
@@ -253,15 +249,15 @@ fun AlbumInfo(
                     item("AlbumArtists_header") {
                         Spacer(Modifier.height(24.dp))
                         AlbumDivider()
-                        Text("歌手", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 18.dp).padding(top = 16.dp, bottom = 8.dp))
+                        Text(stringResource(R.string.page_library_artists), fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 8.dp))
                     }
                     itemsIndexed(albumArtists, key = { _, artist -> "artist_$artist" }, contentType = { _, _ -> "artist" }) { _, artist ->
                         val artistSongs = credits[artist].orEmpty()
                         val artistCover = artistSongs.firstOrNull()?.thumb
                         Row(
-                            Modifier.fillMaxWidth() .clickable {
+                            Modifier.fillMaxWidth().clickable {
                                 openArtist(artist)
-                            }.padding(horizontal = 18.dp, vertical = 10.dp),
+                            }.padding(horizontal = 20.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AsyncImage(
@@ -281,37 +277,6 @@ fun AlbumInfo(
         }
     }
 
-@Composable
-fun NormalButton(icon: Painter, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
-    Row(
-        modifier = modifier
-            .background(
-                color = (Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f),
-                shape = shape
-            )
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .height(44.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = label,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Medium,
-            fontSize = 17.sp
-        )
-    }
-}
-
 /**
  * 专辑页面的横向分割线
  */
@@ -320,7 +285,7 @@ private fun AlbumDivider(modifier: Modifier = Modifier) =
     Spacer(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp)
+            .padding(horizontal = 20.dp)
             .alpha(0.2f)
             .height(0.5.dp)
             .background(Color.Black withNight Color.White)
@@ -344,7 +309,7 @@ private fun AlbumSongsItem(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(

@@ -265,4 +265,13 @@
     <string name="search_browse">Browse Categories</string>
     <string name="search_all">All</string>
     <string name="search_empty">No results found</string>
+    <string name="navigation_back">Back</string>
+    <string name="playback_queue">Playing Next</string>
+    <string name="playback_lyrics">Lyrics</string>
+    <string name="playback_repeat">Repeat</string>
+    <string name="playback_repeat_one">Repeat One</string>
+    <string name="track_more">More options</string>
+    <string name="track_favorite">Favorite</string>
+    <string name="playback_previous">Previous</string>
+    <string name="playback_next">Next</string>
 </resources>

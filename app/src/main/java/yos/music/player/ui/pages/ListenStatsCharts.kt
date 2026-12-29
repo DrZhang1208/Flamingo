@@ -1,19 +1,15 @@
 package yos.music.player.ui.pages
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,73 +18,42 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.outlined.CalendarBadgePlus
 import io.github.alexzhirkevich.cupertino.icons.outlined.Flame
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import yos.music.player.R
-import yos.music.player.ui.theme.YosRoundedCornerShape
-import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.theme.LocalLandscapeEndInset
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @Composable
 internal fun ListenWeekChartCard(stats: ListenStatsUiData) {
-    val context = LocalContext.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Text(
-                text = stringResource(id = R.string.listen_stats_last_7_days),
-                fontSize = 14.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.55f)
-            )
-            Text(
-                text = stringResource(
-                    id = R.string.listen_stats_daily_avg,
-                    formatHoursMinutes(context, stats.weekDurationMs / 7)
-                ),
-                fontSize = 11.5.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.45f)
-            )
-        }
-        ListenBarsChart(
-            daily = stats.weekDaily,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 14.dp),
-            barHeight = 130.dp,
-            showLabels = true
-        )
+    MusicSectionTitle(stringResource(R.string.listen_stats_last_7_days))
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current)) {
+        Text(stringResource(R.string.listen_stats_daily_avg, formatHoursMinutes(LocalContext.current, stats.weekDurationMs / 7)),
+            fontSize = 14.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ListenBarsChart(stats.weekDaily, Modifier.fillMaxWidth().padding(top = 16.dp),
+            barHeight = 120.dp, barWidth = 20.dp, showLabels = true)
     }
 }
 
-/** 最近 7 天柱状图；详情页可开启生长动画，主页概览卡直接静态渲染避免切 Tab 时多协程重绘 */
 @Composable
-fun ListenBarsChart(
+internal fun ListenBarsChart(
     daily: List<Pair<Long, Long>>,
     modifier: Modifier = Modifier,
     barHeight: Dp = 44.dp,
@@ -96,250 +61,107 @@ fun ListenBarsChart(
     showLabels: Boolean = false,
     animate: Boolean = true
 ) {
-    val maxMs = remember(daily) { daily.maxOfOrNull { it.second } ?: 0L }
-    val todayIndex = daily.size - 1
-    val labelFormat = remember(showLabels) {
-        if (showLabels) SimpleDateFormat("EEE", Locale.getDefault()) else null
+    if (daily.isEmpty()) return
+    val context = LocalContext.current
+    val values = remember(daily) { daily.map { it.second } }
+    val labels = remember(daily, showLabels, Locale.getDefault()) {
+        if (showLabels) {
+            val date = SimpleDateFormat("EEE", Locale.getDefault())
+            daily.map { date.format(Date(it.first)) }
+        } else emptyList()
     }
-
-    val progresses = if (animate) {
-        remember(daily) { List(daily.size) { Animatable(0f) } }.also { list ->
-            LaunchedEffect(daily) {
-                list.forEachIndexed { index, animatable ->
-                    launch {
-                        delay(index * 45L)
-                        animatable.animateTo(
-                            1f,
-                            spring(dampingRatio = 0.8f, stiffness = 380f)
-                        )
-                    }
-                }
-            }
-        }
-    } else {
-        null
-    }
-
-    val barShape = remember(barWidth) {
-        RoundedCornerShape(topStart = barWidth / 2, topEnd = barWidth / 2)
-    }
-
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        daily.forEachIndexed { index, (_, ms) ->
-            val fraction = if (maxMs > 0) 0.10f + 0.90f * (ms.toFloat() / maxMs) else 0.10f
-            val isToday = index == todayIndex
-            val color = if (isToday) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
-
-            Column(
-                Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    Modifier
-                        .height(barHeight)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        Modifier
-                            .width(barWidth)
-                            .fillMaxHeight(fraction)
-                            .then(
-                                if (progresses != null) {
-                                    Modifier.graphicsLayer {
-                                        scaleY = progresses[index].value
-                                        transformOrigin = TransformOrigin(0.5f, 1f)
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .background(color, barShape)
-                    )
-                }
-                if (showLabels && labelFormat != null) {
-                    Text(
-                        text = labelFormat.format(Date(daily[index].first)).uppercase(Locale.getDefault()),
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        maxLines = 1,
-                        color = if (isToday) MaterialTheme.colorScheme.primary
-                        else (Color.Black withNight Color.White).copy(alpha = 0.45f),
-                        modifier = Modifier.padding(top = 7.dp)
-                    )
-                }
+    Column(modifier) {
+        ListeningBars(values, barWidth, barHeight, animate) { index -> index == daily.lastIndex }
+        if (showLabels) Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            labels.forEachIndexed { index, day ->
+                val spoken = day + " " + formatHoursMinutes(context, values[index])
+                Text(day, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, textAlign = TextAlign.Center,
+                    color = if (index == daily.lastIndex) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = spoken })
             }
         }
     }
 }
 
-/** 事实胶囊：本周最投入的一天 + 连续在听天数 */
+// One draw pass and one optional animation clock serve the whole chart. A zero
+// measurement gets only a neutral baseline mark, never a fictitious duration.
+@Composable
+private fun ListeningBars(
+    values: List<Long>, barWidth: Dp, barHeight: Dp, animate: Boolean, emphasize: (Int) -> Boolean
+) {
+    if (values.isEmpty()) return
+    val maxValue = remember(values) { values.maxOrNull()?.coerceAtLeast(1L) ?: 1L }
+    val progress = if (animate) remember { Animatable(0f) } else null
+    if (progress != null) LaunchedEffect(progress) { progress.animateTo(1f, tween(360)) }
+    val accent = MaterialTheme.colorScheme.primary
+    val neutral = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    Canvas(Modifier.fillMaxWidth().height(barHeight)) {
+        val cell = size.width / values.size
+        val width = minOf(cell * 0.65f, barWidth.toPx())
+        val growth = progress?.value ?: 1f
+        values.forEachIndexed { index, value ->
+            val slot = if (layoutDirection == LayoutDirection.Rtl) values.lastIndex - index else index
+            val fraction = value.toFloat() / maxValue
+            val height = maxOf(2.dp.toPx(), size.height * growth * fraction)
+            val color = when {
+                value <= 0L -> neutral
+                emphasize(index) -> accent
+                else -> accent.copy(alpha = 0.43f)
+            }
+            drawRoundRect(color, Offset(cell * (slot + 0.5f) - width / 2, size.height - height),
+                Size(width, height), CornerRadius(minOf(height, width) * 0.36f))
+        }
+    }
+}
+
 @Composable
 internal fun ListenFactChips(stats: ListenStatsUiData) {
-    val context = LocalContext.current
     val busiest = stats.weekDaily.maxByOrNull { it.second }?.takeIf { it.second > 0L }
     val streak = stats.listenStreakDays
     if (busiest == null && streak < 2) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current, top = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (busiest != null) {
-            ListenFactChip(
-                painter = rememberVectorPainter(CupertinoIcons.Outlined.Flame),
-                text = stringResource(
-                    id = R.string.listen_stats_best_day,
-                    dayLabel(busiest.first),
-                    formatHoursMinutes(context, busiest.second)
-                ),
-                modifier = Modifier.weight(1f)
-            )
+            val day = remember(busiest.first, Locale.getDefault()) {
+                SimpleDateFormat("EEE", Locale.getDefault()).format(Date(busiest.first))
+            }
+            ListenFact(rememberVectorPainter(CupertinoIcons.Outlined.Flame),
+                stringResource(R.string.listen_stats_best_day, day, formatHoursMinutes(LocalContext.current, busiest.second)))
         }
         if (streak >= 2) {
-            ListenFactChip(
-                painter = rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
-                text = stringResource(id = R.string.listen_stats_streak_days, streak),
-                modifier = Modifier.weight(1f)
-            )
+            ListenFact(rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
+                stringResource(R.string.listen_stats_streak_days, streak))
         }
     }
 }
 
 @Composable
-private fun ListenFactChip(painter: Painter, text: String, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(YosRoundedCornerShape(9.dp))
-            .background((Color.Black withNight Color.White).copy(alpha = 0.06f))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            painter = painter,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(12.dp)
-        )
-        Text(
-            text = text,
-            fontSize = 11.5.sp,
-            color = (Color.Black withNight Color.White).copy(alpha = 0.55f),
-            maxLines = 1,
-            modifier = Modifier.padding(start = 5.dp)
-        )
+private fun ListenFact(painter: Painter, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(painter, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        Text(text, fontSize = 14.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** 在听时段：24 小时有效播放分布，直读高峰时段的结论 */
 @Composable
 internal fun ListenTimeOfDayCard(histogram: List<Int>) {
-    val total = histogram.sum()
-    if (total <= 0) return
-    val max = histogram.max()
-    if (max <= 0) return
-    val peakHour = histogram.indexOfMax()
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .clip(YosRoundedCornerShape(20.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
-                    )
-                )
-            )
-            .padding(horizontal = 20.dp, vertical = 16.dp)
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Text(
-                text = stringResource(id = R.string.listen_stats_time_of_day),
-                fontSize = 14.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.55f)
-            )
-            Text(
-                text = stringResource(
-                    id = R.string.listen_stats_time_of_day_desc,
-                    stringResource(id = timeOfDayLabelRes(peakHour))
-                ),
-                fontSize = 11.5.sp,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.45f)
-            )
-        }
-        // 与周柱状图同一语言：6dp 细柱、顶部半圆、平底，居中在等宽槽位（槽位与刻度行一致）
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .padding(top = 14.dp)
-        ) {
-            histogram.forEachIndexed { hour, count ->
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        Modifier
-                            .width(6.dp)
-                            .fillMaxHeight(if (max > 0) 0.10f + 0.90f * (count.toFloat() / max) else 0.10f)
-                            .background(
-                                if (count == max) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
-                                RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)
-                            )
-                    )
-                }
-            }
-        }
-        // 24 个等宽槽位让刻度对齐实际柱子：0 点贴左、24 点贴右，明确全天范围
-        Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
-            repeat(24) { slot ->
-                Box(Modifier.weight(1f)) {
-                    val tick = when (slot) {
-                        0, 6, 12, 18 -> slot
-                        23 -> 24
-                        else -> null
-                    }
-                    if (tick != null) {
-                        Text(
-                            text = tick.toString(),
-                            fontSize = 10.sp,
-                            color = (Color.Black withNight Color.White).copy(alpha = 0.45f),
-                            modifier = Modifier.align(
-                                when {
-                                    slot == 0 -> Alignment.CenterStart
-                                    slot == 23 -> Alignment.CenterEnd
-                                    else -> Alignment.Center
-                                }
-                            )
-                        )
-                    }
-                }
+    val peakHour = histogram.indices.maxByOrNull { histogram[it] } ?: return
+    val peak = histogram[peakHour]
+    if (peak <= 0) return
+    val values = remember(histogram) { histogram.map { it.toLong() } }
+    MusicSectionTitle(stringResource(R.string.listen_stats_time_of_day))
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current)) {
+        Text(stringResource(R.string.listen_stats_time_of_day_desc, stringResource(timeOfDayLabelRes(peakHour))),
+            fontSize = 14.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 14.dp))
+        ListeningBars(values, 9.dp, 76.dp, animate = false) { histogram[it] == peak }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            for (hour in 0..24 step 6) {
+                Text(hour.toString(), fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
-}
-
-private fun List<Int>.indexOfMax(): Int {
-    var index = 0
-    for (i in indices) if (this[i] > this[index]) index = i
-    return index
 }
 
 private fun timeOfDayLabelRes(hour: Int): Int = when (hour) {
@@ -349,10 +171,3 @@ private fun timeOfDayLabelRes(hour: Int): Int = when (hour) {
     in 12..17 -> R.string.listen_stats_period_afternoon
     else -> R.string.listen_stats_period_evening
 }
-
-/** 周几标签，与柱状图的 EEE 大写风格一致 */
-private fun dayLabel(timeMs: Long): String =
-    rememberDayFormat().format(Date(timeMs))
-
-private val dayFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE", Locale.getDefault()) }
-private fun rememberDayFormat(): SimpleDateFormat = dayFormat.get()!!

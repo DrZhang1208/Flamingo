@@ -1,0 +1,15 @@
+<resources>
+    <string name="mine_sources">音樂來源</string>
+    <string name="mine_network">網路伺服器</string>
+    <string name="mine_remote_summary">%1$d 台伺服器 · %2$d 首遠端歌曲</string>
+    <string name="mine_local_summary">%1$d 首本機歌曲 · 共 %2$d 個資料夾</string>
+    <string name="mine_listening_week">本週 %1$s</string>
+    <string name="mine_downloaded">已下載 %1$d 首</string>
+    <string name="mine_downloading">下載中 %1$d 首</string>
+    <string name="mine_cache_usage">快取 %1$s</string>
+    <string name="mine_playback_preferences">播放與顯示</string>
+    <string name="mine_play_counts">播放次數</string>
+    <string name="mine_timer">睡眠定時</string>
+    <string name="mine_song_end">播完目前歌曲</string>
+    <string name="mine_scan_failed">資料庫重新整理失敗</string>
+</resources>

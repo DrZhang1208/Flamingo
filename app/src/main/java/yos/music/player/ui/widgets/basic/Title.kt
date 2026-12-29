@@ -4,14 +4,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInCirc
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -58,11 +55,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import yos.music.player.dockEase
+import yos.music.player.ui.theme.LocalLandscapeEndInset
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -115,18 +121,17 @@ fun Title(
     overscrollController: OverscrollController? = null,
     content: LazyListScope.() -> Unit
 ) =
-    BaseTitle(
+    BaseTitleList(
         title = title,
         subTitle = subTitle,
         onBack = onBack,
         rightIcon = rightIcon,
         onRightIcon = onRightIcon,
         rightBarIcon = rightBarIcon,
-        listState = state,
-        overscrollController = overscrollController,
-        grid = false,
+        state = state,
+        overscrollController = overscrollController ?: rememberOverscrollController(),
         bottomPadding = bottomPadding,
-        showLargeTitle = showLargeTitle,
+        showLargeTitle = showLargeTitle && !isLandscape(),
         content = content
     )
 
@@ -142,7 +147,7 @@ fun TitleWithLazyVerticalGrid(
     state: LazyGridState = rememberTransitionGridState(),
     content: LazyGridScope.() -> Unit
 ) =
-    BaseTitle(
+    BaseTitleGrid(
         title = title,
         subTitle = subTitle,
         onBack = onBack,
@@ -150,59 +155,10 @@ fun TitleWithLazyVerticalGrid(
         onRightIcon = onRightIcon,
         rightBarIcon = rightBarIcon,
         columns = columns,
-        gridState = state,
-        grid = true,
+        state = state,
+        showLargeTitle = !isLandscape(),
         content = content
     )
-
-@Composable
-private fun BaseTitle(
-    title: String,
-    subTitle: String? = null,
-    onBack: (() -> Unit)? = null,
-    rightIcon: ImageVector? = null,
-    onRightIcon: (() -> Unit)? = null,
-    rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
-    columns: () -> Int = { 2 },
-    grid: Boolean,
-    listState: LazyListState? = null,
-    overscrollController: OverscrollController? = null,
-    gridState: LazyGridState? = null,
-    bottomPadding: Dp = 134.dp,
-    showLargeTitle: Boolean = true,
-    content: Any
-) {
-    // 横屏一律不显示大标题：直接进入顶栏模式（顶栏常显、标题在顶栏里）
-    val effectiveShowLargeTitle = showLargeTitle && !isLandscape()
-    if (grid) {
-        BaseTitleGrid(
-            title = title,
-            subTitle = subTitle,
-            onBack = onBack,
-            rightIcon = rightIcon,
-            onRightIcon = onRightIcon,
-            rightBarIcon = rightBarIcon,
-            state = gridState ?: rememberTransitionGridState(),
-            columns = columns,
-            showLargeTitle = effectiveShowLargeTitle,
-            content = content as LazyGridScope.() -> Unit
-        )
-    } else {
-        BaseTitleList(
-            title = title,
-            subTitle = subTitle,
-            onBack = onBack,
-            rightIcon = rightIcon,
-            onRightIcon = onRightIcon,
-            rightBarIcon = rightBarIcon,
-            state = listState ?: rememberTransitionListState(),
-            overscrollController = overscrollController ?: rememberOverscrollController(),
-            bottomPadding = bottomPadding,
-            showLargeTitle = effectiveShowLargeTitle,
-            content = content as LazyListScope.() -> Unit
-        )
-    }
-}
 
 @Composable
 private fun BaseTitleGrid(
@@ -218,14 +174,14 @@ private fun BaseTitleGrid(
     content: LazyGridScope.() -> Unit
 ) {
     val alpha = rememberAlpha(state, showLargeTitle)
-    val showSmallTitle = rememberShowSmallTitle(alpha, state)
-    val blurProgress = remember(alpha, showLargeTitle, state) {
+    val compactFadeDistance = with(LocalDensity.current) { 32.dp.toPx() }
+    val blurProgress = remember(alpha, showLargeTitle, state, compactFadeDistance) {
         derivedStateOf {
             if (!state.canScrollForward && !state.canScrollBackward) {
                 0f
             } else if (!showLargeTitle) {
                 if (state.firstVisibleItemIndex > 0) 1f
-                else (state.firstVisibleItemScrollOffset / 84f).coerceIn(0f, 1f)
+                else (state.firstVisibleItemScrollOffset / compactFadeDistance).coerceIn(0f, 1f)
             } else {
                 (1f - alpha.value).coerceIn(0f, 1f)
             }
@@ -276,12 +232,12 @@ private fun BaseTitleGrid(
                         .overScrollVertical(controller = overscrollController),
                     flingBehavior = rememberOverscrollFlingBehavior(controller = overscrollController) { state },
                     columns = GridCells.Fixed(columns()),
-                    horizontalArrangement = Arrangement.spacedBy(15.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     contentPadding = PaddingValues(
-                        start = 18.dp,
-                        end = 18.dp,
-                        top = if (showLargeTitle) 54.dp else 66.dp
+                        start = 20.dp,
+                        end = 20.dp + LocalLandscapeEndInset.current,
+                        top = titleTopInset(showLargeTitle, onBack != null || rightIcon != null || rightBarIcon != null)
                     )
                 ) {
                     if (showLargeTitle) {
@@ -312,7 +268,7 @@ private fun BaseTitleGrid(
                 title = title,
                 onBack = if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
                     yos.music.player.ui.theme.LocalSettingsPaneBack.current else onBack,
-                showSmallTitle = showSmallTitle,
+                largeTitleAlpha = alpha,
                 hazeState = hazeState,
                 glassBackdropState = barBackdropState,
                 rightBarIcon = rightBarIcon,
@@ -338,14 +294,14 @@ private fun BaseTitleList(
     content: LazyListScope.() -> Unit
 ) {
     val alpha = rememberAlpha(state, showLargeTitle)
-    val showSmallTitle = rememberShowSmallTitle(alpha, state)
-    val blurProgress = remember(alpha, showLargeTitle, state) {
+    val compactFadeDistance = with(LocalDensity.current) { 32.dp.toPx() }
+    val blurProgress = remember(alpha, showLargeTitle, state, compactFadeDistance) {
         derivedStateOf {
             if (!state.canScrollForward && !state.canScrollBackward) {
                 0f
             } else if (!showLargeTitle) {
                 if (state.firstVisibleItemIndex > 0) 1f
-                else (state.firstVisibleItemScrollOffset / 84f).coerceIn(0f, 1f)
+                else (state.firstVisibleItemScrollOffset / compactFadeDistance).coerceIn(0f, 1f)
             } else {
                 (1f - alpha.value).coerceIn(0f, 1f)
             }
@@ -394,7 +350,7 @@ private fun BaseTitleList(
                         .then(if (useLegacyHaze) Modifier.haze(hazeState) else Modifier)
                         .overScrollVertical(controller = overscrollController),
                     flingBehavior = rememberOverscrollFlingBehavior(controller = overscrollController) { state },
-                    contentPadding = PaddingValues(top = if (showLargeTitle) 54.dp else 66.dp)
+                    contentPadding = PaddingValues(top = titleTopInset(showLargeTitle, onBack != null || rightIcon != null || rightBarIcon != null))
                 ) {
                     if (showLargeTitle) {
                         item("title") {
@@ -424,7 +380,7 @@ private fun BaseTitleList(
                 title = title,
                 onBack = if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
                     yos.music.player.ui.theme.LocalSettingsPaneBack.current else onBack,
-                showSmallTitle = showSmallTitle,
+                largeTitleAlpha = alpha,
                 hazeState = hazeState,
                 glassBackdropState = barBackdropState,
                 rightBarIcon = rightBarIcon,
@@ -433,6 +389,14 @@ private fun BaseTitleList(
             )
         }
     }
+}
+
+@Composable
+private fun titleTopInset(large: Boolean, hasControls: Boolean): Dp = when {
+    // Root tabs without a navigation button do not need an empty toolbar row.
+    large && !hasControls -> 12.dp
+    large -> 54.dp
+    else -> 62.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 }
 
 @Composable
@@ -484,24 +448,6 @@ private fun rememberAlpha(state: LazyGridState, showLargeTitle: Boolean = true):
 }
 
 @Composable
-private fun rememberShowSmallTitle(alpha: State<Float>, state: LazyListState): State<Boolean> {
-    return remember(alpha, state) {
-        derivedStateOf {
-            alpha.value <= 0f && (state.firstVisibleItemIndex > 0 || state.layoutInfo.visibleItemsInfo.isNotEmpty())
-        }
-    }
-}
-
-@Composable
-private fun rememberShowSmallTitle(alpha: State<Float>, state: LazyGridState): State<Boolean> {
-    return remember(alpha, state) {
-        derivedStateOf {
-            alpha.value <= 0f && (state.firstVisibleItemIndex > 0 || state.layoutInfo.visibleItemsInfo.isNotEmpty())
-        }
-    }
-}
-
-@Composable
 fun TitleBarIcon(modifier: Modifier = Modifier, icon: ImageVector? = null, onBack: (() -> Unit)? = null) {
     if (icon == null) return
     val glassMode = SettingsLibrary.liquidGlassRenderMode
@@ -514,7 +460,7 @@ fun TitleBarIcon(modifier: Modifier = Modifier, icon: ImageVector? = null, onBac
             onClick = { onBack?.invoke() },
             backdrop = glassBackdrop,
             isDark = isDark,
-            size = 40.dp,
+            size = 44.dp,
             surfaceContainer = surfaceContainer,
             modifier = Modifier
                 .padding(end = 4.dp)
@@ -531,7 +477,7 @@ fun TitleBarIcon(modifier: Modifier = Modifier, icon: ImageVector? = null, onBac
         Box(
             modifier = Modifier
                 .padding(end = 4.dp)
-                .size(28.dp)
+                .size(44.dp)
                 .then(modifier)
                 .background((Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f), shape = CircleShape)
                 .clickable(
@@ -659,10 +605,13 @@ private fun TitleBar(
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     rightIcon: ImageVector? = null,
     onRightIcon: (() -> Unit)? = null,
-    showSmallTitle: State<Boolean>,
+    largeTitleAlpha: State<Float>,
     hazeState: HazeState,
     glassBackdropState: LiquidGlassBackdropState? = null
 ) {
+    // Follow the same drag in both directions, including a reversal halfway
+    // through the transition. Only entering/leaving the fade recomposes the bar.
+    val showSmallTitle by remember(largeTitleAlpha) { derivedStateOf { largeTitleAlpha.value < 0.5f } }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val isDark = isFlamingoInDarkMode()
     val glassMode = SettingsLibrary.liquidGlassRenderMode
@@ -673,7 +622,7 @@ private fun TitleBar(
     Box(
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (!glassMode.isLiquidGlass && showSmallTitle.value) {
+        if (!glassMode.isLiquidGlass && showSmallTitle) {
             Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -703,130 +652,71 @@ private fun TitleBar(
         Column(
             Modifier.fillMaxWidth()
         ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        top = statusBarTop + 5.dp,
-                        end = yos.music.player.ui.theme.LocalLandscapeEndInset.current
-                    )
-                    .height(48.dp)
-            ) {
-                if (onBack != null) {
-                    if (glassMode.isLiquidGlass) {
-                        LiquidGlassIconButton(
-                            onClick = onBack,
-                            backdrop = glassBackdropState,
-                            isDark = isDark,
-                            size = 40.dp,
-                            surfaceContainer = surfaceContainer,
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(start = 14.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_back),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.5.dp),
-                                tint = buttonGlyphTint
-                            )
+            Layout(
+                modifier = Modifier.fillMaxWidth().padding(
+                    start = 16.dp, top = statusBarTop + 5.dp, end = 12.dp + LocalLandscapeEndInset.current
+                ).height(48.dp),
+                content = {
+                    Box {
+                        if (onBack != null) {
+                            val back = stringResource(R.string.navigation_back)
+                            if (glassMode.isLiquidGlass) {
+                                LiquidGlassIconButton(
+                                    onClick = onBack, backdrop = glassBackdropState, isDark = isDark,
+                                    size = 44.dp, surfaceContainer = surfaceContainer
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_back), back, Modifier.size(18.dp), tint = buttonGlyphTint)
+                                }
+                            } else {
+                                Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack),
+                                    contentAlignment = Alignment.Center) {
+                                    Icon(painterResource(R.drawable.ic_back), back, Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
                         }
-                    } else {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_back),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(horizontal = 10.dp)
-                                .size(17.5.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = onBack
-                                ),
-                            tint = MaterialTheme.colorScheme.primary
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (rightBarIcon != null) rightBarIcon()
+                        else if (rightIcon != null && (glassMode.isLiquidGlass || showSmallTitle)) {
+                            TitleBarIcon(icon = rightIcon, onBack = onRightIcon)
+                        }
+                    }
+                    Box {
+                        if (showSmallTitle) Text(
+                            text = title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() }.graphicsLayer {
+                                val fraction = dockEase(1f - largeTitleAlpha.value * 2f)
+                                alpha = fraction
+                                translationY = (1f - fraction) * 7.dp.toPx()
+                            }
                         )
                     }
                 }
-
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 68.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    AnimatedVisibility(
-                        visible = showSmallTitle.value,
-                        enter = fadeIn(animationSpec = tween(140, easing = EaseOut)) +
-                                expandVertically(
-                                    expandFrom = Alignment.Top,
-                                    clip = false,
-                                    animationSpec = tween(140, easing = EaseOut)
-                                ),
-                        exit = fadeOut(animationSpec = tween(120, easing = EaseInCirc)) +
-                                shrinkVertically(
-                                    shrinkTowards = Alignment.Top,
-                                    clip = false,
-                                    animationSpec = tween(120, easing = EaseInCirc)
-                                )
-                    ) {
-                        Text(
-                            text = title,
-                            fontSize = 18.5.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            style = LocalTextStyle.current.copy(
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeightStyle = LineHeightStyle(
-                                    alignment = LineHeightStyle.Alignment.Center,
-                                    trim = LineHeightStyle.Trim.None
-                                )
-                            ),
-                            modifier = Modifier
-                                .graphicsLayer()
-                                .basicMarquee(iterations = Int.MAX_VALUE)
-                        )
-                    }
-                }
-
-                if (rightBarIcon != null) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        rightBarIcon()
-                    }
-                } else if (glassMode.isLiquidGlass && rightIcon != null) {
-                    LiquidGlassIconButton(
-                        onClick = { onRightIcon?.invoke() },
-                        enabled = onRightIcon != null,
-                        backdrop = glassBackdropState,
-                        isDark = isDark,
-                        size = 40.dp,
-                        surfaceContainer = surfaceContainer,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 14.dp)
-                    ) {
-                        Icon(
-                            imageVector = rightIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(21.dp),
-                            tint = buttonGlyphTint
-                        )
-                    }
+            ) { children, constraints ->
+                // Centre when possible, then shift only as far as needed to clear
+                // the measured controls. Long names never scroll under a button.
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                val back = children[0].measure(loose)
+                val actions = children[1].measure(loose.copy(maxWidth = (loose.maxWidth - back.width).coerceAtLeast(0)))
+                val start = back.width + 8.dp.roundToPx()
+                val end = loose.maxWidth - actions.width - 8.dp.roundToPx()
+                val titleView = children[2].measure(loose.copy(maxWidth = (end - start).coerceAtLeast(0)))
+                val width = constraints.maxWidth
+                val height = constraints.maxHeight
+                layout(width, height) {
+                    val centerX = (width - titleView.width) / 2 - 2.dp.roundToPx()
+                    val x = centerX.coerceIn(start, maxOf(start, end - titleView.width))
+                    back.placeRelative(0, (height - back.height) / 2)
+                    actions.placeRelative(width - actions.width, (height - actions.height) / 2)
+                    titleView.placeRelative(x, (height - titleView.height) / 2)
                 }
             }
 
             if (!glassMode.isLiquidGlass) {
                 AnimatedVisibility(
-                    visible = showSmallTitle.value,
+                    visible = showSmallTitle,
                     enter = fadeIn(animationSpec = tween(120, easing = EaseOut)),
                     exit = fadeOut(animationSpec = tween(120, easing = EaseInCirc))
                 ) {
@@ -857,7 +747,7 @@ private fun TitleItem(
             .padding(horizontal = if (grid) 0.dp else 20.dp)
             .padding(bottom = if (grid) 0.dp else 12.dp, top = 8.dp)
             // 横屏安全区域：大标题与右侧图标在安全区内布局
-            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current)
+            .padding(end = if (grid) 0.dp else LocalLandscapeEndInset.current)
             .graphicsLayer {
                 this.alpha = alpha.value
             }
@@ -869,9 +759,10 @@ private fun TitleItem(
         ) {
             Text(
                 text = title,
-                fontSize = 35.sp,
+                modifier = Modifier.semantics { heading() },
+                fontSize = 34.sp,
                 fontWeight = FontWeight.Bold,
-                lineHeight = 44.sp,
+                lineHeight = 41.sp,
                 style = LocalTextStyle.current.copy(
                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                     lineHeightStyle = LineHeightStyle(

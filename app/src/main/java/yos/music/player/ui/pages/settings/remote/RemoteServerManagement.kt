@@ -3,18 +3,14 @@ package yos.music.player.ui.pages.settings.remote
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -24,7 +20,13 @@ import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import io.github.alexzhirkevich.cupertino.CupertinoSwitch
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.text.style.TextOverflow
+import yos.music.player.ui.pages.settings.CACHE_LIMIT_OPTIONS
+import yos.music.player.ui.pages.settings.SelectItem
+import yos.music.player.ui.pages.settings.formatStorageSize
+import yos.music.player.ui.pages.settings.SwitchItem
+import yos.music.player.ui.pages.settings.Divider
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.YosDialogFieldPosition
@@ -40,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +65,7 @@ import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.ServerConfig
 import yos.music.player.data.remote.ServerType
 import yos.music.player.data.remote.ServerRemovalIncomplete
+import yos.music.player.ui.pages.invalidateCachedMineCacheBytes
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SettingBackground
@@ -112,7 +114,7 @@ fun RemoteServerManagement(
 
             if (servers.isEmpty()) {
                 item("empty") {
-                    Text("暂无远程服务器", modifier = Modifier.fillMaxWidth().padding(32.dp).alpha(0.5f), fontSize = 15.sp)
+                    Text("暂无远程服务器", modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
                 }
             }
 
@@ -125,8 +127,7 @@ fun RemoteServerManagement(
                     RoundColumn {
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable {
-                                    if (connectionState == RemoteConnectionState.CHECKING) return@clickable
+                                .clickable(enabled = connectionState != RemoteConnectionState.CHECKING) {
                                     scope.launch(Dispatchers.IO) {
                                         val ok = if (connected) true else RemoteServerManager.connect(sid)
                                         withContext(Dispatchers.Main) {
@@ -139,7 +140,7 @@ fun RemoteServerManagement(
                                         }
                                     }
                                 }
-                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                                .padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -149,33 +150,33 @@ fun RemoteServerManagement(
                                     Modifier.size(24.dp),
                                     tint = when (connectionState) {
                                         RemoteConnectionState.CONNECTED -> Color(0xFF34C759)
-                                        RemoteConnectionState.CHECKING -> Color(0xFF007AFF)
-                                        else -> Color(0xFF8E8E93)
+                                        RemoteConnectionState.CHECKING -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(server.label, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(server.type.displayLabel(), fontSize = 11.sp, color = Color(0xFF007AFF), modifier = Modifier.alpha(0.7f))
+                                        Text(server.label, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(server.type.displayLabel(), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     }
-                                    Text(buildSubTitle(server, connectionState), fontSize = 13.sp, modifier = Modifier.alpha(0.5f))
+                                    Text(buildSubTitle(server, connectionState), fontSize = 13.sp, lineHeight = 18.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Box(
-                                Modifier.size(40.dp).clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { openMenuId = if (menuOpen) null else sid },
+                                Modifier.size(48.dp).clickable { openMenuId = if (menuOpen) null else sid },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.MoreVert, "菜单", Modifier.size(18.dp).alpha(0.4f))
+                                Icon(Icons.Filled.MoreVert, "菜单", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         SettingsExpandableSection(visible = menuOpen) {
                             Row(
-                                Modifier.fillMaxWidth().clickable {
+                                Modifier.fillMaxWidth().clickable(enabled = menuOpen) {
                                     openMenuId = null
                                     scope.launch(Dispatchers.IO) {
                                         val ok = RemoteServerManager.refreshConnectionState(sid)
@@ -189,45 +190,45 @@ fun RemoteServerManagement(
                                             }
                                         }
                                     }
-                                }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+                                }.padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Filled.Cloud, null, Modifier.size(20.dp), tint = Color(0xFF34C759))
                                 Spacer(Modifier.width(14.dp))
-                                Text("检测连接", fontSize = 15.sp, color = Color(0xFF34C759))
+                                Text("检测连接", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                             if (connected) {
                                 Row(
-                                    Modifier.fillMaxWidth().clickable {
+                                    Modifier.fillMaxWidth().clickable(enabled = menuOpen) {
                                         openMenuId = null
-                                        RemoteServerManager.disconnect(sid)
-                                    }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+                                        scope.launch(Dispatchers.IO) { RemoteServerManager.disconnect(sid) }
+                                    }.padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Filled.Cloud, null, Modifier.size(20.dp), tint = Color(0xFF8E8E93))
+                                    Icon(Icons.Filled.Cloud, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.width(14.dp))
-                                    Text("断开连接", fontSize = 15.sp, color = Color(0xFF8E8E93))
+                                    Text("断开连接", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Row(
-                                Modifier.fillMaxWidth().clickable {
+                                Modifier.fillMaxWidth().clickable(enabled = menuOpen) {
                                     openMenuId = null; showEditDialog = server
-                                }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+                                }.padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.Edit, null, Modifier.size(20.dp), tint = Color(0xFF007AFF))
+                                Icon(Icons.Filled.Edit, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(14.dp))
-                                Text("修改", fontSize = 15.sp, color = Color(0xFF007AFF))
+                                Text("修改", fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
                             }
                             Row(
-                                Modifier.fillMaxWidth().clickable {
+                                Modifier.fillMaxWidth().clickable(enabled = menuOpen) {
                                     openMenuId = null; deleteTarget = server
-                                }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+                                }.padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.Delete, null, Modifier.size(20.dp), tint = Color.Red.copy(alpha = 0.7f))
+                                Icon(Icons.Filled.Delete, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
                                 Spacer(Modifier.width(14.dp))
-                                Text("删除", fontSize = 15.sp, color = Color.Red.copy(alpha = 0.7f))
+                                Text("删除", fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -235,29 +236,21 @@ fun RemoteServerManagement(
                 item("space_$sid") { GroupSpacer() }
             }
 
-            item("add_webdav") {
+            item("add_server") {
                 RoundColumn {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { showAddDialog = ServerType.WEBDAV }.padding(12.dp),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Filled.Cloud, null, Modifier.size(20.dp).alpha(0.5f))
-                        Spacer(Modifier.width(8.dp))
-                        Text("添加 WebDAV 服务器", fontSize = 15.sp)
-                    }
-                }
-            }
-
-            item("add_smb") {
-                GroupSpacer()
-                RoundColumn {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { showAddDialog = ServerType.SMB }.padding(12.dp),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Filled.Lan, null, Modifier.size(20.dp).alpha(0.5f))
-                        Spacer(Modifier.width(8.dp))
-                        Text("添加 SMB 服务器", fontSize = 15.sp)
+                    for (type in listOf(ServerType.WEBDAV, ServerType.SMB)) {
+                        if (type == ServerType.SMB) Divider()
+                        Row(
+                            Modifier.fillMaxWidth().clickable { showAddDialog = type }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(if (type == ServerType.SMB) Icons.Filled.Lan else Icons.Filled.Cloud, null,
+                                Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text("添加 ${type.displayLabel()} 服务器", fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
             }
@@ -268,7 +261,6 @@ fun RemoteServerManagement(
                 ListHeader("缓存设置")
             }
             item("cache_settings") {
-                val ctx = LocalContext.current
                 val cacheSize = remember { mutableStateOf(0L) }
                 var tagCacheCount by remember { mutableStateOf(0) }
                 LaunchedEffect(refreshKey) {
@@ -278,52 +270,39 @@ fun RemoteServerManagement(
                     cacheSize.value = bytes
                     tagCacheCount = count
                 }
-                val formattedSize = when {
-                    cacheSize.value >= 1024L * 1024 * 1024 -> "%.1f GB".format(cacheSize.value / (1024.0 * 1024 * 1024))
-                    cacheSize.value >= 1024 * 1024 -> "%.1f MB".format(cacheSize.value / (1024.0 * 1024.0))
-                    cacheSize.value >= 1024 -> "%.1f KB".format(cacheSize.value / 1024.0)
-                    else -> "${cacheSize.value} B"
-                }
+                val formattedSize = formatStorageSize(cacheSize.value)
                 var showClear by remember { mutableStateOf(false) }
-                var showCacheOptions by remember { mutableStateOf(false) }
-                val cacheOptions = listOf(500 to "500 MB", 1024 to "1 GB", 5120 to "5 GB", 10240 to "10 GB", 0 to "无限制")
-                val currentLabel = cacheOptions.firstOrNull { it.first == SettingsLibrary.RemoteCacheSizeMB }?.second ?: "${SettingsLibrary.RemoteCacheSizeMB} MB"
+                val currentLabel = CACHE_LIMIT_OPTIONS.firstOrNull {
+                    it.sizeMb == SettingsLibrary.RemoteCacheSizeMB
+                }?.label ?: "${SettingsLibrary.RemoteCacheSizeMB} MB"
                 RoundColumn {
                     Row(Modifier.fillMaxWidth().clickable { showClear = !showClear }.padding(horizontal = 15.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("已用缓存", Modifier.weight(1f), fontSize = 16.sp)
-                        Text(formattedSize, fontSize = 16.sp, modifier = Modifier.alpha(0.5f))
+                        Text(formattedSize, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     SettingsExpandableSection(visible = showClear) {
-                        Row(Modifier.fillMaxWidth().clickable {
+                        Row(Modifier.fillMaxWidth().clickable(enabled = showClear) {
                             confirmClearSongCache = true
                         }.padding(horizontal = 28.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("清除歌曲缓存", Modifier.weight(1f), fontSize = 15.sp, color = Color.Red.copy(alpha = 0.7f))
-                            Text(formattedSize, fontSize = 15.sp, modifier = Modifier.alpha(0.45f))
+                            Text("清除歌曲缓存", Modifier.weight(1f), fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
+                            Text(formattedSize, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Row(Modifier.fillMaxWidth().clickable {
+                        Row(Modifier.fillMaxWidth().clickable(enabled = showClear) {
                             confirmClearTagCache = true
                         }.padding(horizontal = 28.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("清除标签缓存", Modifier.weight(1f), fontSize = 15.sp, color = Color.Red.copy(alpha = 0.7f))
-                            Text("${tagCacheCount} 条", fontSize = 15.sp, modifier = Modifier.alpha(0.45f))
+                            Text("清除标签缓存", Modifier.weight(1f), fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
+                            Text("${tagCacheCount} 条", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Box(Modifier.fillMaxWidth().padding(start = 15.dp).height(0.5.dp).background(Color.Black.copy(alpha = 0.1f)))
-                    Row(Modifier.fillMaxWidth().clickable { showCacheOptions = !showCacheOptions }.padding(horizontal = 15.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("缓存上限", Modifier.weight(1f), fontSize = 16.sp)
-                        Text(currentLabel, fontSize = 16.sp, modifier = Modifier.alpha(0.5f))
-                    }
-                    SettingsExpandableSection(visible = showCacheOptions) {
-                        cacheOptions.forEach { (size, label) ->
-                            Row(Modifier.fillMaxWidth().clickable {
-                                SettingsLibrary.RemoteCacheSizeMB = size
-                                showCacheOptions = false
-                            }.padding(horizontal = 28.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, fontSize = 15.sp)
-                            }
+                    Divider()
+                    SelectItem(
+                        title = "缓存上限", value = currentLabel,
+                        items = CACHE_LIMIT_OPTIONS.map { it.label },
+                        onValueChange = { label ->
+                            SettingsLibrary.RemoteCacheSizeMB = CACHE_LIMIT_OPTIONS.first { it.label == label }.sizeMb
                         }
-                    }
+                    )
                 }
             }
             item("space_end") { GroupSpacer() }
@@ -332,7 +311,6 @@ fun RemoteServerManagement(
 
     if (confirmClearSongCache) {
         val ctx = LocalContext.current
-        val cacheDir = java.io.File(ctx.cacheDir, "audio_cache")
         OptionDialog(
             icon = { Spacer(Modifier.size(0.dp)) },
             title = "清除歌曲缓存",
@@ -342,13 +320,15 @@ fun RemoteServerManagement(
             onPositive = {
                 confirmClearSongCache = false
                 scope.launch(Dispatchers.IO) {
+                    val cacheDir = java.io.File(ctx.cacheDir, "audio_cache")
                     YosPlaybackService.clearCachedResources()
                     cacheDir.listFiles()?.forEach { file ->
                         if (!isMedia3CacheMetadataFile(file)) {
                             runCatching { file.deleteRecursively() }
                         }
                     }
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    invalidateCachedMineCacheBytes()
+                    withContext(Dispatchers.Main) {
                         Toast.makeText(ctx, "已清除歌曲缓存", Toast.LENGTH_SHORT).show()
                         refreshKey++
                     }
@@ -371,6 +351,7 @@ fun RemoteServerManagement(
             onPositive = {
                 scope.launch(Dispatchers.IO) {
                     RemoteTagDatabase.clearAll()
+                    invalidateCachedMineCacheBytes()
                     withContext(Dispatchers.Main) {
                         Toast.makeText(ctx, "已清除标签缓存", Toast.LENGTH_SHORT).show()
                         refreshKey++
@@ -535,25 +516,10 @@ private fun ServerDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 if (!isSmb) {
                     // 独立的开关行卡片：与上方输入组留出间距，自带圆角
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp)
-                            .clip(YosRoundedCornerShape(12.dp))
-                            .background(Color.White withNight Color(0xFF2C2C30))
-                            .clickable { skipSsl = !skipSsl }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "跳过 SSL 证书验证（自签名证书）",
-                            fontSize = 15.sp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .alpha(0.85f)
-                        )
-                        CupertinoSwitch(checked = skipSsl, onCheckedChange = { skipSsl = it },
-                            modifier = Modifier.height(25.dp))
+                    Box(Modifier.fillMaxWidth().padding(top = 10.dp)
+                        .clip(YosRoundedCornerShape(12.dp)).background(Color.White withNight Color(0xFF2C2C30))) {
+                        SwitchItem(title = "跳过 SSL 证书验证（自签名证书）",
+                            onClick = { skipSsl = !skipSsl }, checkedLambda = { skipSsl })
                     }
                 }
             }

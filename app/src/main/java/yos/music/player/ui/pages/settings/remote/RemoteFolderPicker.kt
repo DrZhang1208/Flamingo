@@ -17,20 +17,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -52,13 +54,12 @@ import kotlinx.coroutines.withContext
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.MusicLibrary
-import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.RemoteFile
 import yos.music.player.data.remote.RemoteMetadataScanner
 import yos.music.player.data.remote.RemoteServerManager
-import yos.music.player.data.remote.ServerConfig
 import yos.music.player.ui.pages.settings.backOr
 import yos.music.player.ui.pages.settings.GroupSpacer
+import yos.music.player.ui.pages.settings.SettingsChevron
 import yos.music.player.ui.pages.settings.SettingBackground
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
@@ -74,7 +75,8 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
         return
     }
     var currentPath by remember { mutableStateOf("") }
-    var entries by remember { mutableStateOf<List<RemoteFile>>(emptyList()) }
+    var entries by remember { mutableStateOf<List<RemoteFile>>(emptyList(), referentialEqualityPolicy()) }
+    var audioFilesCount by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var pathStack by remember { mutableStateOf(listOf("")) }
     var loadJob by remember { mutableStateOf<Job?>(null) }
@@ -93,8 +95,13 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
             }
 
             val error = RemoteServerManager.lastParseError
+            val ordered = files.sortedWith(compareByDescending<RemoteFile> { it.isDirectory }.thenBy { it.name })
+            val count = audioCount(files)
             withContext(Dispatchers.Main) {
-                entries = files; currentPath = path; loading = false
+                entries = ordered
+                audioFilesCount = count
+                currentPath = path
+                loading = false
                 if (files.isEmpty() && error.isNotBlank()) {
                     Toast.makeText(context, error, Toast.LENGTH_LONG).show()
                 }
@@ -129,8 +136,8 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
             item("mount_btn") {
                 RoundColumn {
                     Row(
-                        Modifier.fillMaxWidth().clickable {
-                            if (mounting) return@clickable
+                        Modifier.fillMaxWidth().clickable(enabled = !mounting && !loading) {
+                            if (mounting || loading) return@clickable
                             mounting = true
                             val mountPath = currentPath
                             scope.launch(Dispatchers.IO) {
@@ -189,11 +196,15 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
                         }.padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.PlaylistAdd, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
+                        val tint = if (mounting || loading) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.primary
+                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null, Modifier.size(22.dp), tint = tint)
+                        Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("挂载此文件夹到资料库", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            Text("$sourceLabel · ${audioCount(entries)} 首音频", fontSize = 13.sp, modifier = Modifier.alpha(0.5f))
+                            Text(if (mounting) "正在挂载…" else "挂载此文件夹到资料库",
+                                fontSize = 16.sp, fontWeight = FontWeight.Medium, color = tint)
+                            Text(if (loading) sourceLabel else "$sourceLabel · $audioFilesCount 首音频",
+                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -213,7 +224,7 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(breadcrumbScroll)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -260,41 +271,35 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
 
             if (loading) {
                 item("loading") {
-                    Text("加载中...", Modifier.fillMaxWidth().padding(32.dp).alpha(0.5f), fontSize = 15.sp)
+                    Text("加载中...", Modifier.fillMaxWidth().padding(24.dp), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else if (entries.isEmpty()) {
                 item("empty") {
-                    Text("空文件夹", Modifier.fillMaxWidth().padding(32.dp).alpha(0.5f), fontSize = 15.sp)
+                    Text("空文件夹", Modifier.fillMaxWidth().padding(24.dp), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                for (entry in entries.sortedWith(compareByDescending<RemoteFile> { it.isDirectory }.thenBy { it.name })) {
-                    item("entry_${entry.path}") {
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                if (entry.isDirectory) {
-                                    val newPath = if (currentPath.isEmpty()) entry.name else "$currentPath/${entry.name}"
-                                    pathStack = pathStack + newPath
-                                    loadFolder(newPath)
-                                }
-                            }.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.MusicNote,
-                                null, Modifier.size(if (entry.isDirectory) 28.dp else 24.dp),
-                                tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else Color(0xFF888888)
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (!entry.isDirectory) {
-                                    Text(formatSize(entry.size), fontSize = 12.sp, modifier = Modifier.alpha(0.5f))
-                                }
-                            }
-                            if (entry.isDirectory) {
-                                Text("›", fontSize = 18.sp, modifier = Modifier.alpha(0.3f))
+                items(entries, key = { "entry_${it.path}" }, contentType = { it.isDirectory }) { entry ->
+                    val open = if (entry.isDirectory) Modifier.clickable {
+                        val newPath = if (currentPath.isEmpty()) entry.name else "$currentPath/${entry.name}"
+                        pathStack = pathStack + newPath
+                        loadFolder(newPath)
+                    } else Modifier
+                    Row(
+                        Modifier.fillMaxWidth().then(open).padding(horizontal = 20.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.MusicNote,
+                            null, Modifier.size(26.dp),
+                            tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.name, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!entry.isDirectory) {
+                                Text(formatSize(entry.size), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        if (entry.isDirectory) SettingsChevron()
                     }
                 }
             }
@@ -328,7 +333,7 @@ private fun BreadcrumbCapsule(
     }
     Box(
         modifier = Modifier
-            .height(30.dp)
+            .height(36.dp)
             .widthIn(min = 30.dp, max = 180.dp)
             .clip(CircleShape)
             .background(containerColor)
@@ -359,10 +364,8 @@ private fun BreadcrumbSeparator() {
     )
 }
 
-private fun isAudioExt(name: String): Boolean {
-    val ext = name.substringAfterLast('.', "").lowercase()
-    return ext in setOf("mp3", "flac", "wav", "aac", "ogg", "m4a", "wma", "opus", "ape", "aiff")
-}
+private val audioExtensions = setOf("mp3", "flac", "wav", "aac", "ogg", "m4a", "wma", "opus", "ape", "aiff")
+private fun isAudioExt(name: String) = name.substringAfterLast('.', "").lowercase() in audioExtensions
 
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"

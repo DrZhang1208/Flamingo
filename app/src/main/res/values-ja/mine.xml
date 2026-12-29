@@ -1,0 +1,15 @@
+<resources>
+    <string name="mine_sources">音楽ソース</string>
+    <string name="mine_network">ネットワークサーバー</string>
+    <string name="mine_remote_summary">サーバー %1$d 台 · リモート %2$d 曲</string>
+    <string name="mine_local_summary">ローカル %1$d 曲 · フォルダ計 %2$d 個</string>
+    <string name="mine_listening_week">今週 %1$s</string>
+    <string name="mine_downloaded">ダウンロード済み %1$d 曲</string>
+    <string name="mine_downloading">ダウンロード中 %1$d 曲</string>
+    <string name="mine_cache_usage">キャッシュ %1$s</string>
+    <string name="mine_playback_preferences">再生と表示</string>
+    <string name="mine_play_counts">再生回数</string>
+    <string name="mine_timer">スリープタイマー</string>
+    <string name="mine_song_end">曲の終了時</string>
+    <string name="mine_scan_failed">ライブラリを更新できませんでした</string>
+</resources>

@@ -1,11 +1,13 @@
 package yos.music.player.ui.pages.settings.audio.exoPlayer
 
 import android.media.MediaCodecList
+import android.media.MediaCodecInfo
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
 import yos.music.player.R
@@ -18,8 +20,10 @@ import yos.music.player.ui.widgets.basic.yosRoundColumn
 @Composable
 fun MediaCodec(navController: NavController, onBack: (() -> Unit)? = null) =
     SettingBackground {
-        val codecInfos = remember("MediaCodec_codecInfos") {
-            mutableStateOf(MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { !it.isEncoder })
+        val codecInfos = produceState<List<MediaCodecInfo>>(emptyList()) {
+            value = withContext(Dispatchers.IO) {
+                MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { !it.isEncoder }
+            }
         }
         Title(title = stringResource(id = R.string.settings_audio_exoplayer_support_mediacodec),
             onBack = {

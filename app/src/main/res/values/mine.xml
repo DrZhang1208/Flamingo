@@ -1,0 +1,15 @@
+<resources>
+    <string name="mine_sources">Music Sources</string>
+    <string name="mine_network">Network Servers</string>
+    <string name="mine_remote_summary">Servers %1$d · Remote tracks %2$d</string>
+    <string name="mine_local_summary">Local tracks %1$d · Folders %2$d</string>
+    <string name="mine_listening_week">%1$s this week</string>
+    <string name="mine_downloaded">Downloaded %1$d</string>
+    <string name="mine_downloading">Downloading %1$d</string>
+    <string name="mine_cache_usage">Cache %1$s</string>
+    <string name="mine_playback_preferences">Playback &amp; Appearance</string>
+    <string name="mine_play_counts">Play Counts</string>
+    <string name="mine_timer">Sleep Timer</string>
+    <string name="mine_song_end">End of Song</string>
+    <string name="mine_scan_failed">Could not refresh the library</string>
+</resources>

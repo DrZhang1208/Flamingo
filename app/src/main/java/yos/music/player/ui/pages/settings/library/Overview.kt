@@ -23,20 +23,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -48,7 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import androidx.navigation.NavController
-import io.github.alexzhirkevich.cupertino.CupertinoSwitch
+import yos.music.player.ui.pages.settings.SettingsSwitch
+import yos.music.player.ui.pages.settings.SettingsChevron
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,7 +69,6 @@ import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.Title
-import yos.music.player.ui.widgets.basic.YosWrapper
 
 @Composable
 fun LibraryOverview(
@@ -121,10 +117,10 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
         label = "rowPressHighlight"
     )
     val rowShape = YosRoundedCornerShape(
-        topStart = if (isFirst) 9.dp else 0.dp,
-        topEnd = if (isFirst) 9.dp else 0.dp,
-        bottomStart = if (isLast) 9.dp else 0.dp,
-        bottomEnd = if (isLast) 9.dp else 0.dp
+        topStart = if (isFirst) 16.dp else 0.dp,
+        topEnd = if (isFirst) 16.dp else 0.dp,
+        bottomStart = if (isLast) 16.dp else 0.dp,
+        bottomEnd = if (isLast) 16.dp else 0.dp
     )
 
     // 左滑露出「卸载」操作（iOS 滑动操作，仅远程文件夹）
@@ -140,7 +136,7 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.5.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)
         .background(MaterialTheme.colorScheme.onSecondary, rowShape)) {
         Box(
             Modifier
@@ -213,12 +209,12 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
                             itemClick()
                         }
                     }
-                    .height(80.dp)
+                    .height(76.dp)
                     .padding(start = 16.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
 
-            val shape = YosRoundedCornerShape(4.dp)
+            val shape = remember { YosRoundedCornerShape(11.dp) }
 
             // 深色模式跟随应用内主题而非系统设置，需代码切换深色图标
             Image(painter = painterResource(
@@ -226,29 +222,12 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
                 else R.drawable.placeholder_folder
             ), contentDescription = null,
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(shape)
-                    .drawWithCache {
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        onDrawWithContent {
-                            drawContent()
-                            drawOutline(
-                                outline = outline,
-                                color = Color.Gray.copy(alpha = 0.1f),
-                                style = Stroke(width = 8f)
-                            )
-                            drawOutline(
-                                outline = outline,
-                                color = Color.Gray.copy(alpha = 0.5f),
-                                style = Stroke(width = 8f),
-                                blendMode = BlendMode.Overlay
-                            )
-                        }
-                    })
+                    .size(52.dp)
+                    .clip(shape))
 
             Column(
                 Modifier
-                    .padding(start = 16.dp)
+                    .padding(start = 12.dp, end = 6.dp)
                     .weight(1f)
             ) {
                 Text(
@@ -256,51 +235,36 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
                     modifier = Modifier.padding(bottom = 1.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    fontSize = 16.5.sp,
+                    fontSize = 16.sp,
                     lineHeight = 20.5.sp,
                 )
                 if (isRemote) {
-                    val server = folder.serverId?.let { RemoteServerManager.getServer(it) }
+                    val server = RemoteServerManager.getServer(folder.serverId)
                     if (server != null) {
                         Text(
                             text = "${server.label} · ${server.type.displayLabel()}",
-                            fontSize = 13.2.sp,
-                            lineHeight = 16.2.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.alpha(0.45f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
 
-            CupertinoSwitch(checked = !MusicLibrary.isFolderHidden(folder), onCheckedChange = {
+            SettingsSwitch(checked = !MusicLibrary.isFolderHidden(folder), onCheckedChange = {
                 Vibrator.click(context)
                 scope.launch(Dispatchers.Default) {
                     if (it) MusicLibrary.unHideFolder(folder) else MusicLibrary.hideFolder(folder)
                 }
-            }, modifier = Modifier.height(25.dp))
-
-            Icon(
-                painter = painterResource(id = R.drawable.ic_action_next), contentDescription = null,
-                modifier = Modifier
-                    .padding(start = 14.dp)
-                    .height(12.dp)
-                    .alpha(0.3f), tint = MaterialTheme.colorScheme.onBackground
-            )
+            }, modifier = Modifier.semantics { contentDescription = folder.name })
+            SettingsChevron(Modifier.padding(start = 12.dp))
         }
         }
-
         if (!isLast) {
-            // 分隔线对齐到文字起点：行内边距 16 + 图标 64 + 文字间距 16
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 96.dp)
-                    .alpha(0.15f)
-                    .height(0.5.dp)
-                    .background(Color.Black withNight Color.White)
-            )
+            Spacer(Modifier.fillMaxWidth().padding(start = 80.dp).height(0.5.dp)
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)))
         }
     }
 

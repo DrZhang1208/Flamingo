@@ -18,12 +18,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
@@ -34,7 +36,6 @@ import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import androidx.compose.foundation.clickable
-import yos.music.player.ui.theme.withNight
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -43,33 +44,33 @@ fun MusicList(
     navController: NavController? = null,
     showRemoveFromPlaylist: Boolean = false,
     isDownloaded: Boolean = false,
+    artistContext: String? = null,
     itemClick: () -> Unit
 ) {
     val isPlaying by remember(music.uri) {
         derivedStateOf { music.uri != null && MediaController.musicPlaying.value?.uri == music.uri }
     }
     val highlightColor = MaterialTheme.colorScheme.primary
-    val normalColor = Color.Black withNight Color.White
-    val subtitleText = remember(music.artists, music.album) {
-        buildString {
-            append(music.artistsName ?: defaultArtistsName)
-            music.album?.let { append(" · $it") }
-        }
+    val normalColor = MaterialTheme.colorScheme.onBackground
+    val subtitleText = remember(music.artists, music.album, artistContext) {
+        val artist = if (artistContext == null) music.artistsName ?: defaultArtistsName
+            else music.artistsName?.takeUnless { it == artistContext }
+        listOfNotNull(artist, music.album?.takeIf { it.isNotBlank() }).joinToString(" · ")
     }
 
     Row(
         modifier = Modifier
-            .height(64.dp).fillMaxWidth()
+            .height(66.dp).fillMaxWidth()
             .clickable(onClick = itemClick)
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ShadowImageWithCache(
             dataLambda = { music.thumb }, contentDescription = null,
-            modifier = Modifier.size(52.dp), cornerRadius = 3.5.dp,
+            modifier = Modifier.size(50.dp), cornerRadius = 10.dp,
             shadowAlpha = 0f, imageQuality = ImageQuality.LOW
         )
-        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
                 text = music.title ?: defaultTitle,
                 modifier = Modifier
@@ -80,16 +81,16 @@ fun MusicList(
                     ),
                 maxLines = 1,
                 overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                fontSize = 16.sp, lineHeight = 16.sp,
+                fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium,
                 color = if (isPlaying) highlightColor else normalColor
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isDownloaded || subtitleText.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isDownloaded) {
                     OfflineDownloadedBadge()
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    text = subtitleText,
+                    text = if (subtitleText.isEmpty()) stringResource(R.string.page_library_downloads) else subtitleText,
                     modifier = Modifier
                         .then(
                             if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
@@ -97,12 +98,14 @@ fun MusicList(
                         ),
                     maxLines = 1,
                     overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                    fontSize = 13.sp, lineHeight = 13.sp,
-                    color = if (isPlaying) highlightColor.copy(alpha = 0.35f)
-                        else normalColor.copy(alpha = normalColor.alpha * 0.5f)
+                    fontSize = 13.sp, lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
-        SongMenuIcon(music, navController, showRemoveFromPlaylist = showRemoveFromPlaylist)
+        SongMenuIcon(
+            music, navController, showArtistMenuItem = artistContext == null,
+            showAlbumMenuItem = artistContext == null, showRemoveFromPlaylist = showRemoveFromPlaylist
+        )
     }
 }

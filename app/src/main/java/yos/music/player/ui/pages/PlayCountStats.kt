@@ -1,15 +1,15 @@
 package yos.music.player.ui.pages
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,13 +27,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,20 +51,13 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.ui.theme.LocalLandscapeEndInset
-import yos.music.player.ui.theme.YosRoundedCornerShape
-import yos.music.player.ui.theme.isFlamingoInDarkMode
-import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
-import yos.music.player.ui.widgets.basic.songMenuTrigger
 import java.util.Locale
-
-private val PlayCountBadgeShape = YosRoundedCornerShape(8.dp)
-private val PlayCountNoticeShape = YosRoundedCornerShape(12.dp)
 
 @Stable
 data class SongPlayCountEntry(
@@ -229,7 +218,6 @@ fun PlayCountStatsPage(
     val noSongs = stats.songs.isEmpty()
     val completedUris by OfflineDownloadManager.completedUris.collectAsState()
     val landscapeEndInset = LocalLandscapeEndInset.current
-    val isDark = isFlamingoInDarkMode()
     val scope = rememberCoroutineScope()
 
     var searchText by rememberSaveable { mutableStateOf("") }
@@ -253,103 +241,48 @@ fun PlayCountStatsPage(
     }
     val summary = data?.summary
 
-    Title(
-        title = stringResource(id = R.string.listen_stats_title),
-        onBack = onBack
-    ) {
+    Title(title = stringResource(R.string.normal_button_sort_by_play_count), onBack = onBack) {
         if (noSongs) {
-            item("play_count_no_song") {
-                Text(
-                    text = stringResource(id = R.string.tip_no_song),
-                    fontSize = 18.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 24.dp)
-                        .alpha(0.6f)
-                )
-            }
+            item("play_count_no_song") { MusicEmptyState(stringResource(R.string.tip_no_song)) }
             return@Title
+        }
+
+        item("play_count_search") {
+            val keyboard = LocalSoftwareKeyboardController.current
+            SearchTextField(
+                text = searchText,
+                placeholder = stringResource(R.string.page_library_search_songs),
+                onValueChange = { searchText = it },
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + landscapeEndInset),
+                onSearch = { keyboard?.hide() }
+            )
         }
 
         if (!SettingsLibrary.ListenHistory) {
             item("play_count_disabled_hint") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp + landscapeEndInset, top = 4.dp, bottom = 6.dp)
-                        .clip(PlayCountNoticeShape)
-                        .background((Color.Black withNight Color.White).copy(alpha = if (isDark) 0.08f else 0.05f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = stringResource(id = R.string.play_count_history_disabled_hint),
-                        fontSize = 12.5.sp,
-                        lineHeight = 16.sp,
-                        color = (Color.Black withNight Color.White).copy(alpha = 0.65f)
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.play_count_history_disabled_hint),
+                    fontSize = 13.sp, lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp + landscapeEndInset, top = 10.dp)
+                )
             }
         }
 
-        item("play_count_search") {
-            val keyboardController = LocalSoftwareKeyboardController.current
-            SearchTextField(
-                text = searchText,
-                placeholder = stringResource(id = R.string.page_library_search_songs),
-                onValueChange = { searchText = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .padding(top = 4.dp)
-                    .padding(end = landscapeEndInset),
-                onSearch = {
-                    if (searchText.isNotEmpty()) {
-                        keyboardController?.hide()
-                    }
-                }
-            )
-        }
-
         item("play_count_header") {
-            Text(
-                text = if (summary != null) {
-                    stringResource(
-                        id = R.string.play_count_summary,
-                        summary.playedSongs,
-                        summary.totalSongs,
-                        summary.totalPlays
-                    )
-                } else {
-                    ""
-                },
-                fontSize = 12.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = (Color.Black withNight Color.White).copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 20.dp,
-                        end = 20.dp + landscapeEndInset,
-                        top = 10.dp,
-                        bottom = 8.dp
-                    )
+            MusicSectionTitle(stringResource(R.string.listen_stats_top_songs))
+            if (summary != null) Text(
+                text = stringResource(R.string.play_count_summary,
+                    summary.playedSongs, summary.totalSongs, summary.totalPlays),
+                fontSize = 14.sp, lineHeight = 19.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp + landscapeEndInset, bottom = 10.dp)
             )
         }
 
         val displayedEntries = visible?.entries.orEmpty()
         if (visible != null && displayedEntries.isEmpty()) {
-            item("play_count_empty_filtered") {
-                Text(
-                    text = stringResource(id = R.string.play_count_empty_search),
-                    fontSize = 15.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 28.dp)
-                        .alpha(0.55f),
-                    textAlign = TextAlign.Center
-                )
-            }
+            item("play_count_empty_filtered") { MusicEmptyState(stringResource(R.string.play_count_empty_search)) }
         } else if (visible != null) {
             itemsIndexed(
                 items = displayedEntries,
@@ -360,24 +293,12 @@ fun PlayCountStatsPage(
                     PlayCountSongRow(
                         entry = entry,
                         isDownloaded = entry.song.uri?.toString() in completedUris,
-                        navController = navController,
-                        isDark = isDark,
-                        onClick = {
-                            scope.launch(Dispatchers.Default) {
-                                MediaController.prepare(entry.song, visible.queue, queueIndex = index)
-                            }
+                        navController = navController
+                    ) {
+                        scope.launch(Dispatchers.Default) {
+                            MediaController.prepare(entry.song, visible.queue, queueIndex = index)
                         }
-                    )
-                }
-                if (index < displayedEntries.lastIndex) {
-                    Spacer(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 106.dp, end = 22.dp + landscapeEndInset)
-                            .alpha(0.12f)
-                            .height(0.5.dp)
-                            .background(Color.Black withNight Color.White)
-                    )
+                    }
                 }
             }
         }
@@ -389,110 +310,67 @@ private fun PlayCountSongRow(
     entry: SongPlayCountEntry,
     isDownloaded: Boolean,
     navController: NavController,
-    isDark: Boolean,
     onClick: () -> Unit
 ) {
-    val isPlaying by remember(entry.song.uri) {
-        derivedStateOf { MediaController.musicPlaying.value?.uri == entry.song.uri }
+    val song = entry.song
+    val isPlaying by remember(song.uri) {
+        derivedStateOf { song.uri != null && MediaController.musicPlaying.value?.uri == song.uri }
     }
-    val highlightColor = MaterialTheme.colorScheme.primary
-    val normalColor = Color.Black withNight Color.White
-    val subtitleText = remember(entry.song.artists, entry.song.album) {
+    val colors = MaterialTheme.colorScheme
+    val subtitle = remember(song.artists, song.album) {
         buildString {
-            append(entry.song.artistsName ?: defaultArtistsName)
-            entry.song.album?.let { append(" · $it") }
+            append(song.artistsName ?: defaultArtistsName)
+            song.album?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
         }
     }
     val isTopThree = entry.playCount > 0 && entry.rank <= 3
-    val badgeBg = if (entry.playCount > 0) {
-        highlightColor.copy(alpha = if (isDark) 0.18f else 0.10f)
-    } else {
-        normalColor.copy(alpha = 0.05f)
-    }
-    val badgeTextColor = if (entry.playCount > 0) {
-        highlightColor
-    } else {
-        normalColor.copy(alpha = 0.40f)
-    }
-
     Row(
-        modifier = Modifier
-            .height(64.dp)
-            .fillMaxWidth()
-            .songMenuTrigger(onClick = onClick, onLongClick = {})
-            .padding(start = 18.dp, end = 22.dp),
+        // SongMenuIcon applies the landscape cutout inset itself.
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 20.dp).heightIn(min = 68.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = entry.rank.toString(),
-            fontSize = if (isTopThree) 15.sp else 13.5.sp,
-            fontWeight = if (isTopThree) FontWeight.Bold else FontWeight.Medium,
-            color = when {
-                isPlaying -> highlightColor
-                isTopThree -> highlightColor
-                else -> normalColor.copy(alpha = 0.42f)
-            },
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            modifier = Modifier.width(32.dp)
+            fontSize = if (entry.rank < 100) 16.sp else 13.sp,
+            fontWeight = if (isTopThree) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (isPlaying || isTopThree) colors.primary else colors.onSurfaceVariant,
+            maxLines = 1, modifier = Modifier.widthIn(min = 30.dp).padding(end = 6.dp)
         )
         ShadowImageWithCache(
-            dataLambda = { entry.song.thumb },
+            dataLambda = { song.thumb },
             contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            cornerRadius = 6.dp,
+            modifier = Modifier.size(52.dp),
+            cornerRadius = 10.dp,
             shadowAlpha = 0f,
             imageQuality = ImageQuality.LOW
         )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp, end = 8.dp)
-        ) {
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
             Text(
-                text = entry.song.title ?: defaultTitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontSize = 15.5.sp,
-                lineHeight = 16.sp,
-                color = if (isPlaying) highlightColor else normalColor
+                text = song.title ?: defaultTitle,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 16.sp, lineHeight = 21.sp,
+                color = if (isPlaying) colors.primary else colors.onSurface
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 3.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isDownloaded) {
                     OfflineDownloadedBadge()
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    text = subtitleText,
-                    modifier = Modifier.alpha(0.5f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 12.5.sp,
-                    lineHeight = 13.sp,
-                    color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor
+                    text = subtitle,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp, lineHeight = 18.sp,
+                    color = colors.onSurfaceVariant
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .clip(PlayCountBadgeShape)
-                .background(badgeBg)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = stringResource(id = R.string.play_count_times, entry.playCount),
-                fontSize = 12.sp,
-                lineHeight = 14.sp,
-                fontWeight = if (entry.playCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                color = badgeTextColor,
-                maxLines = 1
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        SongMenuIcon(entry.song, navController)
+        Text(
+            text = stringResource(R.string.play_count_times, entry.playCount),
+            fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+            color = if (entry.playCount > 0) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 90.dp)
+        )
+        SongMenuIcon(song, navController)
     }
 }

@@ -39,7 +39,13 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Timer
-import yos.music.player.ui.widgets.basic.UnboundedRippleIndication
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -141,6 +147,18 @@ import yos.music.player.ui.widgets.effects.overlayEffect
 
 private enum class NowPlayingMenuPage { More, PlaylistPicker, CreatePlaylist, Detail, SleepTimer }
 
+@Composable
+private fun Modifier.transportButton(enabled: Boolean, onClick: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val zoom = animateFloatAsState(
+        if (pressed) 0.86f else 1f,
+        spring(dampingRatio = 0.74f, stiffness = 740f), label = "PlayerPress"
+    )
+    return clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ActionButtonsRow(
@@ -152,11 +170,12 @@ internal fun ActionButtonsRow(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val dp = 28.dp
+        val dp = 30.dp
         val context = LocalContext.current
 
+        val favorite = musicPlayingLambda()?.let { FavPlayListLibrary.isFavorite(it) } == true
         Box(
-            modifier = favoriteModifier
+            modifier = favoriteModifier.semantics { selected = favorite }
                 .overlayEffect()
                 .clickable(
                     onClick = {
@@ -169,33 +188,32 @@ internal fun ActionButtonsRow(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() }
                 )
-                .size(dp),
+                .size(40.dp),
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
-                targetState = musicPlayingLambda()?.let { FavPlayListLibrary.isFavorite(it) }
-                    ?: false,
+                targetState = favorite,
                 transitionSpec = {
                     fadeIn() togetherWith fadeOut()
                 }) {
                 if (it) {
                     Icon(
                         painterResource(id = R.drawable.ic_nowplaying_favorited),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.track_favorite),
                         modifier = Modifier
                             .size(dp)
                     )
                 } else {
                     Icon(
                         painterResource(id = R.drawable.ic_nowplaying_favorite),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.track_favorite),
                         modifier = Modifier.size(dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(2.dp))
 
         // 三点菜单（FlClash 风格浮动液态玻璃菜单）
         var showMoreMenu = remember { mutableStateOf(false) }
@@ -224,7 +242,7 @@ internal fun ActionButtonsRow(
                     rotationZ = 90f
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }
-                .size(dp),
+                .size(40.dp),
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
@@ -235,13 +253,13 @@ internal fun ActionButtonsRow(
                 if (it) {
                     Icon(
                         painterResource(id = R.drawable.ic_nowplaying_more_fill),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.track_more),
                         modifier = Modifier.size(dp)
                     )
                 } else {
                     Icon(
                         painterResource(id = R.drawable.ic_nowplaying_more),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.track_more),
                         modifier = Modifier.size(dp)
                     )
                 }
@@ -496,7 +514,7 @@ internal fun PlayingBar(
             .height(if (compactWindow) 52.dp else 70.dp), verticalAlignment = Alignment.CenterVertically
     ) {
         run {
-            val smallShape = YosRoundedCornerShape(8)
+            val smallShape = YosRoundedCornerShape(10)
             Box(
                 modifier = modifier.size(if (compactWindow) 48.dp else 69.dp)
                       .dropShadow(
@@ -528,7 +546,7 @@ internal fun PlayingBar(
                 maxLines = 1,
                 modifier = titleModifier.basicMarquee(iterations = Int.MAX_VALUE),
                 fontWeight = FontWeight.Bold,
-                lineHeight = 16.5.sp
+                lineHeight = 21.sp
             )
             Text(
                 text = musicPlayingLambda()?.artistsName
@@ -538,7 +556,7 @@ internal fun PlayingBar(
                     .overlayEffect()
                     .basicMarquee(iterations = Int.MAX_VALUE),
                 maxLines = 1,
-                color = Color.White.copy(alpha = 0.35f),
+                color = Color.White.copy(alpha = 0.55f),
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -705,7 +723,7 @@ internal fun PlayerControl(
                         modifier = Modifier
                             .padding(horizontal = 4.dp)
                             .overlayEffect()
-                            .alpha(0.45f)
+                            .alpha(0.56f)
                             .then(seekTrackModifier),
                         enabled = interactionEnabled
                     )
@@ -729,7 +747,7 @@ internal fun PlayerControl(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.3.sp,
-                                color = Color.White.copy(alpha = 0.3f),
+                                color = Color.White.copy(alpha = 0.50f),
                                 modifier = Modifier.overlayEffect()
                             )
                             Text(
@@ -737,7 +755,7 @@ internal fun PlayerControl(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.3.sp,
-                                color = Color.White.copy(alpha = 0.3f),
+                                color = Color.White.copy(alpha = 0.50f),
                                 modifier = Modifier.overlayEffect()
                             )
                         }
@@ -787,11 +805,7 @@ internal fun PlayerControl(
                             Box(
                                 modifier = Modifier
                                     .size(sideButtonSize)
-                                    .clickable(
-                                        enabled = previousEnabled && interactionEnabled,
-                                        indication = UnboundedRippleIndication,
-                                        interactionSource = remember { MutableInteractionSource() }
-                                    ) {
+                                    .transportButton(previousEnabled && interactionEnabled) {
                                         onPrevious()
                                         Vibrator.click(context)
                                     },
@@ -799,7 +813,7 @@ internal fun PlayerControl(
                             ) {
                                 Icon(
                                     painterResource(id = R.drawable.ic_nowplaying_rewind),
-                                    contentDescription = "Previous",
+                                    contentDescription = stringResource(R.string.playback_previous),
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(10.dp)
@@ -812,11 +826,7 @@ internal fun PlayerControl(
                             Box(
                                 modifier = Modifier
                                     .size(playButtonSize)
-                                    .clickable(
-                                        enabled = interactionEnabled,
-                                        indication = UnboundedRippleIndication,
-                                        interactionSource = remember { MutableInteractionSource() }
-                                    ) {
+                                    .transportButton(interactionEnabled) {
                                         onSlider()
                                         val mc = MediaController.commandPlayer()
                                         val nowPlaying = isPlayingLambda() || MediaViewModelObject.isBuffering.value
@@ -840,11 +850,7 @@ internal fun PlayerControl(
                             Box(
                                 modifier = Modifier
                                     .size(sideButtonSize)
-                                    .clickable(
-                                        enabled = interactionEnabled,
-                                        indication = UnboundedRippleIndication,
-                                        interactionSource = remember { MutableInteractionSource() }
-                                    ) {
+                                    .transportButton(interactionEnabled) {
                                         onNext()
                                         Vibrator.click(context)
                                     },
@@ -852,7 +858,7 @@ internal fun PlayerControl(
                             ) {
                                 Icon(
                                     painterResource(id = R.drawable.ic_nowplaying_fforward),
-                                    contentDescription = "Next",
+                                    contentDescription = stringResource(R.string.playback_next),
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(10.dp)
@@ -903,14 +909,14 @@ internal fun PlayerControl(
                                     // 激活态：白色实心瓷砖+镂空图形（透出流光背景），与未激活描边款同亮度语言
                                     Icon(
                                         painterResource(id = R.drawable.ic_nowplaying_lyricson),
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.playback_lyrics),
                                         modifier = Modifier
                                             .size(dp)
                                     )
                                 } else {
                                     Icon(
                                         painterResource(id = R.drawable.ic_nowplaying_lyrics),
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.playback_lyrics),
                                         tint = Color.Unspecified,
                                         modifier = Modifier
                                             .size(dp)
@@ -946,14 +952,14 @@ internal fun PlayerControl(
                                 if (it) {
                                     Icon(
                                         painterResource(id = R.drawable.ic_nowplaying_queueon),
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.playback_queue),
                                         modifier = Modifier
                                             .size(dp)
                                     )
                                 } else {
                                     Icon(
                                         painterResource(id = R.drawable.ic_nowplaying_queue),
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.playback_queue),
                                         tint = Color.Unspecified,
                                         modifier = Modifier
                                             .size(dp)

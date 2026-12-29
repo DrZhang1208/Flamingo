@@ -19,6 +19,7 @@ import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.GroupSpacerMedium
 import yos.music.player.ui.pages.settings.LabelItem
 import yos.music.player.ui.pages.settings.backOr
+import yos.music.player.ui.pages.settings.ListHint
 import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SwitchItem
 import yos.music.player.ui.widgets.basic.RoundColumn
@@ -158,8 +159,8 @@ fun LyricGetter(navController: NavController, onBack: (() -> Unit)? = null) =
                                 )
                             }
 
-                            ListHeader(stringResource(R.string.settings_lyric_coloros_desc))
-                            ListHeader(stringResource(R.string.settings_lyric_coloros_provider_desc))
+                            ListHint(stringResource(R.string.settings_lyric_coloros_desc))
+                            ListHint(stringResource(R.string.settings_lyric_coloros_provider_desc))
 
                             GroupSpacer()
 
@@ -174,7 +175,7 @@ fun LyricGetter(navController: NavController, onBack: (() -> Unit)? = null) =
                                     lyricAPI.sendLyric("[${(99999..9999999).random()}] Flamingo Lyric Debug")
                                 }
                             }
-                            ListHeader(content = stringResource(id = R.string.settings_others_statusbarlyric_debug_send_lyric_desc))
+                            ListHint(content = stringResource(id = R.string.settings_others_statusbarlyric_debug_send_lyric_desc))
 
                             GroupSpacerMedium()
                             RoundColumn {
@@ -186,7 +187,7 @@ fun LyricGetter(navController: NavController, onBack: (() -> Unit)? = null) =
                                     lyricAPI.clearLyric()
                                 }
                             }
-                            ListHeader(content = stringResource(id = R.string.settings_others_statusbarlyric_debug_clear_lyric_desc))
+                            ListHint(content = stringResource(id = R.string.settings_others_statusbarlyric_debug_clear_lyric_desc))
                         }
 
                     }

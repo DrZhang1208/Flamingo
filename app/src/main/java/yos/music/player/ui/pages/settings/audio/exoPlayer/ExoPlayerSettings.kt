@@ -13,6 +13,7 @@ import yos.music.player.ui.pages.settings.Divider
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.GroupSpacerMedium
 import yos.music.player.ui.pages.settings.LabelItem
+import yos.music.player.ui.pages.settings.ListHint
 import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SelectItem
 import yos.music.player.ui.pages.settings.SettingBackground
@@ -52,7 +53,7 @@ fun ExoPlayerSettings(
                                 checkedLambda = { SettingsLibrary.AudioAttributes }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_audio_exoplayer_behaviors_audio_attributes_desc))
+                        ListHint(content = stringResource(id = R.string.settings_audio_exoplayer_behaviors_audio_attributes_desc))
 
                         GroupSpacer()
 
@@ -102,7 +103,7 @@ fun ExoPlayerSettings(
                                 checkedLambda = { SettingsLibrary.AudioFloatOutput }
                             )
                         }
-                        ListHeader(content = stringResource(id = R.string.settings_audio_exoplayer_decode_audio_float_output_desc))
+                        ListHint(content = stringResource(id = R.string.settings_audio_exoplayer_decode_audio_float_output_desc))
 
                         GroupSpacer()
                     }

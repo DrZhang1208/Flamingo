@@ -253,4 +253,13 @@
     <string name="search_browse">カテゴリをブラウズ</string>
     <string name="search_all">すべて</string>
     <string name="search_empty">検索結果がありません</string>
+    <string name="navigation_back">戻る</string>
+    <string name="playback_queue">次に再生</string>
+    <string name="playback_lyrics">歌詞</string>
+    <string name="playback_repeat">リピート再生</string>
+    <string name="playback_repeat_one">1曲リピート</string>
+    <string name="track_more">その他のオプション</string>
+    <string name="track_favorite">お気に入り</string>
+    <string name="playback_previous">前の曲</string>
+    <string name="playback_next">次の曲</string>
 </resources>
