@@ -1,6 +1,9 @@
 package yos.music.player.ui.pages.library.albums
 
+import android.graphics.ComposeShader
+import android.graphics.PorterDuff
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -17,9 +21,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -50,10 +57,11 @@ internal fun AlbumHero(
     cover: Uri?,
     year: Int?,
     surface: Color,
+    colors: AlbumColors?,
     blur: Boolean,
     coverModifier: Modifier = Modifier
 ) {
-    val ink = if (surface.luminance() > 0.5f) Color.Black else Color.White
+    val ink = LocalContentColor.current
     val artist = remember(firstTrack.albumArtists, firstTrack.artists) {
         (firstTrack.albumArtists?.takeIf { it.isNotBlank() } ?: firstTrack.artists)
             ?.displayArtists()?.takeIf { it.isNotBlank() } ?: defaultArtistsName
@@ -66,8 +74,14 @@ internal fun AlbumHero(
         listOfNotNull(firstTrack.genre?.trim()?.takeIf { it.isNotEmpty() }, year?.toString(), quality)
             .joinToString(" · ")
     }
+    val landscape = isLandscape()
+    val edge = remember(colors, surface, landscape) {
+        // Before API 28 a ComposeShader cannot combine two linear gradients.
+        if (landscape || colors == null || Build.VERSION.SDK_INT < 28) null
+        else colors.edge.map { lerp(surface, it, 0.26f) }
+    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (isLandscape()) {
+        if (landscape) {
             // Leave room for title, actions and mini player on a landscape phone.
             val available = (LocalConfiguration.current.screenHeightDp - 276).coerceAtLeast(88).dp
             ShadowImage(
@@ -76,30 +90,51 @@ internal fun AlbumHero(
                 cornerRadius = 8.dp, imageQuality = ImageQuality.RAW
             )
         } else {
-            AlbumCover(cover, surface, blur, coverModifier)
+            AlbumCover(cover, surface, edge, blur, coverModifier)
         }
-        Text(
-            text = albumName, color = ink, fontSize = 21.sp, lineHeight = 27.sp,
-            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp, start = 20.dp, end = 20.dp)
-        )
-        Text(
-            text = artist, color = ink, fontSize = 17.sp, lineHeight = 23.sp,
-            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 3.dp, start = 20.dp, end = 20.dp)
-        )
-        if (caption.isNotEmpty()) {
+        // The exact colour at the cover edge continues behind the title.
+        // Only the colour extends here, never the artwork or its printed text.
+        Column(
+            Modifier.fillMaxWidth().then(if (edge == null) Modifier else Modifier.drawWithCache {
+                val band = Brush.horizontalGradient(edge)
+                val fade = Brush.verticalGradient(
+                    0f to surface.copy(alpha = 0f),
+                    0.52f to surface.copy(alpha = 0.68f),
+                    0.82f to surface.copy(alpha = 0.94f),
+                    1f to surface
+                )
+                onDrawBehind {
+                    drawRect(band)
+                    drawRect(fade)
+                }
+            }),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Text(
-                text = caption, color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 17.sp,
-                fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
+                text = albumName, color = ink, fontSize = 21.sp, lineHeight = 27.sp,
+                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp, start = 20.dp, end = 20.dp)
             )
+            Text(
+                text = artist, color = ink, fontSize = 17.sp, lineHeight = 23.sp,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp, start = 20.dp, end = 20.dp)
+            )
+            if (caption.isNotEmpty()) {
+                Text(
+                    text = caption, color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AlbumCover(thumb: Uri?, surface: Color, blur: Boolean, modifier: Modifier) {
+private fun AlbumCover(
+    thumb: Uri?, surface: Color, edge: List<Color>?, blur: Boolean, modifier: Modifier
+) {
     val artwork = rememberLiquidGlassBackdropState()
     Box(
         Modifier.fillMaxWidth().layout { measurable, constraints ->
@@ -116,33 +151,35 @@ private fun AlbumCover(thumb: Uri?, surface: Color, blur: Boolean, modifier: Mod
         )
         // Both the source and its bottom strip belong to the same lazy item.
         // Neither the text nor the controls can bleed back into the cover.
-        Spacer(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.29f)
-                .clipToBounds()
-                .drawWithCache {
-                    val edge = Brush.verticalGradient(
-                        0f to surface.copy(alpha = 0f),
-                        0.22f to surface.copy(alpha = 0.035f),
-                        0.42f to surface.copy(alpha = 0.16f),
-                        0.62f to surface.copy(alpha = 0.47f),
-                        0.8f to surface.copy(alpha = 0.82f),
-                        0.93f to surface.copy(alpha = 0.98f),
-                        1f to surface
-                    )
-                    onDrawWithContent {
-                        drawContent()
-                        drawRect(edge)
-                    }
-                }
-                .then(
-                    if (blur) Modifier.liquidGlassProgressiveBlur(
+        if (blur) {
+            Spacer(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.36f)
+                    .clipToBounds()
+                    .liquidGlassProgressiveBlur(
                         backdrop = artwork,
                         maxBlurDp = 16f,
-                        curveExponent = 0.94f,
+                        curveExponent = 1.22f,
                         direction = LiquidGlassBlurDirection.BOTTOM_TO_TOP,
                         enabledOverride = true
-                    ) else Modifier
-                )
+                    )
+            )
+        }
+        // Widen the colour blend independently of the more expensive blur.
+        Spacer(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.52f)
+                .drawWithCache {
+                    val fade = LinearGradientShader(
+                        from = Offset.Zero, to = Offset(0f, size.height),
+                        colors = listOf(0f, 0.025f, 0.13f, 0.4f, 0.76f, 0.95f, 1f)
+                            .map { surface.copy(alpha = it) },
+                        colorStops = listOf(0f, 0.12f, 0.26f, 0.46f, 0.70f, 0.88f, 1f)
+                    )
+                    val tint = ShaderBrush(if (edge == null) fade else {
+                        val band = LinearGradientShader(Offset.Zero, Offset(size.width, 0f), edge)
+                        ComposeShader(band, fade, PorterDuff.Mode.DST_IN)
+                    })
+                    onDrawBehind { drawRect(tint) }
+                }
         )
     }
 }

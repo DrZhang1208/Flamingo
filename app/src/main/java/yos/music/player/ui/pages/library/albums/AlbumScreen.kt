@@ -123,7 +123,7 @@ internal fun AlbumScreen(
                             if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset else Int.MAX_VALUE
                         }, topHeight)
                     } else Modifier
-                    AlbumHero(albumName, songs.first(), cover, year, surface, blur, coverModifier)
+                    AlbumHero(albumName, songs.first(), cover, year, surface, sample?.colors, blur, coverModifier)
                 }
                 stickyHeader(key = "albumActions") {
                     Column(Modifier.fillMaxWidth().drawWithCache {

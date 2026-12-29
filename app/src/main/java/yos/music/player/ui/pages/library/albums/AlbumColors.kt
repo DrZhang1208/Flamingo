@@ -12,14 +12,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.platform.LocalContext
 import coil.imageLoader
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import yos.music.player.ui.widgets.effects.ARTWORK_TEXTURE_SIZE
+import kotlin.math.hypot
 
-// Cache the untinted sample so changing theme never requires reading the cover again.
+private const val SAMPLE_SIZE = 24
+
+// Cache both palettes so changing theme never requires reading the cover again.
 private val albumSamples = LruCache<Uri, AlbumSample>(96)
 
 internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?) {
@@ -27,12 +31,12 @@ internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?) {
 
     // A small band on either side is where Android draws the clock and icons.
     // Average neighbouring rows so a single line of type cannot flip their colour.
-    private val edges = FloatArray(24) { row ->
+    private val edges = FloatArray(SAMPLE_SIZE) { row ->
         var brightness = 0f
         for (y in row - 1..row + 1) {
+            val offset = y.coerceIn(0, SAMPLE_SIZE - 1) * SAMPLE_SIZE
             for (x in 0..5) {
-                val offset = y.coerceIn(0, 23) * 24
-                brightness += luma(pixels[offset + x]) + luma(pixels[offset + 23 - x])
+                brightness += luma(pixels[offset + x]) + luma(pixels[offset + SAMPLE_SIZE - 1 - x])
             }
         }
         brightness / 36f
@@ -44,7 +48,7 @@ internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?) {
     }
 
     fun iconBand(fraction: Float): Int? {
-        if (fraction >= 0.89f) return null // Already on the page background.
+        if (fraction >= 0.81f) return null // The page colour dominates the blend here.
         return (fraction * edges.size).toInt().coerceIn(edges.indices)
     }
 
@@ -54,49 +58,60 @@ internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?) {
     }
 }
 
-internal class AlbumColors(val light: Color, val dark: Color)
+internal class AlbumColors(val light: Color, val dark: Color, val edge: List<Color>)
 
-// Score nearby hues together so complementary artwork does not average to grey.
-// The pixels meeting the track list carry more weight than the top of the sleeve.
-internal fun albumColors(pixels: IntArray): AlbumColors {
-    val scores = FloatArray(24)
-    var brightness = 0f
-    var weight = 0f
-    for ((index, argb) in pixels.withIndex()) {
-        val color = Color(argb)
-        val depth = (index / 24) / 23f
-        val w = color.alpha * (0.08f + depth * depth * depth)
-        val r = color.red
-        val g = color.green
-        val b = color.blue
-        val peak = maxOf(r, g, b)
-        val chroma = peak - minOf(r, g, b)
-        brightness += w * (r * 0.213f + g * 0.715f + b * 0.072f)
+private class SampleMean {
+    private var r = 0f
+    private var g = 0f
+    private var b = 0f
+    private var weight = 0f
+
+    fun add(color: Color, amount: Float) {
+        val w = amount * color.alpha
+        r += color.red * w
+        g += color.green * w
+        b += color.blue * w
         weight += w
-        if (chroma < 0.04f) continue
-        val hue = when (peak) {
-            r -> (g - b) / chroma
-            g -> (b - r) / chroma + 2f
-            else -> (r - g) / chroma + 4f
+    }
+
+    fun color(fallback: Color): Color =
+        if (weight <= 0f) fallback else Color(r / weight, g / weight, b / weight)
+}
+
+// Keep the hue and relative brightness of the lower artwork. A bright label
+// or a thin border on the last row shouldn't decide the entire page colour.
+internal fun albumColors(pixels: IntArray): AlbumColors {
+    val page = SampleMean()
+    val zones = Array(7) { SampleMean() }
+    val spacing = SAMPLE_SIZE.toFloat() / zones.lastIndex
+    for ((index, argb) in pixels.withIndex()) {
+        val x = index % SAMPLE_SIZE
+        val y = index / SAMPLE_SIZE
+        val color = Color(argb)
+        val depth = (y + 0.5f) / SAMPLE_SIZE
+        val border = if (y == SAMPLE_SIZE - 1 || x == 0 || x == SAMPLE_SIZE - 1) 0.32f else 1f
+        val weight = depth * depth * depth * depth * border
+        page.add(color, 0.01f + weight)
+        // Overlap adjacent regions to keep local colour without copying detail.
+        for (i in zones.indices) {
+            val distance = (x + 0.5f - i * spacing) / (SAMPLE_SIZE * 0.375f)
+            val kernel = (1f - distance * distance).coerceAtLeast(0f)
+            zones[i].add(color, kernel * kernel * weight)
         }
-        val position = (hue + 6f) * 4f
-        val bin = position.toInt() % scores.size
-        val fraction = position - position.toInt()
-        scores[bin] += w * chroma * (1f - fraction)
-        scores[(bin + 1) % scores.size] += w * chroma * fraction
     }
-    val best = scores.indices.maxBy { i ->
-        scores[i] + 0.65f * (scores[(i + 23) % 24] + scores[(i + 1) % 24])
-    }
-    val left = scores[(best + 23) % 24]
-    val right = scores[(best + 1) % 24]
-    val cluster = left + scores[best] + right
-    val hue = ((best + (right - left) / cluster.coerceAtLeast(0.001f) + 24f) * 15f) % 360f
-    val lightness = if (weight > 0f) brightness / weight else 0.5f
-    val saturation = (cluster * 2.8f / weight.coerceAtLeast(1f)).coerceIn(0f, 0.65f)
+    val base = page.color(Color.Gray)
+    // Adjust lightness separately so dark artwork keeps its hue on a light
+    // page. Limit chroma for vivid covers without amplifying neutral tones.
+    val (lightness, a, b) = base.convert(ColorSpaces.Oklab)
+    val chroma = hypot(a, b)
+    val scale = minOf(0.68f, 0.065f / chroma.coerceAtLeast(0.001f))
+    fun tone(target: Float) = Color(
+        target, a * scale, b * scale, colorSpace = ColorSpaces.Oklab
+    ).convert(ColorSpaces.Srgb)
     return AlbumColors(
-        light = Color.hsl(hue, saturation, 0.81f + 0.1f * lightness),
-        dark = Color.hsl(hue, saturation * 0.74f, 0.125f + 0.09f * lightness)
+        light = tone(0.825f + 0.105f * lightness),
+        dark = tone(0.218f + 0.155f * lightness),
+        edge = zones.map { it.color(base) }
     )
 }
 
@@ -119,12 +134,13 @@ internal fun rememberAlbumSample(uri: Uri?): AlbumSample? {
                 val side = minOf(image.width, image.height)
                 val x = (image.width - side) / 2
                 val y = (image.height - side) / 2
-                val sample = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+                val sample = Bitmap.createBitmap(SAMPLE_SIZE, SAMPLE_SIZE, Bitmap.Config.ARGB_8888)
                 Canvas(sample).drawBitmap(
-                    image, Rect(x, y, x + side, y + side), Rect(0, 0, 24, 24), Paint(Paint.FILTER_BITMAP_FLAG)
+                    image, Rect(x, y, x + side, y + side), Rect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
                 )
-                val pixels = IntArray(24 * 24)
-                sample.getPixels(pixels, 0, 24, 0, 0, 24, 24)
+                val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
+                sample.getPixels(pixels, 0, SAMPLE_SIZE, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
                 AlbumSample(pixels, if (AlbumBlurSupported) null else sample)
                     .also { albumSamples.put(uri, it) }
             }
