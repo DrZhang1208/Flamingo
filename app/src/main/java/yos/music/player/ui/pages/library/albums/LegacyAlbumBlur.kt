@@ -34,7 +34,7 @@ internal fun Modifier.legacyAlbumBlur(sample: Bitmap?, scroll: () -> Int, topHei
         val destination = RectF(left, top, left + side, top + side)
         // Clamp the existing thumbnail past its last row. A bitmap and a linear
         // gradient can share one ComposeShader even before API 28.
-        val end = albumBackdropHeight(size.height.roundToInt(), extend = true).toFloat()
+        val end = albumBackdropHeight(size.height.roundToInt()).toFloat()
         val start = end - size.height * AlbumBlurHeight
         val texture = BitmapShader(blurred, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             setLocalMatrix(Matrix().apply {
