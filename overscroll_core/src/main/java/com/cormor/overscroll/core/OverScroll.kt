@@ -40,7 +40,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -48,6 +47,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -194,8 +194,10 @@ fun Modifier.overScrollVertical(
     springStiff: Float = OutBoundSpringStiff,
     springDamp: Float = OutBoundSpringDamp,
     controller: OverscrollController? = null,
+    onlyAfterScroll: Boolean = false,
 ): Modifier = overScrollOutOfBound(
     isVertical = true,
+    onlyAfterScroll = onlyAfterScroll,
     nestedScrollToParent = nestedScrollToParent,
     scrollEasing = scrollEasing,
     springStiff = springStiff,
@@ -229,7 +231,9 @@ fun Modifier.overScrollHorizontal(
  * @Author: cormor
  * @Email: cangtiansuo@gmail.com
  * @param isVertical is vertical, or horizontal ?
- * @param nestedScrollToParent Whether to dispatch nested scroll events to parent
+ * @param nestedScrollToParent Leave visual overscroll out of the distance reported to parent observers.
+ * @param onlyAfterScroll Let a sheet handle a fresh drag at an edge. Once its list moves,
+ *   the rest of that gesture belongs to the list, including the return spring.
  * @param scrollEasing U can refer to [DefaultParabolaScrollEasing], The incoming values are the currently existing overscroll Offset
  * and the new offset from the gesture.
  * modify it to cooperate with [springStiff] to customize the sliding damping effect.
@@ -245,18 +249,19 @@ fun Modifier.overScrollOutOfBound(
     springStiff: Float = OutBoundSpringStiff,
     springDamp: Float = OutBoundSpringDamp,
     controller: OverscrollController? = null,
+    onlyAfterScroll: Boolean = false,
 ): Modifier = composed {
     val nestedScrollToParent by rememberUpdatedState(nestedScrollToParent)
     val scrollEasing by rememberUpdatedState(scrollEasing ?: DefaultParabolaScrollEasing)
     val springStiff by rememberUpdatedState(springStiff)
     val springDamp by rememberUpdatedState(springDamp)
     val isVertical by rememberUpdatedState(isVertical)
-    val dispatcher = remember { NestedScrollDispatcher() }
     val bounceScope = rememberCoroutineScope()
     var offset by remember { mutableFloatStateOf(0f) }
 
-    val nestedConnection = remember {
+    val nestedConnection = remember(controller, onlyAfterScroll) {
         object : NestedScrollConnection {
+            var movedContent = false
             val visibilityThreshold = OverscrollVisibilityThreshold
             var lastFlingAnimator: Animatable<Float, AnimationVector1D>? = null
             var bounceJob: Job? = null
@@ -302,49 +307,20 @@ fun Modifier.overScrollOutOfBound(
             }
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Found fling behavior in the wrong direction.
-                if (source != NestedScrollSource.UserInput) {
-                    return dispatcher.dispatchPreScroll(available, source)
-                }
+                val delta = if (isVertical) available.y else available.x
+                if (source != NestedScrollSource.UserInput || delta == 0f) return Offset.Zero
                 controller?.cancelFling()
                 stopBounce()
-                val realAvailable = when {
-                    nestedScrollToParent -> available - dispatcher.dispatchPreScroll(
-                        available,
-                        source
-                    )
+                if (offset == 0f || sign(delta) == sign(offset)) return Offset.Zero
 
-                    else -> available
-                }
-                val realOffset = if (isVertical) realAvailable.y else realAvailable.x
-
-                val isSameDirection = sign(realOffset) == sign(offset)
-                if (abs(offset) <= visibilityThreshold || isSameDirection) {
-                    return available - realAvailable
-                }
-                val offsetAtLast = scrollEasing(offset, realOffset)
-                // sign changed, coerce to start scrolling and exit
-                return if (sign(offset) != sign(offsetAtLast)) {
-                    offset = 0f
-                    if (isVertical) {
-                        Offset(
-                            x = available.x - realAvailable.x,
-                            y = available.y - realAvailable.y + realOffset
-                        )
-                    } else {
-                        Offset(
-                            x = available.x - realAvailable.x + realOffset,
-                            y = available.y - realAvailable.y
-                        )
-                    }
-                } else {
-                    offset = offsetAtLast
-                    if (isVertical) {
-                        Offset(x = available.x - realAvailable.x, y = available.y)
-                    } else {
-                        Offset(x = available.x, y = available.y - realAvailable.y)
-                    }
-                }
+                // On reversal only spend the distance back to the edge. The list
+                // can use the rest of this same pointer event without a dead frame.
+                val previous = offset
+                val next = scrollEasing(previous, delta)
+                val crossed = sign(previous) != sign(next)
+                offset = if (crossed) 0f else next
+                val used = if (crossed) -previous else delta
+                return if (isVertical) Offset(0f, used) else Offset(used, 0f)
             }
 
             override fun onPostScroll(
@@ -352,40 +328,25 @@ fun Modifier.overScrollOutOfBound(
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                // Found fling behavior in the wrong direction.
-                if (source != NestedScrollSource.UserInput) {
-                    return dispatcher.dispatchPostScroll(consumed, available, source)
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (onlyAfterScroll && !movedContent) {
+                    movedContent = (if (isVertical) consumed.y else consumed.x) != 0f
+                    if (!movedContent && offset == 0f) return Offset.Zero
                 }
-                val realAvailable = when {
-                    nestedScrollToParent -> available - dispatcher.dispatchPostScroll(
-                        consumed,
-                        available,
-                        source
-                    )
-
-                    else -> available
-                }
-                val realDelta = if (isVertical) realAvailable.y else realAvailable.x
-                if (realDelta != 0f) {
-                    offset = scrollEasing(offset, realDelta)
-                }
-                return if (isVertical) {
-                    Offset(x = available.x - realAvailable.x, y = available.y)
-                } else {
-                    Offset(x = available.x, y = available.y - realAvailable.y)
-                }
+                val delta = if (isVertical) available.y else available.x
+                if (delta == 0f) return Offset.Zero
+                offset = scrollEasing(offset, delta)
+                // Compose already dispatches to the parent. Dock observers need
+                // the actual list travel once, without the rubber-band distance.
+                if (nestedScrollToParent) return Offset.Zero
+                return if (isVertical) Offset(0f, delta) else Offset(delta, 0f)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 stopBounce()
-                val parentConsumed = when {
-                    nestedScrollToParent -> dispatcher.dispatchPreFling(available)
-                    else -> Velocity.Zero
-                }
-                val realAvailable = available - parentConsumed
-                var leftVelocity = if (isVertical) realAvailable.y else realAvailable.x
+                var leftVelocity = if (isVertical) available.y else available.x
 
-                if (abs(offset) >= visibilityThreshold && sign(leftVelocity) != sign(offset)) {
+                if (leftVelocity != 0f && abs(offset) >= visibilityThreshold && sign(leftVelocity) != sign(offset)) {
                     val animator = Animatable(offset).apply {
                         when {
                             leftVelocity < 0 -> updateBounds(lowerBound = 0f)
@@ -402,29 +363,18 @@ fun Modifier.overScrollOutOfBound(
                     }.endState.velocity
                 }
                 return if (isVertical) {
-                    Velocity(parentConsumed.x, y = available.y - leftVelocity)
+                    Velocity(0f, available.y - leftVelocity)
                 } else {
-                    Velocity(available.x - leftVelocity, y = parentConsumed.y)
+                    Velocity(available.x - leftVelocity, 0f)
                 }
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                val realAvailable = when {
-                    nestedScrollToParent -> available - dispatcher.dispatchPostFling(
-                        consumed,
-                        available
-                    )
-
-                    else -> available
-                }
-                val initialVelocity = if (isVertical) realAvailable.y else realAvailable.x
-                // 异步执行弹性回弹，立即释放 Scrollable 的 fling 锁定，避免回弹尾段吞掉首次点击
-                launchBoundaryBounce(initialVelocity)
-                return if (isVertical) {
-                    Velocity(x = available.x - realAvailable.x, y = available.y)
-                } else {
-                    Velocity(x = available.x, y = available.y - realAvailable.y)
-                }
+                if (onlyAfterScroll && !movedContent && offset == 0f) return Velocity.Zero
+                // Release the scroll lock immediately so a tap can interrupt the return.
+                launchBoundaryBounce(if (isVertical) available.y else available.x)
+                if (nestedScrollToParent) return Velocity.Zero
+                return if (isVertical) Velocity(0f, available.y) else Velocity(available.x, 0f)
             }
         }
     }
@@ -444,14 +394,15 @@ fun Modifier.overScrollOutOfBound(
 
     this
         .then(
-            if (controller != null) {
-                Modifier.pointerInput(controller) {
+            if (controller != null || onlyAfterScroll) {
+                Modifier.pointerInput(nestedConnection) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (event.type == PointerEventType.Press) {
                                 // 按下瞬间停止惯性滑行但不消费事件，使滑动中可直接触发首击
-                                controller.cancelFling()
+                                controller?.cancelFling()
+                                nestedConnection.movedContent = false
                             }
                         }
                     }
@@ -461,9 +412,13 @@ fun Modifier.overScrollOutOfBound(
             }
         )
         .clipToBounds()
-        .nestedScroll(nestedConnection, dispatcher)
+        .nestedScroll(nestedConnection)
         .graphicsLayer {
-            if (isVertical) translationY = offset else translationX = offset
+            // A long pull or fast fling must not move an entire viewport away.
+            val extent = if (isVertical) size.height else size.width
+            val limit = minOf(extent * 0.25f, 112.dp.toPx()).coerceAtLeast(1f)
+            val travel = offset * limit / (limit + abs(offset))
+            if (isVertical) translationY = travel else translationX = travel
         }
 }
 

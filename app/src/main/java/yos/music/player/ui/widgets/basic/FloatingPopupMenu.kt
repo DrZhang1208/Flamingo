@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cormor.overscroll.core.overScrollVertical
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -1014,7 +1015,7 @@ private fun FloatingPopupMenuOverlayContent(
                                     val activeScroll = levelTargets[trackedDepth]?.scrollState
                                     val isScrollable = (activeScroll?.maxValue ?: 0) > 0
                                     if (isScrollable && activeScroll != null &&
-                                        abs(activeScroll.value - startScrollY) > dragSlop
+                                        (activeScroll.isScrollInProgress || abs(activeScroll.value - startScrollY) > dragSlop)
                                     ) {
                                         didScroll = true
                                         selection.onCancel()
@@ -1229,6 +1230,7 @@ private fun FloatingMenuLevelBody(
 
     Column(
         modifier = Modifier
+            .then(if (scrollState.maxValue > 0) Modifier.overScrollVertical() else Modifier)
             .verticalScroll(scrollState)
             .then(
                 if (header != null) {

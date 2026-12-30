@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
 import com.blankj.utilcode.util.TimeUtils
+import com.cormor.overscroll.core.overScrollVertical
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.Dispatchers
@@ -669,6 +670,7 @@ fun NowPlaying(
                         Column(
                             Modifier
                                 .fillMaxSize()
+                                .overScrollVertical()
                                 .verticalScroll(controlsScroll, enabled = controlsScroll.maxValue > 0)
                                 .padding(vertical = 12.dp),
                             verticalArrangement = Arrangement.Center

@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.cormor.overscroll.core.overScrollVertical
 import yos.music.liquidglass.LiquidGlassIconButton
 import yos.music.liquidglass.LiquidGlassPillButton
 import yos.music.liquidglass.LocalLiquidGlassConfig
@@ -698,6 +699,7 @@ private fun MetadataEditForm(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .overScrollVertical()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 128.dp)
         ) {

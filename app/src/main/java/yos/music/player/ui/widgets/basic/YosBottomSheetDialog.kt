@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cormor.overscroll.core.overScrollVertical
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1270,7 +1271,12 @@ private fun OptionDialogBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .then(if (bodyScrollState != null) Modifier.verticalScroll(bodyScrollState) else dragModifier)
+                    .then(
+                        if (bodyScrollState != null) Modifier
+                            .overScrollVertical(nestedScrollToParent = false, onlyAfterScroll = true)
+                            .verticalScroll(bodyScrollState)
+                        else dragModifier
+                    )
             ) {
                 page.content(animatedDismiss)
             }

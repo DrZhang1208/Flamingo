@@ -19,6 +19,8 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
@@ -313,7 +315,10 @@ class MainActivity : ComponentActivity() {
                     // 主界面
                     val transitionWork = remember { TransitionWork() }
                     val visibleRoutes = navController.visibleEntries.collectAsState()
+                    // The app owns edge motion. Keep Android stretch out of lists and nested sheets.
+                    @OptIn(ExperimentalFoundationApi::class)
                     CompositionLocalProvider(
+                        LocalOverscrollConfiguration provides null,
                         LocalDarkStatusIcons provides statusIcons,
                         LocalDarkNavigationIcons provides navigationIcons,
                         LocalTransitionWork provides transitionWork,

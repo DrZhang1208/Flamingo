@@ -23,9 +23,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.SubcomposeLayout
+import com.cormor.overscroll.core.overScrollVertical
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -484,7 +484,7 @@ internal fun WavyLyricsColumn(
 
     SubcomposeLayout(
         modifier = modifier
-            .clipToBounds()
+            .overScrollVertical()
             .scrollable(
                 state = scrollState,
                 orientation = Orientation.Vertical,

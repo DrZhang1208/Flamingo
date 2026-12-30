@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.cormor.overscroll.core.overScrollVertical
+import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import yos.music.liquidglass.*
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
@@ -113,33 +116,40 @@ internal fun AlbumScreen(
     val blur = AlbumBlurSupported && effects
     val topHeight = statusInset + 68.dp
     val commands = rememberAlbumCommands(songs)
+    val overscroll = rememberOverscrollController()
     val backdrop = rememberLiquidGlassBackdropState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     CompositionLocalProvider(LocalContentColor provides ink) {
         Box(Modifier.fillMaxSize().background(surface).padding(end = safeEnd)) {
-            LazyColumn(
-                state = state,
-                modifier = Modifier.fillMaxSize().then(
+            Box(
+                Modifier.fillMaxSize().clipToBounds().then(
                     if (glass || blur) Modifier.liquidGlassSource(backdrop, backgroundColor = surface)
                     else Modifier
-                ),
-                contentPadding = PaddingValues(bottom = bottom + if (wide) 88.dp else 152.dp)
+                )
             ) {
-                item("albumHero") {
+                if (!wide) {
                     val coverModifier = if (effects && !AlbumBlurSupported) {
                         Modifier.legacyAlbumBlur(sample?.legacy, {
                             if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset else Int.MAX_VALUE
                         }, topHeight)
                     } else Modifier
-                    AlbumHero(albumName, songs.first(), cover, year, surface, sample?.colors, blur, coverModifier)
+                    AlbumBackdrop(state, cover, surface, sample?.colors, blur, coverModifier)
                 }
-                item("albumActions") {
-                    AlbumActions(
-                        commands, ink, surface,
-                        Modifier.padding(top = maxOf(16.dp, statusInset), bottom = 24.dp)
-                    )
+                LazyColumn(
+                    state = state,
+                    modifier = Modifier.fillMaxSize().overScrollVertical(controller = overscroll),
+                    flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { state },
+                    contentPadding = PaddingValues(bottom = bottom + if (wide) 88.dp else 152.dp)
+                ) {
+                    item("albumHero") { AlbumHero(albumName, songs.first(), cover, year) }
+                    item("albumActions") {
+                        AlbumActions(
+                            commands, ink, surface,
+                            Modifier.padding(top = maxOf(16.dp, statusInset), bottom = 24.dp)
+                        )
+                    }
+                    content(highlight)
                 }
-                content(highlight)
             }
             val opacity = remember(state, density, topHeight) {
                 val reveal = with(density) { topHeight.toPx() }

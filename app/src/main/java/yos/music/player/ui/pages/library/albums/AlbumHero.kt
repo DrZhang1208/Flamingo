@@ -12,9 +12,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -26,12 +30,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import yos.music.liquidglass.LiquidGlassBlurDirection
@@ -54,11 +60,7 @@ internal fun AlbumHero(
     albumName: String,
     firstTrack: YosMediaItem,
     cover: Uri?,
-    year: Int?,
-    surface: Color,
-    colors: AlbumColors?,
-    blur: Boolean,
-    coverModifier: Modifier = Modifier
+    year: Int?
 ) {
     val ink = LocalContentColor.current
     val artist = remember(firstTrack.albumArtists, firstTrack.artists) {
@@ -74,11 +76,6 @@ internal fun AlbumHero(
             .joinToString(" · ")
     }
     val landscape = isLandscape()
-    val edge = remember(colors, surface, landscape) {
-        // Before API 28 a ComposeShader cannot combine two linear gradients.
-        if (landscape || colors == null || Build.VERSION.SDK_INT < 28) null
-        else colors.edge.map { surface.albumEdge(it) }
-    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (landscape) {
             // Leave room for title, actions and mini player on a landscape phone.
@@ -89,12 +86,66 @@ internal fun AlbumHero(
                 cornerRadius = 8.dp, imageQuality = ImageQuality.RAW
             )
         } else {
-            AlbumCover(cover, surface, edge, blur, coverModifier)
+            Spacer(Modifier.albumCoverSize())
         }
-        // The exact colour at the cover edge continues behind the title.
-        // Only the colour extends here, never the artwork or its printed text.
-        Column(
-            Modifier.fillMaxWidth().then(if (edge == null) Modifier else Modifier.drawWithCache {
+        Text(
+            text = albumName, color = ink, fontSize = 21.sp, lineHeight = 27.sp,
+            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp, start = 20.dp, end = 20.dp)
+        )
+        Text(
+            text = artist, color = ink, fontSize = 17.sp, lineHeight = 23.sp,
+            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 3.dp, start = 20.dp, end = 20.dp)
+        )
+        if (caption.isNotEmpty()) {
+            Text(
+                text = caption, color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
+            )
+        }
+    }
+}
+
+private fun Modifier.albumCoverSize(): Modifier = fillMaxWidth().layout { measurable, constraints ->
+    val height = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx(), constraints.maxHeight)
+    val image = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+    layout(image.width, image.height) { image.place(0, 0) }
+}
+
+/** Match normal scroll exactly. Elastic travel belongs only to the foreground list. */
+@Composable
+internal fun AlbumBackdrop(
+    state: LazyListState, cover: Uri?, surface: Color, colors: AlbumColors?,
+    blur: Boolean, coverModifier: Modifier
+) {
+    val visible by remember(state) { derivedStateOf { state.firstVisibleItemIndex == 0 } }
+    if (!visible) return
+    // Match the actual title block, including wrapped titles and system font scaling.
+    val heroHeight = remember(state) {
+        derivedStateOf { state.layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.index == 0 }?.size ?: 0 }
+    }
+    val edge = remember(colors, surface) {
+        // Before API 28 a ComposeShader cannot combine two linear gradients.
+        if (colors == null || Build.VERSION.SDK_INT < 28) null
+        else colors.edge.map { surface.albumEdge(it) }
+    }
+    Column(
+        Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.Top, unbounded = true)
+            .graphicsLayer {
+                translationY = if (state.firstVisibleItemIndex == 0)
+                    -state.firstVisibleItemScrollOffset.toFloat() else -size.height
+            }
+    ) {
+        AlbumCover(cover, surface, edge, blur, coverModifier)
+        if (edge != null) {
+            Spacer(Modifier.fillMaxWidth().layout { measurable, constraints ->
+                val coverHeight = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx())
+                val height = (heroHeight.value - coverHeight).coerceAtLeast(0)
+                val strip = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
+                layout(strip.width, strip.height) { strip.place(0, 0) }
+            }.drawWithCache {
                 val band = Brush.horizontalGradient(edge)
                 val fade = Brush.verticalGradient(
                     0f to surface.copy(alpha = 0f),
@@ -106,26 +157,7 @@ internal fun AlbumHero(
                     drawRect(band)
                     drawRect(fade)
                 }
-            }),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = albumName, color = ink, fontSize = 21.sp, lineHeight = 27.sp,
-                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp, start = 20.dp, end = 20.dp)
-            )
-            Text(
-                text = artist, color = ink, fontSize = 17.sp, lineHeight = 23.sp,
-                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp, start = 20.dp, end = 20.dp)
-            )
-            if (caption.isNotEmpty()) {
-                Text(
-                    text = caption, color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 17.sp,
-                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
-                )
-            }
+            })
         }
     }
 }
@@ -135,20 +167,14 @@ private fun AlbumCover(
     thumb: Uri?, surface: Color, edge: List<Color>?, blur: Boolean, modifier: Modifier
 ) {
     val artwork = rememberLiquidGlassBackdropState()
-    Box(
-        Modifier.fillMaxWidth().layout { measurable, constraints ->
-            val height = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx(), constraints.maxHeight)
-            val image = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-            layout(image.width, image.height) { image.place(0, 0) }
-        }
-    ) {
+    Box(Modifier.albumCoverSize()) {
         Image(
             painter = key(thumb) { rememberNowPlayingArtwork(thumb) },
             contentDescription = null,
             modifier = Modifier.matchParentSize().then(modifier)
                 .liquidGlassSource(artwork, enabled = blur, backgroundColor = surface)
         )
-        // Both the source and its bottom strip belong to the same lazy item.
+        // The artwork and its bottom strip share the same background layer.
         // Neither the text nor the controls can bleed back into the cover.
         if (blur) {
             Spacer(

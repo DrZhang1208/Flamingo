@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cormor.overscroll.core.overScrollVertical
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -164,7 +165,8 @@ internal fun LyricShareSheet(
                         .fillMaxWidth()
                         .weight(1f, fill = false)
                         .heightIn(max = listHeight)
-                        .dialogListFade(sheetBackground),
+                        .dialogListFade(sheetBackground)
+                        .overScrollVertical(nestedScrollToParent = false, onlyAfterScroll = true),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 16.dp)
                 ) {

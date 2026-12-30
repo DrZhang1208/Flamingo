@@ -66,6 +66,7 @@ import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.navigation.NavController
+import com.cormor.overscroll.core.overScrollVertical
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.objects.MediaViewModelObject
@@ -255,7 +256,7 @@ internal fun PlayingList(
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             if (hide) {
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    Modifier.fillMaxSize().overScrollVertical().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -322,6 +323,7 @@ internal fun PlayingList(
                                     )
                                 }
                             }
+                            .overScrollVertical()
                         ) {
                             item("blank_before") {
                                 Spacer(modifier = Modifier.height(12.dp))
