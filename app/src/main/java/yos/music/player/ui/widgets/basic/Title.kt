@@ -516,8 +516,8 @@ private fun Modifier.titleContentSource(
 }
 
 // Soft, continuous progressive blur tuning for the floating top bar:
-// ULTRA runs 0.5x variable-radius content blur; STANDARD runs 1/4-res blur + veil.
-// Kept gentle (Nyquist-safe prefilter step < 1px at 3x) with no upper plateau.
+// ULTRA samples at half or quarter resolution depending on the maximum blur
+// radius in pixels. STANDARD uses a uniform blur and a gradual veil.
 private val TitleProgressiveBlurExtraHeight = 92.dp
 private const val TitleProgressiveBlurMaxDp = 11f
 private const val TitleProgressiveBlurCurveExponent = 1.35f

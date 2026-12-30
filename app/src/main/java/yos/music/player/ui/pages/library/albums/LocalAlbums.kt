@@ -8,23 +8,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import kotlinx.coroutines.flow.collectLatest
 import yos.music.player.R
+import yos.music.player.data.libraries.AlbumLibraryEntry
 import yos.music.player.data.libraries.LibraryIndexCache
+import yos.music.player.ui.LocalTransitionWork
 import yos.music.player.ui.pages.library.LibraryAlbumTile
+import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.library.rememberCatalogRows
 import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.data.libraries.AlbumSort
@@ -36,6 +44,8 @@ import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
+import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail
 import yos.music.player.ui.widgets.basic.SearchTextField
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.Title
@@ -109,6 +119,7 @@ fun LocalAlbums(
                 query.isBlank() || entry.name.contains(query, ignoreCase = true)
             }
 
+            PrefetchAlbumRow(listState, list, albumColumns)
             TitleWithLazyVerticalGrid(
                 title = stringResource(id = R.string.page_library_albums), onBack = onBack,
                 columns = { albumColumns },
@@ -160,6 +171,39 @@ fun LocalAlbums(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Decode at most the next row, sequentially. Drop stale work on a fling or navigation. */
+@Composable
+private fun PrefetchAlbumRow(state: LazyGridState, albums: List<AlbumLibraryEntry>, columns: Int) {
+    if (albums.isEmpty()) return
+    val context = LocalContext.current
+    val work = LocalTransitionWork.current
+    LaunchedEffect(state, LibraryRef(albums), columns, context, work) {
+        snapshotFlow {
+            if (work?.moving == true) return@snapshotFlow null
+            val layout = state.layoutInfo
+            val visible = layout.visibleItemsInfo
+            // TitleWithLazyVerticalGrid appends one navigation spacer after the albums.
+            val start = layout.totalItemsCount - albums.size - 1
+            if (start < 0 || visible.isEmpty()) return@snapshotFlow null
+            // Observe just the leading edge so the trailing row leaving the screen
+            // doesn't cancel a decode. Reverse as soon as the gesture changes direction.
+            if (state.lastScrolledBackward && state.canScrollBackward) {
+                val first = visible.first().index - start
+                first - 1 downTo first - columns
+            } else {
+                val last = visible.last().index - start
+                last + 1..last + columns
+            }
+        }.collectLatest { nextRow ->
+            if (nextRow == null) return@collectLatest
+            for (index in nextRow) {
+                val uri = albums.getOrNull(index)?.songs?.firstOrNull()?.thumb ?: continue
+                prefetchLibraryThumbnail(context, uri, ImageQuality.HIGH)
             }
         }
     }

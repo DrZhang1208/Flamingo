@@ -305,7 +305,9 @@ fun Modifier.floatingPopupMenuTrigger(
 
     val pass = if (useInitialPass) PointerEventPass.Initial else PointerEventPass.Main
     return this
-        .onGloballyPositioned { coordsRef[0] = it }
+        // Ancestor scrolling changes the root transform, not the trigger's
+        // coordinates object. Resolve that transform only during a gesture.
+        .onPlaced { coordsRef[0] = it }
         .semantics {
             role = Role.Button
             if (enabled) {

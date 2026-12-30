@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
 import androidx.compose.material3.Text
@@ -135,12 +136,12 @@ fun SongMenuIcon(
     // 停驻时按钮不落在摄像头开孔下方
     val landscapeEnd = yos.music.player.ui.theme.LocalLandscapeEndInset.current
 
+    val iconColor = LocalContentColor.current
     Icon(
         Icons.Rounded.MoreHoriz, stringResource(R.string.track_more),
         Modifier
             .padding(end = landscapeEnd)
             .size(40.dp)
-            .alpha(0.82f)
             .floatingPopupMenuTrigger(
                 controller = menuController,
                 isOpen = { showMenu },
@@ -148,7 +149,8 @@ fun SongMenuIcon(
                 onOpen = { showMenu = true },
                 holdDelayMs = PopupTriggerScrollDelayMs
             )
-            .padding(8.dp)
+            .padding(8.dp),
+        tint = iconColor.copy(alpha = iconColor.alpha * 0.82f)
     )
 
     if (showMenu) {

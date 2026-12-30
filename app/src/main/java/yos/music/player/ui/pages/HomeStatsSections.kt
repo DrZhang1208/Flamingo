@@ -1,15 +1,16 @@
 package yos.music.player.ui.pages
 
 import android.net.Uri
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -38,12 +39,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +61,8 @@ import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.outlined.CalendarBadgePlus
 import io.github.alexzhirkevich.cupertino.icons.outlined.ClockArrowCirclepath
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
@@ -79,17 +84,31 @@ import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 
-/** Pressing an artwork moves only its own layer. Scrolling cancels the press. */
-@Composable
-internal fun Modifier.musicPress(onClick: () -> Unit): Modifier {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val zoom by animateFloatAsState(
-        if (pressed) 0.955f else 1f,
-        spring(dampingRatio = 0.78f, stiffness = 610f), label = "MusicPress"
-    )
-    return graphicsLayer { scaleX = zoom; scaleY = zoom }
-        .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+// Let clickable create the interaction source and animation only on first use.
+internal fun Modifier.musicPress(onClick: () -> Unit): Modifier =
+    clickable(interactionSource = null, indication = MusicPress, role = Role.Button, onClick = onClick)
+
+private data object MusicPress : IndicationNodeFactory {
+    private val spec = spring<Float>(dampingRatio = 0.78f, stiffness = 610f)
+
+    override fun create(interactionSource: InteractionSource): Modifier.Node = object : Modifier.Node(), DrawModifierNode {
+        private lateinit var zoom: Animatable<Float, *>
+
+        override fun onAttach() {
+            zoom = Animatable(1f)
+            coroutineScope.launch {
+                interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest {
+                    zoom.animateTo(if (it is PressInteraction.Press) 0.955f else 1f, spec)
+                }
+            }
+        }
+
+        override fun ContentDrawScope.draw() {
+            val factor = zoom.value
+            if (factor == 1f) drawContent()
+            else scale(factor) { this@draw.drawContent() }
+        }
+    }
 }
 
 @Composable

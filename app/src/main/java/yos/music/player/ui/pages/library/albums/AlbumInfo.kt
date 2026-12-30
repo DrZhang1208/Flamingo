@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +39,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -232,32 +232,22 @@ fun AlbumInfo(
                         contentType = { _, _ -> "album_track" },
                         key = { idx, music -> "disc${disc}_${idx}_${music.uri?.toString() ?: music.mediaId ?: "album_song"}" }
                     ) { index, music ->
-                        key(music) {
-                            AlbumSongsItem(
-                                music = music,
-                                mainArtists = mainArtists,
-                                highlightColor = highlight,
-                                isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
-                            ) {
-                                scope.launch(Dispatchers.IO) {
-                                    MediaController.prepare(music, songs, queueIndex = discStart + index)
-                                }
+                        AlbumSongsItem(
+                            music = music,
+                            mainArtists = mainArtists,
+                            highlightColor = highlight,
+                            isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
+                        ) {
+                            scope.launch(Dispatchers.IO) {
+                                MediaController.prepare(music, songs, queueIndex = discStart + index)
                             }
                         }
-
-                        key(index) {
-                            val isLastInDisc = index == discSongs.size - 1
-                            val isLastOverall = disc == album.lastDisc && isLastInDisc
-                            if (!isLastOverall) {
-                                Spacer(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 54.dp, end = 20.dp)
-                                        .alpha(0.25f)
-                                        .height(0.5.dp)
-                                        .background(LocalContentColor.current)
-                                )
-                            }
+                        if (disc != album.lastDisc || index != discSongs.lastIndex) {
+                            val ink = LocalContentColor.current
+                            Spacer(
+                                Modifier.fillMaxWidth().padding(start = 54.dp, end = 20.dp)
+                                    .height(0.5.dp).background(ink.copy(alpha = ink.alpha * 0.25f))
+                            )
                         }
                     }
                 }
@@ -344,20 +334,16 @@ private fun AlbumSongsItem(
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            contentAlignment = Alignment.TopCenter, modifier = Modifier
-                .width(24.dp)
-                .fillMaxHeight()
-        ) {
-            Text(
-                text = "${music.trackNumber?:"-"}",
-                fontSize = 16.sp,
-                modifier = Modifier.alpha(0.4f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (isPlaying) highlightColor else normalColor
-            )
-        }
+        val numberColor = if (isPlaying) highlightColor else normalColor
+        Text(
+            text = music.trackNumber?.toString() ?: "-",
+            fontSize = 16.sp,
+            modifier = Modifier.width(24.dp),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = numberColor.copy(alpha = numberColor.alpha * 0.4f)
+        )
         Spacer(modifier = Modifier.width(10.dp))
 
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {

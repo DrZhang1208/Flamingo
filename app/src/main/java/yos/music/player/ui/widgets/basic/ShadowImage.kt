@@ -1,7 +1,11 @@
 package yos.music.player.ui.widgets.basic
 
+import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.Shader
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -10,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -114,18 +119,19 @@ internal fun cachedAlbumThumbnail(context: android.content.Context, uri: Uri) =
     context.imageLoader.memoryCache?.get(MemoryCache.Key(artworkCacheKey(uri, ImageQuality.HIGH)))
         ?.bitmap?.takeUnless { it.isRecycled }
 
-/** Reuse the exact LOW thumbnail key without starting any remote requests. */
-internal suspend fun prefetchSongThumbnail(context: android.content.Context, uri: android.net.Uri) {
+/** Warm just the requested thumbnail size. Never fetch network or full-size artwork here. */
+internal suspend fun prefetchLibraryThumbnail(context: android.content.Context, uri: Uri, quality: ImageQuality) {
+    if (quality == ImageQuality.RAW) return
     if (uri.scheme != "content" && uri.scheme != "file") return
     val loader = context.imageLoader
-    val key = artworkCacheKey(uri, ImageQuality.LOW)
+    val key = artworkCacheKey(uri, quality)
     if (loader.memoryCache?.get(MemoryCache.Key(key)) != null) return
     loader.execute(
         ImageRequest.Builder(context)
             .data(uri)
             .memoryCacheKey(key)
-            .size(getSizeFromQuality(ImageQuality.LOW))
-            .precision(Precision.INEXACT)
+            .size(getSizeFromQuality(quality))
+            .apply { if (quality == ImageQuality.LOW) precision(Precision.INEXACT) }
             .scale(coil.size.Scale.FILL)
             .allowHardware(true)
             .networkCachePolicy(CachePolicy.DISABLED)
@@ -151,16 +157,41 @@ fun ShadowImageWithCache(
     // Local thumbnails are prefetched with this exact size and key. A warm row
     // can paint the bitmap immediately, without a new request or crossfade.
     val thumbnail = remember(context, url, imageQuality) {
-        if (imageQuality == ImageQuality.LOW && url is Uri &&
+        if (imageQuality != ImageQuality.RAW && url is Uri &&
             (url.scheme == "file" || url.scheme == "content")
         ) {
             context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap
-                ?.takeUnless { it.isRecycled }?.asImageBitmap()
+                ?.takeUnless { it.isRecycled }
         } else null
     }
-    val coverModifier = modifier
+    val square = modifier
         .fillMaxWidth()
         .aspectRatio(1f)
+    if (thumbnail != null && shadowAlpha == 0f && contentDescription == null) {
+        // Decorative library thumbnails have a fixed square layout. Fill the smooth
+        // outline directly instead of clipping a separate image layer on every replay.
+        Spacer(square.drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val scale = maxOf(size.width / thumbnail.width, size.height / thumbnail.height)
+            val shader = BitmapShader(thumbnail, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            shader.setLocalMatrix(Matrix().apply {
+                setScale(scale, scale)
+                postTranslate(
+                    (size.width - thumbnail.width * scale) * 0.5f,
+                    (size.height - thumbnail.height * scale) * 0.5f
+                )
+            })
+            val brush = ShaderBrush(shader)
+            val stroke = Stroke(width = 0.5.dp.toPx())
+            val border = Color.Gray.copy(alpha = 0.14f)
+            onDrawBehind {
+                drawOutline(outline, brush)
+                drawOutline(outline, border, style = stroke)
+            }
+        })
+        return@YosWrapper
+    }
+    val coverModifier = square
         .dropShadow(shape, shadowAlpha, shadowType, shadowOverlay)
         .graphicsLayer {
             clip = true
@@ -188,7 +219,7 @@ fun ShadowImageWithCache(
         )
     } else if (thumbnail != null) {
         Image(
-            bitmap = thumbnail,
+            bitmap = thumbnail.asImageBitmap(),
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = coverModifier

@@ -59,7 +59,8 @@ import yos.music.player.ui.pages.library.playlists.rememberPlaylistCover
 import yos.music.player.ui.toUI
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
-import yos.music.player.ui.widgets.basic.prefetchSongThumbnail
+import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.SearchTextField
@@ -367,7 +368,7 @@ private fun PrefetchSongCovers(
                     if (visibleRange() != visible) break
                     val index = if (backward) visible.first - distance else visible.last + distance
                     val thumb = songs.getOrNull(index)?.thumb ?: continue
-                    prefetchSongThumbnail(context, thumb)
+                    prefetchLibraryThumbnail(context, thumb, ImageQuality.LOW)
                 }
             }
         }

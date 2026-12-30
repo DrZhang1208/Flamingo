@@ -37,7 +37,7 @@ internal class SharedBackdropFrost(
         } else if (pane.blur != radius || opacity != 1f) return null
         val px = radius * scope.density
         if (px < 14f) return null
-        val div = frostDivisor(px).coerceAtMost(4)
+        val div = frostDivisor(px)
         val full = source.sourceSize
         // Keep a stable bottom band during expansion, including the filter halo.
         // Use a local capture above it, e.g. in landscape or during a long drag.

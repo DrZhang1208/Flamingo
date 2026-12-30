@@ -2175,9 +2175,10 @@ private class LiquidGlassProgressiveBlurNode(
     ) {
         val w = ceil(size.width).toInt().coerceAtLeast(1)
         val h = ceil(size.height).toInt().coerceAtLeast(1)
-        // At high density the four shader passes can use a smaller strip
-        // while retaining at least eight texels at the maximum blur radius.
-        val divisor = if (maxBlurDp * density >= 32f) 4 else 2
+        // Match the mip threshold used by the other glass filters. Use the
+        // maximum sigma so the strip does not resize during a scroll.
+        val divisor = computeBlurDownscaleDivisor(maxBlurDp * density, maxDivisor = 4)
+            .coerceAtLeast(2)
         val sw = stripExtent(w, divisor)
         val sh = stripExtent(h, divisor)
 
