@@ -50,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -123,7 +122,6 @@ internal fun rememberAlbumCommands(songs: List<YosMediaItem>): AlbumCommands {
 @Composable
 internal fun AlbumActions(
     commands: AlbumCommands,
-    collapse: () -> Float,
     foreground: Color,
     surface: Color,
     modifier: Modifier = Modifier
@@ -158,14 +156,12 @@ internal fun AlbumActions(
         }
         key(LibraryRef(songs)) { AlbumDownloadButton(songs, foreground, secondary, commands.download) }
     }) { children, constraints ->
-        // Only remeasure the controls on scroll. Their touch targets follow the visible shapes.
-        val t = collapse().coerceIn(0f, 1f)
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val span = minOf(width, 316.dp.roundToPx())
-        val gap = minOf(lerp(16.dp.roundToPx(), 8.dp.roundToPx(), t), span / 8)
-        val diameter = minOf(lerp(52.dp.roundToPx(), 44.dp.roundToPx(), t), (span - gap * 2) / 3, height)
-        val center = lerp(span - (diameter + gap) * 2, diameter, t)
+        val gap = minOf(16.dp.roundToPx(), span / 8)
+        val diameter = minOf(52.dp.roundToPx(), (span - gap * 2) / 3, height)
+        val center = span - (diameter + gap) * 2
         val circle = Constraints.fixed(diameter, diameter)
         val shuffle = children[0].measure(circle)
         val play = children[1].measure(Constraints.fixed(center, diameter))
@@ -221,20 +217,17 @@ private fun AlbumPlayLabel(playing: Boolean, buffering: Boolean, label: String, 
         }
         Text(label, color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }) { children, constraints ->
-        // Keep the label's intrinsic width while fading it, even at large system font scales.
+        // Only fall back to the icon alone if the label cannot fit at this font scale.
         val icon = children[0].measure(Constraints())
         val text = children[1].measure(Constraints())
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val labelWidth = text.width + 4.dp.roundToPx()
-        val extra = width - 44.dp.roundToPx()
-        val alpha = ((extra - labelWidth) / 36.dp.toPx()).coerceIn(0f, 1f)
+        val showLabel = icon.width + labelWidth + 16.dp.roundToPx() <= width && text.height <= height
         layout(width, height) {
-            val x = (width - icon.width - (labelWidth * alpha).toInt()) / 2
+            val x = (width - icon.width - if (showLabel) labelWidth else 0) / 2
             icon.placeRelative(x, (height - icon.height) / 2)
-            text.placeRelativeWithLayer(x + icon.width + 4.dp.roundToPx(), (height - text.height) / 2) {
-                this.alpha = alpha
-            }
+            if (showLabel) text.placeRelative(x + icon.width + 4.dp.roundToPx(), (height - text.height) / 2)
         }
     }
 }

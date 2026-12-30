@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.Download
@@ -27,8 +26,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -50,6 +47,9 @@ import yos.music.player.ui.widgets.basic.FloatingPopupMenu
 import yos.music.player.ui.widgets.basic.captureAnchorBounds
 
 internal val AlbumBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+internal fun albumTopBlurAlpha(scrollPx: Int, heightPx: Float): Float =
+    dockEase(scrollPx / heightPx.coerceAtLeast(1f))
 
 @Composable
 internal fun AlbumScreen(
@@ -80,7 +80,6 @@ internal fun AlbumScreen(
     val accent = MaterialTheme.colorScheme.primary
     val highlight = remember(surface, accent) { surface.albumHighlight(accent) }
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val range = with(density) { 116.dp.toPx() }
     val statusIcons = LocalDarkStatusIcons.current
     val navigationIcons = LocalDarkNavigationIcons.current
     // On a rotated phone the system keys may be over the library rail instead.
@@ -114,12 +113,6 @@ internal fun AlbumScreen(
     val blur = AlbumBlurSupported && effects
     val topHeight = statusInset + 68.dp
     val commands = rememberAlbumCommands(songs)
-    val actions = remember(state) {
-        derivedStateOf { state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "albumActions" } }
-    }
-    val fold = remember(actions, range) {
-        derivedStateOf { actions.value?.let { dockEase(1f - it.offset / range) } ?: 0f }
-    }
     val backdrop = rememberLiquidGlassBackdropState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     CompositionLocalProvider(LocalContentColor provides ink) {
@@ -141,28 +134,18 @@ internal fun AlbumScreen(
                     AlbumHero(albumName, songs.first(), cover, year, surface, sample?.colors, blur, coverModifier)
                 }
                 item("albumActions") {
-                    Column(Modifier.fillMaxWidth().clipToBounds()) {
-                        Spacer(Modifier.height(maxOf(16.dp, statusInset)))
-                        AlbumActions(commands, { fold.value }, ink, surface, Modifier.offset {
-                            // Clear the top bar as the first track reaches it, even
-                            // on a single where the list stops at that point.
-                            val row = actions.value ?: return@offset IntOffset.Zero
-                            val trackTop = row.offset + row.size
-                            val exit = dockEase(1f - (trackTop - topHeight.toPx()) / 56.dp.toPx())
-                            IntOffset(0, -((topHeight - 24.dp).toPx() * exit).toInt())
-                        })
-                        Spacer(Modifier.height(24.dp))
-                    }
+                    AlbumActions(
+                        commands, ink, surface,
+                        Modifier.padding(top = maxOf(16.dp, statusInset), bottom = 24.dp)
+                    )
                 }
                 content(highlight)
-                item("albumTail") { AlbumScrollTail(state, topHeight) }
             }
-            val opacity = remember(wide, state, density) {
-                val reveal = with(density) { 36.dp.toPx() }
+            val opacity = remember(state, density, topHeight) {
+                val reveal = with(density) { topHeight.toPx() }
                 derivedStateOf {
-                    // A landscape cover is an inset thumbnail, clear at rest.
-                    if (wide && state.firstVisibleItemIndex == 0)
-                        dockEase(state.firstVisibleItemScrollOffset / reveal) else 1f
+                    if (state.firstVisibleItemIndex == 0)
+                        albumTopBlurAlpha(state.firstVisibleItemScrollOffset, reveal) else 1f
                 }
             }
             val showBlur by remember(opacity) { derivedStateOf { opacity.value > 0f } }
@@ -191,27 +174,6 @@ internal fun AlbumScreen(
             )
         }
     }
-}
-
-/** Allow short track lists to reach the toolbar. Relative offsets exclude
- * scroll position, so the spacer stays the same size throughout the drag. */
-@Composable
-private fun AlbumScrollTail(state: LazyListState, topHeight: Dp) {
-    val density = LocalDensity.current
-    val extra by remember(state, topHeight, density) {
-        derivedStateOf {
-            val info = state.layoutInfo
-            val tail = info.visibleItemsInfo.lastOrNull()
-            val row = info.visibleItemsInfo.firstOrNull { it.key == "albumActions" }
-            if (tail?.key != "albumTail" || row == null) return@derivedStateOf 0.dp
-            val tracksHeight = tail.offset - (row.offset + row.size)
-            with(density) {
-                val available = info.viewportSize.height - info.afterContentPadding - topHeight.roundToPx()
-                (available - tracksHeight).coerceAtLeast(0).toDp()
-            }
-        }
-    }
-    Spacer(Modifier.height(extra))
 }
 
 @Composable

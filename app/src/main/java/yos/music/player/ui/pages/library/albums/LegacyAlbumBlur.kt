@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.Dp
+import kotlin.math.roundToInt
 
 /** Pre-RenderEffect fallback. The artwork moves with the item and only the mask follows the viewport. */
 internal fun Modifier.legacyAlbumBlur(sample: Bitmap?, scroll: () -> Int, topHeight: Dp): Modifier {
@@ -38,8 +39,10 @@ internal fun Modifier.legacyAlbumBlur(sample: Bitmap?, scroll: () -> Int, topHei
         }
         onDrawWithContent {
             drawContent()
-            val y = scroll().coerceAtLeast(0).toFloat()
-            if (y >= size.height) return@onDrawWithContent
+            val offset = scroll()
+            if (offset <= 0 || offset >= size.height) return@onDrawWithContent
+            filter.alpha = (255 * albumTopBlurAlpha(offset, height)).roundToInt()
+            val y = offset.toFloat()
             val bottom = minOf(y + height, size.height)
             val canvas = drawContext.canvas.nativeCanvas
             val save = canvas.save()
