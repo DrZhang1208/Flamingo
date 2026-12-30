@@ -4,7 +4,6 @@ import android.graphics.ComposeShader
 import android.graphics.PorterDuff
 import android.net.Uri
 import android.os.Build
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -18,7 +17,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,9 +28,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import yos.music.liquidglass.LiquidGlassBlurDirection
 import yos.music.liquidglass.liquidGlassProgressiveBlur
 import yos.music.liquidglass.liquidGlassSource
@@ -51,7 +55,8 @@ import yos.music.player.data.libraries.displayArtists
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImage
-import yos.music.player.ui.widgets.rememberNowPlayingArtwork
+import yos.music.player.ui.widgets.nowPlayingArtworkRequest
+import yos.music.player.ui.widgets.nowPlayingArtworkWidth
 
 internal val AlbumCoverLimit = 540.dp
 
@@ -117,7 +122,7 @@ private fun Modifier.albumCoverSize(): Modifier = fillMaxWidth().layout { measur
 /** Match normal scroll exactly. Elastic travel belongs only to the foreground list. */
 @Composable
 internal fun AlbumBackdrop(
-    state: LazyListState, cover: Uri?, surface: Color, colors: AlbumColors?,
+    state: LazyListState, cover: Uri?, surface: Color, sample: AlbumSample?,
     blur: Boolean, coverModifier: Modifier
 ) {
     // Keep the cover painter and its blur layers alive across the first-item boundary.
@@ -125,6 +130,7 @@ internal fun AlbumBackdrop(
     val heroHeight = remember(state) {
         derivedStateOf { state.layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.index == 0 }?.size ?: 0 }
     }
+    val colors = sample?.colors
     val edge = remember(colors, surface) {
         // Before API 28 a ComposeShader cannot combine two linear gradients.
         if (colors == null || Build.VERSION.SDK_INT < 28) null
@@ -138,7 +144,7 @@ internal fun AlbumBackdrop(
                 translationY = if (visible) -state.firstVisibleItemScrollOffset.toFloat() else -size.height
             }
     ) {
-        AlbumCover(cover, surface, edge, blur, coverModifier)
+        AlbumCover(cover, sample, surface, edge, blur, coverModifier)
         if (edge != null) {
             Spacer(Modifier.fillMaxWidth().layout { measurable, constraints ->
                 val coverHeight = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx())
@@ -164,16 +170,24 @@ internal fun AlbumBackdrop(
 
 @Composable
 private fun AlbumCover(
-    thumb: Uri?, surface: Color, edge: List<Color>?, blur: Boolean, modifier: Modifier
+    thumb: Uri?, sample: AlbumSample?, surface: Color, edge: List<Color>?, blur: Boolean, modifier: Modifier
 ) {
     val artwork = rememberLiquidGlassBackdropState()
+    val context = LocalContext.current
+    val request = remember(context, thumb) {
+        nowPlayingArtworkRequest(context, thumb, nowPlayingArtworkWidth(context))
+    }
+    val preview = remember(sample) {
+        sample?.preview?.get()?.takeUnless { it.isRecycled }?.let { BitmapPainter(it.asImageBitmap()) }
+    } ?: painterResource(R.drawable.placeholder_music_default_artwork)
     // The cover, its progressive blur and colour wash move as one. Reuse
     // their composite when scrolling or sampling the top glass buttons.
     val composite = if (blur) Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
         else Modifier
     Box(Modifier.albumCoverSize().then(composite)) {
-        Image(
-            painter = key(thumb) { rememberNowPlayingArtwork(thumb) },
+        AsyncImage(
+            model = request, placeholder = preview, error = preview,
+            contentScale = ContentScale.Crop,
             contentDescription = null,
             modifier = Modifier.matchParentSize().then(modifier)
                 .liquidGlassSource(artwork, enabled = blur, backgroundColor = surface)

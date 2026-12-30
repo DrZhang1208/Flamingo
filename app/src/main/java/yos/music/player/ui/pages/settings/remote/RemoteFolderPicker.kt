@@ -132,7 +132,7 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
     val sourceLabel = if (config.type == yos.music.player.data.remote.ServerType.SMB) "SMB" else "WebDAV"
 
     SettingBackground {
-        Title(title = folderName.ifEmpty { config.label }, onBack = { goToParent() }) {
+        Title(title = folderName, showLargeTitle = false, onBack = { goToParent() }) {
             item("mount_btn") {
                 RoundColumn {
                     Row(

@@ -1,34 +1,40 @@
 package yos.music.player.ui.pages.library.albums
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.util.LruCache
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
+import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalContext
 import coil.imageLoader
 import coil.request.ImageRequest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import yos.music.player.ui.widgets.basic.cachedAlbumThumbnail
+import yos.music.player.ui.widgets.effects.BackgroundAssetStore
 import yos.music.player.ui.widgets.effects.ARTWORK_TEXTURE_SIZE
+import java.lang.ref.WeakReference
 import kotlin.math.hypot
 
 private const val SAMPLE_SIZE = 24
 
 // Cache both palettes so changing theme never requires reading the cover again.
-private val albumSamples = LruCache<Uri, AlbumSample>(96)
+private val albumSamples = BackgroundAssetStore<AlbumSample>(
+    96, CoroutineScope(Dispatchers.Default + SupervisorJob())
+)
 
-internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?) {
+internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?, preview: Bitmap? = null) {
+    // Coil owns the thumbnail. The palette cache must not pin 96 cover bitmaps.
+    val preview = WeakReference(preview)
     val colors = albumColors(pixels)
 
     // A small band on either side is where Android draws the clock and icons.
@@ -148,36 +154,34 @@ internal fun albumColors(pixels: IntArray): AlbumColors {
     )
 }
 
-@Composable
-internal fun rememberAlbumSample(uri: Uri?): AlbumSample? {
-    if (uri == null) return null
-    val context = LocalContext.current.applicationContext
-    val result by key(uri) {
-        produceState<AlbumSample?>(albumSamples.get(uri)) {
-            if (value != null) return@produceState
-            value = withContext(Dispatchers.Default) {
-                // Same software thumbnail as the playback texture. WebDAV scans
-                // supply a cached cover URI, never request the audio file here.
+/** A tap and the incoming page can share a single conversion of the same artwork. */
+internal suspend fun loadAlbumSample(context: Context, uri: Uri): AlbumSample? =
+    albumSamples.getOrLoad(uri.toString()) {
+        val tile = cachedAlbumThumbnail(context, uri)
+        val image = when {
+            tile == null -> {
+                // Other entry points (search, song menu) may never have drawn a tile.
+                // Match the small software texture used by the player.
                 val request = ImageRequest.Builder(context).data(uri)
                     .size(ARTWORK_TEXTURE_SIZE).allowHardware(false).build()
-                val drawable = context.imageLoader.execute(request).drawable as? BitmapDrawable
-                    ?: return@withContext null
-                // The cover painter centre-crops even non-square embedded covers.
-                val image = drawable.bitmap
-                val side = minOf(image.width, image.height)
-                val x = (image.width - side) / 2
-                val y = (image.height - side) / 2
-                val sample = Bitmap.createBitmap(SAMPLE_SIZE, SAMPLE_SIZE, Bitmap.Config.ARGB_8888)
-                Canvas(sample).drawBitmap(
-                    image, Rect(x, y, x + side, y + side), Rect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE),
-                    Paint(Paint.FILTER_BITMAP_FLAG)
-                )
-                val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
-                sample.getPixels(pixels, 0, SAMPLE_SIZE, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
-                AlbumSample(pixels, if (AlbumBlurSupported) null else sample)
-                    .also { albumSamples.put(uri, it) }
+                (context.imageLoader.execute(request).drawable as? BitmapDrawable)?.bitmap
             }
-        }
+            Build.VERSION.SDK_INT >= 26 && tile.config == Bitmap.Config.HARDWARE ->
+                tile.copy(Bitmap.Config.ARGB_8888, false)
+            else -> tile
+        } ?: return@getOrLoad null
+        currentCoroutineContext().ensureActive()
+
+        // The cover painter centre-crops even non-square embedded covers.
+        val side = minOf(image.width, image.height)
+        val x = (image.width - side) / 2
+        val y = (image.height - side) / 2
+        val sample = Bitmap.createBitmap(SAMPLE_SIZE, SAMPLE_SIZE, Bitmap.Config.ARGB_8888)
+        Canvas(sample).drawBitmap(
+            image, Rect(x, y, x + side, y + side), Rect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE),
+            Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+        val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
+        sample.getPixels(pixels, 0, SAMPLE_SIZE, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
+        AlbumSample(pixels, if (AlbumBlurSupported) null else sample, tile ?: image)
     }
-    return result
-}

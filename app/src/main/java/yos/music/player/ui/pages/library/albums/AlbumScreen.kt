@@ -62,6 +62,7 @@ internal fun AlbumScreen(
     cover: Uri?,
     year: Int?,
     navController: NavController,
+    sample: AlbumSample?,
     barColors: AlbumBarColors,
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -71,7 +72,6 @@ internal fun AlbumScreen(
     val wide = isLandscape()
     val safeEnd = LocalLandscapeEndInset.current
     val dark = isFlamingoInDarkMode()
-    val sample = rememberAlbumSample(cover)
     val targetSurface = if (dark) sample?.colors?.dark ?: Color(0xFF101014)
         else sample?.colors?.light ?: Color(0xFFF8F7F9)
     val surface by key(dark) {
@@ -145,7 +145,7 @@ internal fun AlbumScreen(
                             if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset else Int.MAX_VALUE
                         }, topHeight)
                     } else Modifier
-                    AlbumBackdrop(state, cover, surface, sample?.colors, blur, coverModifier)
+                    AlbumBackdrop(state, cover, surface, sample, blur, coverModifier)
                 }
                 LazyColumn(
                     state = state,

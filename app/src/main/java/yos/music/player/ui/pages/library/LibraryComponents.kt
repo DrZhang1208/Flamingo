@@ -14,11 +14,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.disabled
@@ -27,10 +29,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.displayArtists
+import yos.music.player.ui.pages.library.albums.loadAlbumSample
 import yos.music.player.ui.pages.musicPress
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.widgets.basic.ImageQuality
@@ -74,7 +78,13 @@ internal fun LibraryAlbumTile(
         (track?.albumArtists?.takeIf { it.isNotBlank() } ?: track?.artists)
             ?.displayArtists()?.takeIf { it.isNotBlank() } ?: defaultArtistsName
     }
-    Column(modifier.musicPress(onClick)) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    Column(modifier.musicPress {
+        // Start only on selection. Flinging through the grid does no palette work.
+        track?.thumb?.let { uri -> scope.launch { loadAlbumSample(context, uri) } }
+        onClick()
+    }) {
         ShadowImageWithCache(
             dataLambda = { track?.thumb }, contentDescription = null,
             cornerRadius = 12.dp, shadowAlpha = 0f, imageQuality = ImageQuality.HIGH

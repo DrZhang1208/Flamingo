@@ -109,6 +109,11 @@ fun ShadowImage(
 
 private fun artworkCacheKey(data: Any?, quality: ImageQuality) = "${data}_${quality.name}"
 
+/** Only reuse the exact tile bitmap. A cache miss must not start another image request. */
+internal fun cachedAlbumThumbnail(context: android.content.Context, uri: Uri) =
+    context.imageLoader.memoryCache?.get(MemoryCache.Key(artworkCacheKey(uri, ImageQuality.HIGH)))
+        ?.bitmap?.takeUnless { it.isRecycled }
+
 /** Reuse the exact LOW thumbnail key without starting any remote requests. */
 internal suspend fun prefetchSongThumbnail(context: android.content.Context, uri: android.net.Uri) {
     if (uri.scheme != "content" && uri.scheme != "file") return

@@ -49,6 +49,8 @@ import coil.request.ImageRequest
 import yos.music.player.ui.UI
 import yos.music.player.ui.toUI
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
@@ -84,6 +86,25 @@ private class AlbumDetail(tracks: List<YosMediaItem>) {
     val minutes = songs.sumOf { it.duration } / 60000
 }
 
+private class AlbumPage(val detail: AlbumDetail, val sample: AlbumSample?)
+
+// Publish the controls and their colours together during the first part of the slide.
+// A slow content provider must not hold up navigation or cause a second decode.
+internal suspend fun awaitAlbumSample(
+    onSlowCover: () -> Unit,
+    load: suspend () -> AlbumSample?
+): AlbumSample? = coroutineScope {
+    val fallback = launch {
+        delay(80)
+        onSlowCover()
+    }
+    try {
+        load()
+    } finally {
+        fallback.cancel()
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AlbumInfo(
@@ -104,9 +125,10 @@ fun AlbumInfo(
         val albumName = paneAlbumName ?: rememberSaveable { LibraryObject.getTargetAlbumName() }
         val library = MusicLibrary.songs
         val source = LibraryRef(library)
-        val detail by key(albumName) {
-            produceState<AlbumDetail?>(null, source) {
-                value = withContext(Dispatchers.Default) {
+        val context = LocalContext.current.applicationContext
+        val page by key(albumName) {
+            produceState<AlbumPage?>(null, source) {
+                val detail = withContext(Dispatchers.Default) {
                     val index = LibraryIndexCache.peekAlbums(library)
                     val tracks = when {
                         albumName.isEmpty() -> emptyList()
@@ -115,12 +137,17 @@ fun AlbumInfo(
                     }
                     AlbumDetail(tracks)
                 }
+                val sample = detail.cover?.let { uri ->
+                    awaitAlbumSample(onSlowCover = {
+                        if (value == null) value = AlbumPage(detail, null)
+                    }) { loadAlbumSample(context, uri) }
+                }
+                value = AlbumPage(detail, sample)
             }
         }
-        val album = detail
-        if (album == null) {
-            Title(title = albumName, onBack = onBack, showLargeTitle = false) {}
-        } else if (album.songs.isEmpty()) {
+        val current = page ?: return@Box
+        val album = current.detail
+        if (album.songs.isEmpty()) {
             val message = stringResource(id = R.string.tip_no_album_info)
             Title(
                 title = stringResource(id = R.string.page_library_album_info_title), onBack = onBack
@@ -174,6 +201,7 @@ fun AlbumInfo(
             }
             AlbumScreen(
                 albumName, songs, album.cover, album.year, navController,
+                sample = current.sample,
                 barColors = barColors,
                 onBack = onBack ?: { navController.popBackStack(); Unit },
                 onOpenArtist = ::openArtist
