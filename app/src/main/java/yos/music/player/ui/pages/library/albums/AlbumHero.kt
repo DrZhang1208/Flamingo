@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
@@ -44,6 +47,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlin.math.roundToInt
 import yos.music.liquidglass.LiquidGlassBlurDirection
 import yos.music.liquidglass.liquidGlassProgressiveBlur
 import yos.music.liquidglass.liquidGlassSource
@@ -59,6 +63,22 @@ import yos.music.player.ui.widgets.nowPlayingArtworkRequest
 import yos.music.player.ui.widgets.nowPlayingArtworkWidth
 
 internal val AlbumCoverLimit = 540.dp
+
+// The extra height belongs to the backdrop only. The title stays 10dp below the square.
+internal const val AlbumBleed = 0.10f
+internal const val AlbumFadeHeight = 0.32f
+internal const val AlbumBlurHeight = 0.29f
+
+internal fun albumBackdropHeight(side: Int, extend: Boolean) =
+    if (extend) side + (side * AlbumBleed).roundToInt() else side
+
+// A quintic curve flattens at both ends, including the join with the title background.
+internal fun albumFade(t: Float): Float {
+    val x = t.coerceIn(0f, 1f)
+    return x * x * x * (10f + x * (6f * x - 15f))
+}
+
+private val fadeAlphas = List(25) { albumFade(it / 24f) }
 
 @Composable
 internal fun AlbumHero(
@@ -113,8 +133,9 @@ internal fun AlbumHero(
     }
 }
 
-private fun Modifier.albumCoverSize(): Modifier = fillMaxWidth().layout { measurable, constraints ->
-    val height = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx(), constraints.maxHeight)
+private fun Modifier.albumCoverSize(extend: Boolean = false): Modifier = fillMaxWidth().layout { measurable, constraints ->
+    val side = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx())
+    val height = minOf(albumBackdropHeight(side, extend), constraints.maxHeight)
     val image = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
     layout(image.width, image.height) { image.place(0, 0) }
 }
@@ -123,7 +144,7 @@ private fun Modifier.albumCoverSize(): Modifier = fillMaxWidth().layout { measur
 @Composable
 internal fun AlbumBackdrop(
     state: LazyListState, cover: Uri?, surface: Color, sample: AlbumSample?,
-    blur: Boolean, coverModifier: Modifier
+    extend: Boolean, coverModifier: Modifier
 ) {
     // Keep the cover painter and its blur layers alive across the first-item boundary.
     // Match the actual title block, including wrapped titles and system font scaling.
@@ -144,21 +165,16 @@ internal fun AlbumBackdrop(
                 translationY = if (visible) -state.firstVisibleItemScrollOffset.toFloat() else -size.height
             }
     ) {
-        AlbumCover(cover, sample, surface, edge, blur, coverModifier)
+        AlbumCover(cover, sample, surface, edge, extend, coverModifier)
         if (edge != null) {
             Spacer(Modifier.fillMaxWidth().layout { measurable, constraints ->
                 val coverHeight = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx())
-                val height = (heroHeight.value - coverHeight).coerceAtLeast(0)
+                val height = (heroHeight.value - albumBackdropHeight(coverHeight, extend)).coerceAtLeast(0)
                 val strip = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
                 layout(strip.width, strip.height) { strip.place(0, 0) }
             }.drawWithCache {
                 val band = Brush.horizontalGradient(edge)
-                val fade = Brush.verticalGradient(
-                    0f to surface.copy(alpha = 0f),
-                    0.52f to surface.copy(alpha = 0.68f),
-                    0.82f to surface.copy(alpha = 0.94f),
-                    1f to surface
-                )
+                val fade = Brush.verticalGradient(fadeAlphas.map { surface.copy(alpha = it) })
                 onDrawBehind {
                     drawRect(band)
                     drawRect(fade)
@@ -168,9 +184,24 @@ internal fun AlbumBackdrop(
     }
 }
 
+// Extend just the last few rows into the blur, so the filter sees artwork across
+// the join without reflecting recognisable text or changing the original crop.
+private fun Modifier.extendAlbumEdge() = drawWithContent {
+    drawContent()
+    val bottom = size.height
+    val end = albumBackdropHeight(bottom.roundToInt(), extend = true).toFloat()
+    if (end > bottom) {
+        clipRect(top = bottom, bottom = end) {
+            scale(1f, -(end - bottom) / 3.dp.toPx(), Offset(0f, bottom)) {
+                this@drawWithContent.drawContent()
+            }
+        }
+    }
+}
+
 @Composable
 private fun AlbumCover(
-    thumb: Uri?, sample: AlbumSample?, surface: Color, edge: List<Color>?, blur: Boolean, modifier: Modifier
+    thumb: Uri?, sample: AlbumSample?, surface: Color, edge: List<Color>?, extend: Boolean, modifier: Modifier
 ) {
     val artwork = rememberLiquidGlassBackdropState()
     val context = LocalContext.current
@@ -182,40 +213,43 @@ private fun AlbumCover(
     } ?: painterResource(R.drawable.placeholder_music_default_artwork)
     // The cover, its progressive blur and colour wash move as one. Reuse
     // their composite when scrolling or sampling the top glass buttons.
+    val blur = extend && AlbumBlurSupported
     val composite = if (blur) Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
         else Modifier
-    Box(Modifier.albumCoverSize().then(composite)) {
-        AsyncImage(
-            model = request, placeholder = preview, error = preview,
-            contentScale = ContentScale.Crop,
-            contentDescription = null,
-            modifier = Modifier.matchParentSize().then(modifier)
-                .liquidGlassSource(artwork, enabled = blur, backgroundColor = surface)
-        )
+    val end = if (extend) 1f + AlbumBleed else 1f
+    Box(Modifier.albumCoverSize(extend).then(composite)) {
+        Box(Modifier.matchParentSize().liquidGlassSource(artwork, enabled = blur, backgroundColor = surface)) {
+            AsyncImage(
+                model = request, placeholder = preview, error = preview,
+                contentScale = ContentScale.Crop,
+                contentDescription = null,
+                modifier = Modifier.albumCoverSize().then(modifier)
+                    .then(if (blur) Modifier.extendAlbumEdge() else Modifier)
+            )
+        }
         // The artwork and its bottom strip share the same background layer.
         // Neither the text nor the controls can bleed back into the cover.
         if (blur) {
             Spacer(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.36f)
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(AlbumBlurHeight / end)
                     .clipToBounds()
                     .liquidGlassProgressiveBlur(
                         backdrop = artwork,
                         maxBlurDp = 16f,
-                        curveExponent = 1.22f,
+                        curveExponent = 1.55f,
                         direction = LiquidGlassBlurDirection.BOTTOM_TO_TOP,
                         enabledOverride = true
                     )
             )
         }
-        // Widen the colour blend independently of the more expensive blur.
+        // Start the tint very gently. Without a blur layer it must finish inside the image.
         Spacer(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.52f)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .fillMaxHeight(AlbumFadeHeight / end)
                 .drawWithCache {
                     val fade = LinearGradientShader(
                         from = Offset.Zero, to = Offset(0f, size.height),
-                        colors = listOf(0f, 0.025f, 0.13f, 0.4f, 0.76f, 0.95f, 1f)
-                            .map { surface.copy(alpha = it) },
-                        colorStops = listOf(0f, 0.12f, 0.26f, 0.46f, 0.70f, 0.88f, 1f)
+                        colors = fadeAlphas.map { surface.copy(alpha = it) }
                     )
                     val tint = ShaderBrush(if (edge == null) fade else {
                         val band = LinearGradientShader(Offset.Zero, Offset(size.width, 0f), edge)

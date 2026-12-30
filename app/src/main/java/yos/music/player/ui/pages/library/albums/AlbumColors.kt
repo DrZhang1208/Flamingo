@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import coil.imageLoader
@@ -55,8 +56,9 @@ internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?, preview: Bitma
         return color.red * 0.213f + color.green * 0.715f + color.blue * 0.072f
     }
 
-    fun iconBand(fraction: Float): Int? {
-        if (fraction >= 0.81f) return null // The page colour dominates the blend here.
+    fun iconBand(fraction: Float, extended: Boolean = true): Int? {
+        val end = if (extended) 1f + AlbumBleed else 1f
+        if (fraction >= end - AlbumFadeHeight / 2f) return null
         return (fraction * edges.size).toInt().coerceIn(edges.indices)
     }
 
@@ -81,9 +83,12 @@ private fun Color.hasContrastWith(other: Color): Boolean {
 // the title. Both sides of the cover/title seam use the same adjusted stops.
 internal fun Color.albumEdge(zone: Color): Color {
     val ink = albumInk()
+    // At the first title line up to 12% of the blurred picture still shows.
+    // Check even the least favourable case (white behind white text, or black behind black).
+    val residual = ink.copy(alpha = 0.12f)
     val band = lerp(this, zone, 0.26f)
-    if (band.hasContrastWith(ink)) return band
-    return lerp(this, zone, 0.13f).takeIf { it.hasContrastWith(ink) } ?: this
+    if (residual.compositeOver(band).hasContrastWith(ink)) return band
+    return lerp(this, zone, 0.13f).takeIf { residual.compositeOver(it).hasContrastWith(ink) } ?: this
 }
 
 internal fun Color.albumHighlight(accent: Color): Color {

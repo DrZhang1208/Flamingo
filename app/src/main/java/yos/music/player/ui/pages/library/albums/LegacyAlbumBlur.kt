@@ -1,8 +1,11 @@
 package yos.music.player.ui.pages.library.albums
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Color
+import android.graphics.ComposeShader
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -29,6 +32,22 @@ internal fun Modifier.legacyAlbumBlur(sample: Bitmap?, scroll: () -> Int, topHei
         val left = (size.width - side) / 2f
         val top = (size.height - side) / 2f
         val destination = RectF(left, top, left + side, top + side)
+        // Clamp the existing thumbnail past its last row. A bitmap and a linear
+        // gradient can share one ComposeShader even before API 28.
+        val end = albumBackdropHeight(size.height.roundToInt(), extend = true).toFloat()
+        val start = end - size.height * AlbumBlurHeight
+        val texture = BitmapShader(blurred, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(Matrix().apply {
+                setRectToRect(RectF(0f, 0f, blurred.width.toFloat(), blurred.height.toFloat()),
+                    destination, Matrix.ScaleToFit.FILL)
+            })
+        }
+        val edge = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            val ramp = LinearGradient(0f, start, 0f, size.height,
+                intArrayOf(Color.TRANSPARENT, 0x18000000, 0xAE000000.toInt(), Color.BLACK),
+                floatArrayOf(0f, 0.4f, 0.75f, 1f), Shader.TileMode.CLAMP)
+            shader = ComposeShader(texture, ramp, PorterDuff.Mode.DST_IN)
+        }
         val mask = Paint().apply {
             shader = LinearGradient(
                 0f, 0f, 0f, height,
@@ -39,12 +58,13 @@ internal fun Modifier.legacyAlbumBlur(sample: Bitmap?, scroll: () -> Int, topHei
         }
         onDrawWithContent {
             drawContent()
+            val canvas = drawContext.canvas.nativeCanvas
+            canvas.drawRect(0f, start, size.width, end, edge)
             val offset = scroll()
             if (offset <= 0 || offset >= size.height) return@onDrawWithContent
             filter.alpha = (255 * albumTopBlurAlpha(offset, height)).roundToInt()
             val y = offset.toFloat()
             val bottom = minOf(y + height, size.height)
-            val canvas = drawContext.canvas.nativeCanvas
             val save = canvas.save()
             try {
                 canvas.clipRect(0f, y, size.width, bottom)

@@ -103,15 +103,20 @@ internal fun AlbumScreen(
             }
         }
     }
+    val mode = SettingsLibrary.liquidGlassRenderMode
+    val glass = mode.isLiquidGlass
+    val effects = mode != LiquidGlassRenderMode.OFF
+    val blur = AlbumBlurSupported && effects
+    val extend = effects && (AlbumBlurSupported || sample?.legacy != null)
     if (!wide && statusInset > 0.dp && sample != null) {
         val middle = with(density) { statusInset.toPx() / 2f }
         val limit = with(density) { AlbumCoverLimit.toPx() }
-        LaunchedEffect(state, barColors, sample, limit, middle, darkSurface) {
+        LaunchedEffect(state, barColors, sample, limit, middle, darkSurface, extend) {
             try {
                 snapshotFlow {
                     val height = minOf(state.layoutInfo.viewportSize.width.toFloat(), limit)
                     if (height <= 0 || state.firstVisibleItemIndex != 0) null
-                    else sample.iconBand((state.firstVisibleItemScrollOffset + middle) / height)
+                    else sample.iconBand((state.firstVisibleItemScrollOffset + middle) / height, extend)
                 }.collect { band ->
                     barColors.darkStatusIcons = band?.let { sample.darkIcons(it, barColors.darkStatusIcons) } ?: !darkSurface
                 }
@@ -120,10 +125,6 @@ internal fun AlbumScreen(
             }
         }
     }
-    val mode = SettingsLibrary.liquidGlassRenderMode
-    val glass = mode.isLiquidGlass
-    val effects = mode != LiquidGlassRenderMode.OFF
-    val blur = AlbumBlurSupported && effects
     val topHeight = statusInset + 68.dp
     val commands = rememberAlbumCommands(songs)
     val overscroll = rememberOverscrollController()
@@ -145,7 +146,7 @@ internal fun AlbumScreen(
                             if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset else Int.MAX_VALUE
                         }, topHeight)
                     } else Modifier
-                    AlbumBackdrop(state, cover, surface, sample, blur, coverModifier)
+                    AlbumBackdrop(state, cover, surface, sample, extend, coverModifier)
                 }
                 LazyColumn(
                     state = state,
