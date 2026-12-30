@@ -36,8 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,11 +89,6 @@ import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.rememberAdaptive
 import yos.music.player.ui.widgets.basic.SongMetadataEditorHost
 import yos.music.player.ui.widgets.basic.YosWrapper
-
-// Album artwork and its page background can differ in brightness. The full
-// player overrides both choices while it is visible.
-internal val LocalDarkStatusIcons = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
-internal val LocalNavigationSurface = staticCompositionLocalOf<MutableState<Color?>?> { null }
 
 class MainActivity : ComponentActivity() {
 
@@ -256,24 +249,19 @@ class MainActivity : ComponentActivity() {
                     // so MiniPlayer, BottomDock, and FloatingPopupMenu sample it instead of replaying
                     // the full NavHost display list 4-5x during scrolls and route transitions.
                     val glassMode = SettingsLibrary.liquidGlassRenderMode
-                    val navigationSurface = remember { mutableStateOf<Color?>(null) }
+                    val navigationColors = remember { NavigationColors() }
                     val night = isFlamingoInDarkMode()
-                    // Standard glass uses the same blur kernel for both tones. Only
-                    // Ultra also bakes the light/dark haze opacity into the shared layer.
-                    val darkPill = remember(night, glassMode) {
+                    val container = MaterialTheme.colorScheme.surfaceContainer
+                    val sharedStyle = remember(glassMode, night, container) {
+                        val base = LiquidGlassStyle.pill(night, container)
                         derivedStateOf {
-                            if (night || glassMode.quality != LiquidGlassQuality.ULTRA) night
-                            else navigationSurface.value?.albumInk() == Color.White
+                            val pill = navigationColors.glassStyle(base)
+                            if (glassMode.quality == LiquidGlassQuality.STANDARD) pill.standardTier() else pill
                         }
-                    }.value
-                    val sharedStyle = remember(glassMode, darkPill) {
-                        if (!glassMode.isLiquidGlass || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@remember null
-                        val pill = LiquidGlassStyle.pill(darkPill)
-                        if (glassMode.quality == LiquidGlassQuality.STANDARD) pill.standardTier() else pill
                     }
                     val glassBackdropState = rememberLiquidGlassBackdropState(
                         compositingStrategy = LayerCompositingStrategy.Offscreen,
-                        sharedStyle = sharedStyle
+                        sharedPill = sharedStyle
                     )
                     val overlayHostState = rememberLiquidGlassOverlayHostState()
                     val glassConfig = remember(glassMode) {
@@ -283,12 +271,11 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    val statusIcons = remember { mutableStateOf<Boolean?>(null) }
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
                         val useDarkIcons = !showNowPlaying.value &&
-                            (navigationSurface.value?.let { it.albumInk() == Color.Black } ?: !isNight)
-                        val darkStatus = !showNowPlaying.value && (statusIcons.value ?: !isNight)
+                            (navigationColors.surface?.let { it.albumInk() == Color.Black } ?: !isNight)
+                        val darkStatus = !showNowPlaying.value && (navigationColors.darkStatusIcons ?: !isNight)
                         DisposableEffect(drawingView, useDarkIcons, darkStatus) {
                             val window = (drawingView.context as? Activity)?.window
                             if (window != null) {
@@ -330,8 +317,7 @@ class MainActivity : ComponentActivity() {
                     @OptIn(ExperimentalFoundationApi::class)
                     CompositionLocalProvider(
                         LocalOverscrollConfiguration provides null,
-                        LocalDarkStatusIcons provides statusIcons,
-                        LocalNavigationSurface provides navigationSurface,
+                        LocalNavigationColors provides navigationColors,
                         LocalTransitionWork provides transitionWork,
                         LocalLiquidGlassConfig provides glassConfig,
                         LocalLiquidGlassBackdrop provides glassBackdropState,

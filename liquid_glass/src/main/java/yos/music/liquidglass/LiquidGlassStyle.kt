@@ -75,7 +75,8 @@ data class LiquidGlassStyle(
     val ground: Color = Color.Black,
     val rimBlur: Float = 0f,
     val hairline: Float = 0f,
-    val hairlineSide: Float? = null
+    val hairlineSide: Float? = null,
+    internal val isDockPill: Boolean = false
 ) {
     val effectiveHairlineSide: Float
         get() = hairlineSide ?: hairline
@@ -199,6 +200,7 @@ data class LiquidGlassStyle(
             surfaceContainer: Color = DefaultDarkCard
         ): LiquidGlassStyle = if (isDark) {
             LiquidGlassStyle(
+                isDockPill = true,
                 tint = liftTone(surfaceContainer, 0.10f).copy(alpha = 0.48f),
                 contrast = -0.40f,
                 blur = 0f,
@@ -217,6 +219,7 @@ data class LiquidGlassStyle(
             )
         } else {
             LiquidGlassStyle(
+                isDockPill = true,
                 tint = Color(0x93FFFFFF),
                 contrast = 0.35f,
                 blur = 0f,

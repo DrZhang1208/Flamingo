@@ -339,7 +339,8 @@ internal fun MainNavigationChrome(
 
     YosWrapper {
         val defaultColor = Color(0xFFF5F5F5) withNight Color.Black
-        val color = if (glassMode.isLiquidGlass) defaultColor else LocalNavigationSurface.current?.value ?: defaultColor
+        val colors = LocalNavigationColors.current
+        val color = if (glassMode.isLiquidGlass) defaultColor else colors?.background(defaultColor) ?: defaultColor
         // Keep the fade above the tabs; navigation insets only extend the opaque part.
         val bottomMaskHeight = navBarBottom + if (isLandscapeNow) 76.dp else 128.dp
         val bottomBarBrush = remember(color, density) {
@@ -445,7 +446,7 @@ internal fun MainNavigationChrome(
                 // Protect Android's on-screen buttons without shading the floating
                 // tabs or adding a background to gesture navigation.
                 val buttons = WindowInsets.tappableElement.getBottom(density)
-                if (buttons > 0 && navBarBottom > 0.dp && route.value != UI.AlbumInfo) {
+                if (buttons > 0 && navBarBottom > 0.dp && !(isLandscapeNow && route.value == UI.AlbumInfo)) {
                     val barColor = MaterialTheme.colorScheme.background
                     val fade = remember(barColor, density) {
                         Brush.verticalGradient(
@@ -453,7 +454,10 @@ internal fun MainNavigationChrome(
                             endY = with(density) { 14.dp.toPx() }
                         )
                     }
-                    Spacer(Modifier.fillMaxWidth().height(navBarBottom + 14.dp).background(fade))
+                    Spacer(Modifier.fillMaxWidth().height(navBarBottom + 14.dp).graphicsLayer {
+                        alpha = if (isLandscapeNow) 1f else colors?.backgroundVisibility ?: 1f
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }.background(fade))
                 }
             } else {
                 // 传统模式：底层常驻静态渐变；实时模糊层仅在收起静止后 240ms 淡入盖上、
@@ -544,7 +548,7 @@ internal fun MainNavigationChrome(
                     items = navItems,
                     current = nowLabel.value,
                     select = onTabSelected,
-                    backdrop = glassBackdropState.takeIf { glassMode.isLiquidGlass },
+                    backdrop = glassBackdropState,
                     bottom = navBarBottom,
                     onHeight = onBottomBarHeightChanged,
                     onSearch = openSearch,

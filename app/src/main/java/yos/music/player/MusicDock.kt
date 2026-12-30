@@ -45,6 +45,7 @@ import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.liquidglass.LiquidGlassBox
 import yos.music.liquidglass.LiquidGlassShadow
 import yos.music.liquidglass.LiquidGlassStyle
+import yos.music.liquidglass.LocalLiquidGlassConfig
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.MainTabState
 import yos.music.player.ui.pages.library.albums.albumHighlight
@@ -157,17 +158,24 @@ internal data class DockPalette(val dark: Boolean, val container: Color, val acc
     val ink = if (dark) Color.White else Color.Black
 }
 
-internal fun albumDockPalette(surface: Color, primary: Color): DockPalette {
-    val dark = surface.albumInk() == Color.White
+private fun Color.dockContainer(): Color {
     // The lens already boosts backdrop saturation. Keep its dark tint near
     // charcoal so a saturated sleeve doesn't colour the foreground twice.
-    val container = if (dark) lerp(Color(0xFF101014), surface, 0.22f) else surface
-    return DockPalette(dark, container, surface.albumHighlight(primary))
+    return if (albumInk() == Color.White) lerp(Color(0xFF101014), this, 0.22f) else this
 }
+
+internal fun albumDockStyle(surface: Color) =
+    LiquidGlassStyle.pill(surface.albumInk() == Color.White, surface.dockContainer())
+
+internal fun albumDockCard(surface: Color) =
+    if (surface.albumInk() == Color.White) surface.dockContainer() else Color.White
+
+internal fun albumDockPalette(surface: Color, primary: Color) =
+    DockPalette(surface.albumInk() == Color.White, surface.dockContainer(), surface.albumHighlight(primary))
 
 @Composable
 internal fun rememberDockPalette(): DockPalette {
-    val surface = LocalNavigationSurface.current?.value
+    val surface = LocalNavigationColors.current?.surface
     val theme = MaterialTheme.colorScheme
     val night = isFlamingoInDarkMode()
     return remember(surface, theme, night) {
@@ -211,7 +219,8 @@ internal fun MusicTabBar(
         val miniHeight = rememberAdaptive(62)
         val compact = with(LocalDensity.current) {
             val edge = 16.dp.toPx()
-            val scale = playerRestScale(constraints.maxWidth + 2 * edge, edge, backdrop != null)
+            val scale = playerRestScale(constraints.maxWidth + 2 * edge, edge,
+                LocalLiquidGlassConfig.current.enabled && backdrop != null)
             (miniHeight.toPx() * scale).toDp()
         }
         val side = expanded + (compact - expanded) * dock.insetFraction

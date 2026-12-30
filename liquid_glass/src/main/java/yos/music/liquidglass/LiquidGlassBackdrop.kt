@@ -5,7 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -37,7 +37,8 @@ import androidx.compose.ui.unit.toIntSize
 @Stable
 class LiquidGlassBackdropState internal constructor(
     internal val graphicsLayer: GraphicsLayer,
-    internal val sharedFrost: SharedBackdropFrost? = null
+    internal val sharedFrost: SharedBackdropFrost? = null,
+    internal val sharedPill: State<LiquidGlassStyle>? = null
 ) {
     internal var sourceCoordinates: LayoutCoordinates? = null
     internal var sourcePositionInRoot: Offset = Offset.Zero
@@ -102,20 +103,28 @@ class LiquidGlassBackdropState internal constructor(
 @Composable
 fun rememberLiquidGlassBackdropState(
     compositingStrategy: CompositingStrategy = CompositingStrategy.Auto,
-    sharedStyle: LiquidGlassStyle? = null
+    sharedPill: State<LiquidGlassStyle>? = null
 ): LiquidGlassBackdropState {
     val graphicsLayer = rememberGraphicsLayer()
     if (graphicsLayer.compositingStrategy != compositingStrategy) {
         graphicsLayer.compositingStrategy = compositingStrategy
     }
-    val frost = if (sharedStyle != null) {
+    val frost = if (sharedPill != null && android.os.Build.VERSION.SDK_INT >= 33) {
         val context = LocalGraphicsContext.current
-        val style = rememberUpdatedState(sharedStyle)
-        val cache = remember(context) { SharedBackdropFrost(style, context) }
+        val cache = remember(sharedPill, context) { SharedBackdropFrost(sharedPill, context) }
         DisposableEffect(cache) { onDispose(cache::release) }
         cache
     } else null
-    return remember(graphicsLayer, frost) { LiquidGlassBackdropState(graphicsLayer, frost) }
+    return remember(graphicsLayer, frost, sharedPill) { LiquidGlassBackdropState(graphicsLayer, frost, sharedPill) }
+}
+
+// Read the shared style only while drawing. All three pills sample the
+// same frame without rebuilding the navigation or player composition.
+internal fun LiquidGlassStyle.forDraw(
+    backdrop: LiquidGlassBackdropState?, quality: LiquidGlassQuality
+): LiquidGlassStyle {
+    if (isDockPill) backdrop?.sharedPill?.let { return it.value }
+    return if (quality == LiquidGlassQuality.STANDARD) standardTier() else this
 }
 
 /**

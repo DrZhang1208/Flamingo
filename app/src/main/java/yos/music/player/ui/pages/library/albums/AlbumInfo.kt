@@ -52,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.rememberAlbumBarColors
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
@@ -89,6 +90,7 @@ fun AlbumInfo(
     navController: NavController,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedContentScope: AnimatedContentScope? = null,
+    isActive: Boolean = true,
     onBack: (() -> Unit)? = null,
     paneAlbumName: String? = null,
     // 横屏资料库右栏内打开艺人：非空时点击艺人不走路由
@@ -98,6 +100,7 @@ fun AlbumInfo(
         Modifier
             .fillMaxSize()
     ) {
+        val barColors = rememberAlbumBarColors(animatedContentScope, isActive, paneAlbumName != null, navController)
         val albumName = paneAlbumName ?: rememberSaveable { LibraryObject.getTargetAlbumName() }
         val library = MusicLibrary.songs
         val source = LibraryRef(library)
@@ -171,6 +174,7 @@ fun AlbumInfo(
             }
             AlbumScreen(
                 albumName, songs, album.cover, album.year, navController,
+                barColors = barColors,
                 onBack = onBack ?: { navController.popBackStack(); Unit },
                 onOpenArtist = ::openArtist
             ) { highlight ->

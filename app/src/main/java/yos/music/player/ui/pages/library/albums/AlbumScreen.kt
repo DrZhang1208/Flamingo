@@ -3,6 +3,7 @@ package yos.music.player.ui.pages.library.albums
 import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -38,8 +39,7 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.LocalLandscapeEndInset
-import yos.music.player.LocalDarkStatusIcons
-import yos.music.player.LocalNavigationSurface
+import yos.music.player.AlbumBarColors
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.dockEase
 import yos.music.player.ui.UI
@@ -62,6 +62,7 @@ internal fun AlbumScreen(
     cover: Uri?,
     year: Int?,
     navController: NavController,
+    barColors: AlbumBarColors,
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
     content: LazyListScope.(highlight: Color) -> Unit
@@ -85,31 +86,37 @@ internal fun AlbumScreen(
     val accent = MaterialTheme.colorScheme.primary
     val highlight = remember(surface, accent) { surface.albumHighlight(accent) }
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val statusIcons = LocalDarkStatusIcons.current
-    val navigationSurface = LocalNavigationSurface.current
     // On a rotated phone the system keys may be over the library rail instead.
     val navigationOnAlbum = !wide || WindowInsets.navigationBars.getRight(density, LayoutDirection.Ltr) > 0
-    // Publish one palette per cover, independent of the surface animation and list scroll.
-    if (navigationOnAlbum && navigationSurface != null && sample != null) {
-        DisposableEffect(navigationSurface, targetSurface) {
-            navigationSurface.value = targetSurface
-            onDispose { navigationSurface.value = null }
+    // An uncached cover can arrive after the slide has finished. In that case
+    // let the dock follow the same fade as the page instead of snapping.
+    val readiness = animateFloatAsState(
+        if (sample == null) 0f else 1f, tween(200), label = "AlbumBarReadiness"
+    )
+    if (navigationOnAlbum && sample != null) {
+        DisposableEffect(barColors, targetSurface, readiness) {
+            barColors.surface = targetSurface
+            barColors.readiness = readiness
+            onDispose {
+                barColors.surface = null
+                barColors.readiness = null
+            }
         }
     }
-    if (!wide && statusInset > 0.dp && sample != null && statusIcons != null) {
+    if (!wide && statusInset > 0.dp && sample != null) {
         val middle = with(density) { statusInset.toPx() / 2f }
         val limit = with(density) { AlbumCoverLimit.toPx() }
-        LaunchedEffect(state, statusIcons, sample, limit, middle, darkSurface) {
+        LaunchedEffect(state, barColors, sample, limit, middle, darkSurface) {
             try {
                 snapshotFlow {
                     val height = minOf(state.layoutInfo.viewportSize.width.toFloat(), limit)
                     if (height <= 0 || state.firstVisibleItemIndex != 0) null
                     else sample.iconBand((state.firstVisibleItemScrollOffset + middle) / height)
                 }.collect { band ->
-                    statusIcons.value = band?.let { sample.darkIcons(it, statusIcons.value) } ?: !darkSurface
+                    barColors.darkStatusIcons = band?.let { sample.darkIcons(it, barColors.darkStatusIcons) } ?: !darkSurface
                 }
             } finally {
-                statusIcons.value = null
+                barColors.darkStatusIcons = null
             }
         }
     }

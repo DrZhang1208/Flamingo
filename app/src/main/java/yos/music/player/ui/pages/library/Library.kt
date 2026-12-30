@@ -374,6 +374,8 @@ private fun LibraryLandscape(
                     )
                     is LibraryPane.Album -> AlbumInfo(
                         navController,
+                        animatedContentScope = this,
+                        isActive = isActive,
                         paneAlbumName = pane.name,
                         onBack = popWithDirection,
                         onOpenArtist = { name ->

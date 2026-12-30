@@ -60,6 +60,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
@@ -87,6 +88,7 @@ import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.liquidglass.LiquidGlassShadow
 import yos.music.liquidglass.LiquidGlassStyle
 import yos.music.liquidglass.LocalLiquidGlassConfig
+import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.liquidglass.MorphGlassPlacement
 import yos.music.liquidglass.morphingLiquidGlass
 import yos.music.liquidglass.morphingOutsideShadows
@@ -309,6 +311,8 @@ internal fun MiniPlayerOverlay(
                 }
 
                 val palette = rememberDockPalette()
+                val navigationColors = LocalNavigationColors.current
+                val baseCard = if (isFlamingoInDarkMode()) MaterialTheme.colorScheme.surfaceContainer else Color.White
                 val isDark = palette.dark
                 val color = if (isDark) palette.container else Color.White
                 val glassEnabled = LocalLiquidGlassConfig.current.enabled
@@ -574,7 +578,7 @@ internal fun MiniPlayerOverlay(
                                                 Modifier.drawBehind {
                                                     val horizBounds = bounds(size.width, sheetState.progress)
                                                     drawRect(
-                                                        color = color,
+                                                        color = navigationColors?.background(baseCard, card = true) ?: baseCard,
                                                         topLeft = Offset(horizBounds.startInset, 0f),
                                                         size = Size(horizBounds.width, size.height)
                                                     )

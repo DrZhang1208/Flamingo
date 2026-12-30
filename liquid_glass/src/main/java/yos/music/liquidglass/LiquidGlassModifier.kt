@@ -637,11 +637,7 @@ private class LiquidGlassNode(
         val config = currentValueOf(LocalLiquidGlassConfig)
         val enabled = enabledOverride ?: config.enabled
         val quality = qualityOverride ?: config.quality
-        val effectiveStyle = if (quality == LiquidGlassQuality.STANDARD) {
-            style.standardTier()
-        } else {
-            style
-        }
+        val effectiveStyle = style.forDraw(backdrop, quality)
 
         val shapePath = getOrBuildShapePath(size, layoutDirection, this)
         if (shadows.isNotEmpty()) {
@@ -3147,11 +3143,7 @@ private class DockGlassRendererNode(
         val config = currentValueOf(LocalLiquidGlassConfig)
         val enabled = config.enabled
         val quality = config.quality
-        val effectiveDockStyle = if (quality == LiquidGlassQuality.STANDARD) {
-            dockStyle.standardTier()
-        } else {
-            dockStyle
-        }
+        val effectiveDockStyle = dockStyle.forDraw(appBackdrop, quality)
 
         val frame = frameProvider(this, size)
         val restBounds = restBoundsProvider()
@@ -4176,11 +4168,7 @@ private class MorphingLiquidGlassNode(
         val shapePath = reusablePath
 
         val config = currentValueOf(LocalLiquidGlassConfig)
-        val effectiveStyle = if (config.quality == LiquidGlassQuality.STANDARD) {
-            style.standardTier()
-        } else {
-            style
-        }
+        val effectiveStyle = style.forDraw(backdrop, config.quality)
         val source = backdrop
         val canSampleBackdrop = config.enabled &&
             source != null &&
