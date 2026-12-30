@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -83,7 +84,7 @@ internal class WebDavTransport : RemoteTransport {
             Request.Builder().url(url)
                 .method("PROPFIND", propfindBody)
                 .header("Depth", "1")
-                .header("User-Agent", "Flamingo/1.0")
+                .header("User-Agent", WEBDAV_USER_AGENT)
                 .build()
         ).execute().use { resp ->
             if (!resp.isSuccessful) {
@@ -107,7 +108,7 @@ internal class WebDavTransport : RemoteTransport {
         }
 
         val getBody = client.newCall(
-            Request.Builder().url(url).header("User-Agent", "Flamingo/1.0").build()
+            Request.Builder().url(url).header("User-Agent", WEBDAV_USER_AGENT).build()
         ).execute().use { resp ->
             if (resp.code == 405 && propfindCode == 207) {
                 return emptyList()
@@ -122,25 +123,14 @@ internal class WebDavTransport : RemoteTransport {
 
     override fun readFileBytes(config: ServerConfig, remotePath: String, offset: Long, length: Int): ByteArray {
         val client = getOrCreateClient(config)
-        val url = buildUrl(config, remotePath)
-        val req = Request.Builder().url(url)
-        if (length > 0) req.header("Range", "bytes=$offset-${offset + length - 1}")
-        return client.newCall(req.build()).execute().use { resp ->
+        return client.openFile(config, remotePath, "bytes=$offset-${offset + length - 1}").use { resp ->
             readHttpRange(resp, offset, length)
         }
     }
 
     override fun openFileStream(config: ServerConfig, remotePath: String): java.io.InputStream {
         val client = getOrCreateClient(config)
-        val url = buildUrl(config, remotePath)
-        val resp = client.newCall(Request.Builder().url(url).build()).execute()
-        // 未成功或无 body 必须显式关闭响应，否则连接会被卡住直到 GC；
-        // 之前直接返回 byteStream 可能把 4xx/5xx 的错误正文当音频流播放。
-        if (!resp.isSuccessful) {
-            val code = resp.code
-            resp.close()
-            throw java.io.IOException("WebDAV open failed: HTTP $code for $remotePath")
-        }
+        val resp = client.openFile(config, remotePath)
         val body = resp.body
         if (body == null) {
             resp.close()
@@ -214,15 +204,8 @@ internal class WebDavTransport : RemoteTransport {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
-        val url = buildUrl(config, remotePath)
-        // 带 Range: bytes=0- 避开部分 WebDAV 反代对无 Range GET 的截断路径
-        val req = Request.Builder().url(url).header("Range", "bytes=0-").build()
-        val call = client.newCall(req)
         try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw java.io.IOException("WebDAV 下载失败: HTTP ${resp.code}")
-                }
+            client.openFile(config, remotePath, "bytes=0-", isCancelled).use { resp ->
                 val body = resp.body ?: throw java.io.IOException("WebDAV 响应正文为空")
                 val total = body.contentLength()
                 onProgress(0L, total)
@@ -234,7 +217,6 @@ internal class WebDavTransport : RemoteTransport {
                         var lastReport = 0L
                         while (true) {
                             if (isCancelled()) {
-                                call.cancel()
                                 throw java.util.concurrent.CancellationException("下载已取消")
                             }
                             val n = input.read(buf)
@@ -261,6 +243,15 @@ internal class WebDavTransport : RemoteTransport {
     }
 
     // --- helpers ---
+
+    private fun OkHttpClient.openFile(
+        config: ServerConfig,
+        path: String,
+        range: String? = null,
+        isCancelled: () -> Boolean = { false }
+    ): Response = openWebDavFile(
+        buildUrl(config, path), RemoteUri.buildUri(config.id, path, config.type), range, isCancelled
+    )
 
     private fun buildClient(config: ServerConfig, password: String?): OkHttpClient {
         // 基于共享 baseClient 派生，复用同一个 ConnectionPool 与 Dispatcher 线程池，防止连接池/线程泄漏

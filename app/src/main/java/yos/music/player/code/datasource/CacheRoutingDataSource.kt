@@ -9,7 +9,7 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import yos.music.player.data.download.OfflineDownloadManager
-import yos.music.player.data.remote.RemoteUri
+import yos.music.player.data.remote.isWebDavSequentialRead
 import java.io.File
 
 internal enum class PlaybackDataSourceRoute {
@@ -117,10 +117,9 @@ private class CacheRoutingDataSource(
             PlaybackDataSourceRoute.PLAYBACK_CACHE -> Unit
         }
 
-        val serverId = RemoteUri.parseServerId(rawUri)
         val canWindow = cache != null &&
             dataSpec.length == C.LENGTH_UNSET.toLong() &&
-            (serverId == null || !WebDavDataSource.isRangeUnsupported(serverId))
+            !isWebDavSequentialRead(rawUri)
 
         if (!canWindow) {
             windowed = false
@@ -157,8 +156,7 @@ private class CacheRoutingDataSource(
         if (knownTotalLength > 0L && currentPos >= knownTotalLength) return false
         // 若上一窗口发现该服务端忽略 Range 返回 HTTP 200，立即停止继续分窗，
         // 退回单次开放式读取，避免后续每 2MB 都从头丢弃造成 O(N^2) 流量与超时
-        val serverId = RemoteUri.parseServerId(baseSpec.uri.toString())
-        if (serverId != null && WebDavDataSource.isRangeUnsupported(serverId)) {
+        if (isWebDavSequentialRead(baseSpec.uri.toString())) {
             windowed = false
             val openSpec = baseSpec.buildUpon()
                 .setPosition(currentPos)

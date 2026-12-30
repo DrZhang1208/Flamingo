@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -25,6 +26,8 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -68,6 +71,7 @@ import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.RemoteRetryManager
 import yos.music.player.data.remote.RemoteTagDatabase
+import yos.music.player.data.remote.WebDavFileAccessException
 import yos.music.player.ui.widgets.effects.preloadNowPlayingBackground
 import yos.music.player.ui.widgets.effects.prefetchQueuedBackground
 import yos.music.player.ui.widgets.nowPlayingArtworkRequest
@@ -353,7 +357,12 @@ class YosPlaybackService : MediaSessionService() {
                     } else {
                         upstreamFactory
                     }
-                )
+                ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                        if (loadErrorInfo.exception is WebDavFileAccessException) return C.TIME_UNSET
+                        return super.getRetryDelayMsFor(loadErrorInfo)
+                    }
+                })
             )
             .setAudioAttributes(audioAttributes, SettingsLibrary.AudioAttributes)
             .setHandleAudioBecomingNoisy(true)
@@ -606,6 +615,12 @@ class YosPlaybackService : MediaSessionService() {
             super.onPlayerError(error)
             networkRecovery.handlePlayerError(player, error)
             syncPlaybackUiState(player)
+            val denied = error.cause as? WebDavFileAccessException
+            if (denied != null && player.playWhenReady && !FadeExo.isPausePending) {
+                serviceScope.launch(Dispatchers.Main.immediate) {
+                    Toast.makeText(applicationContext, denied.message, Toast.LENGTH_LONG).show()
+                }
+            }
         }
 
         override fun onEvents(player: Player, events: Player.Events) {

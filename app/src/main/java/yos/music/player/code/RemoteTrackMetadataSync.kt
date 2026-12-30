@@ -506,9 +506,9 @@ internal class RemoteTrackMetadataSync(
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
-            RemoteRetryManager.onTagExtractFailed(uri, serverId, path)
+            RemoteRetryManager.onTagExtractFailed(uri, serverId, path, failure)
         }
     }
 }

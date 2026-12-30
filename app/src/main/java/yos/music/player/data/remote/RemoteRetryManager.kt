@@ -33,9 +33,17 @@ object RemoteRetryManager {
     private fun key(uri: String): String = uri
 
     /** 播放中提取标签，失败时调度重试 */
-    fun onTagExtractFailed(uri: String, serverId: String, remotePath: String) {
+    fun onTagExtractFailed(uri: String, serverId: String, remotePath: String, failure: Exception) {
         val (k, delay) = synchronized(lock) {
             val k = key(uri)
+            // 播放已被拒绝时，标签读取也不能在后台每 10 秒无限重试。
+            if (failure is WebDavFileAccessException) {
+                if (retryMap[k]?.isPlayback == true) {
+                    cancelRetry(uri)
+                    retryMap.remove(k)
+                }
+                return
+            }
             val state = retryMap.getOrPut(k) {
                 RetryState(uri, serverId, remotePath, isPlayback = true)
             }
@@ -201,7 +209,7 @@ object RemoteRetryManager {
             val context = currentCoroutineContext()
             optionalPlaybackTask(onFailure = {
                 context.ensureActive()
-                onTagExtractFailed(state.uri, state.serverId, state.remotePath)
+                onTagExtractFailed(state.uri, state.serverId, state.remotePath, it)
             }) {
                 if (!RemoteServerManager.isConnected(state.serverId)) {
                     RemoteServerManager.connect(state.serverId)

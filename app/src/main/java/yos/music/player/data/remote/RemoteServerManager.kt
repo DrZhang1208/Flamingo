@@ -352,7 +352,7 @@ object RemoteServerManager {
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
             bytes
         } catch (e: Exception) {
-            markServerFailure(serverId, cfg, e)
+            if (e !is WebDavFileAccessException) markServerFailure(serverId, cfg, e)
             throw e
         }
     }
@@ -364,7 +364,7 @@ object RemoteServerManager {
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
             stream
         } catch (e: Exception) {
-            markServerFailure(serverId, cfg, e)
+            if (e !is WebDavFileAccessException) markServerFailure(serverId, cfg, e)
             throw e
         }
     }
@@ -420,6 +420,8 @@ object RemoteServerManager {
         try {
             transportFor(cfg).downloadFile(cfg, remotePath, destination, isCancelled, onProgress)
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
+        } catch (denied: WebDavFileAccessException) {
+            throw denied
         } catch (cancelled: java.util.concurrent.CancellationException) {
             throw cancelled
         } catch (e: Exception) {

@@ -26,12 +26,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.datasource.PLAYBACK_CACHE_WINDOW_BYTES
-import yos.music.player.code.datasource.WebDavDataSource
 import yos.music.player.code.datasource.shouldRouteToPlaybackCache
 import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteUri
+import yos.music.player.data.remote.WebDavFileAccessException
+import yos.music.player.data.remote.isWebDavSequentialRead
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -327,7 +328,7 @@ internal class RemoteTrackCacheManager(
 
     fun cacheRemainingTrack(uriString: String) {
         val serverId = RemoteUri.parseServerId(uriString) ?: return
-        if (WebDavDataSource.isRangeUnsupported(serverId)) return
+        if (isWebDavSequentialRead(uriString)) return
         val cache = playbackCache ?: return
         val upstream = cacheWarmUpstreamFactory ?: return
         fullTrackCacheUriString = uriString
@@ -339,7 +340,7 @@ internal class RemoteTrackCacheManager(
             var attempt = 0
             var noProgressRounds = 0
             while (currentCoroutineContext().isActive) {
-                if (WebDavDataSource.isRangeUnsupported(serverId)) break
+                if (isWebDavSequentialRead(uriString)) break
                 val contentLengthNow = RemoteTrackCacheStore.cachedContentLength(uriString)
                 val totalCachedNow = RemoteTrackCacheStore.cachedTotalBytes(uriString)
                 if (contentLengthNow > 0L && totalCachedNow >= contentLengthNow) break
@@ -348,7 +349,7 @@ internal class RemoteTrackCacheManager(
                     cacheRemainingTrackOnce(uriString, serverId, cache, upstream)
                 }
 
-                if (!currentCoroutineContext().isActive) break
+                if (!currentCoroutineContext().isActive || result.exceptionOrNull() is WebDavFileAccessException) break
                 if (result.isSuccess) {
                     when (result.getOrThrow()) {
                         TailCacheRoundResult.DONE -> break
@@ -446,7 +447,7 @@ internal class RemoteTrackCacheManager(
             repeat(workerCount) {
                 launch(Dispatchers.IO) {
                     while (currentCoroutineContext().isActive) {
-                        if (WebDavDataSource.isRangeUnsupported(serverId)) return@launch
+                        if (isWebDavSequentialRead(uriString)) return@launch
                         val idx = nextIndex.getAndIncrement()
                         if (idx >= chunks.size) return@launch
                         val chunk = chunks[idx]

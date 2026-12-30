@@ -4,14 +4,13 @@ import android.net.Uri
 import androidx.media3.common.C as Media3C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
-import okhttp3.Request
 import okhttp3.Response
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.ServerConfig
+import yos.music.player.data.remote.openWebDavFile
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
-import java.util.concurrent.ConcurrentHashMap
 
 class WebDavDataSource(
     private val serverConfig: ServerConfig,
@@ -42,24 +41,9 @@ class WebDavDataSource(
         val encodedPath = remotePath.trimStart('/').split('/').joinToString("/") { Uri.encode(it) }
         val url = "${serverConfig.host.trimEnd('/')}/$encodedPath"
 
-        // 始终带 Range 头，哪怕是从第 0 字节开始、长度未知（开放式 bytes=0-）。
-        // 换歌从头播放此前走的是不带 Range 的整文件 GET；一部分 WebDAV 服务端/
-        // 反代对「无 Range 整文件 GET」和「带 Range 分段 GET」走不同代码路径，
-        // 前者会在固定字节数附近被截断，表现为新曲目总在前几秒卡死复位——
-        // 带 Range 的请求没有这个问题，统一走这条路径即可避免走到会被截断的分支。
         val rangeStart = dataSpec.position
         val rangeEnd = if (dataSpec.length != Media3C.LENGTH_UNSET.toLong()) (rangeStart + dataSpec.length - 1).toString() else ""
-        val request = Request.Builder().url(url)
-            .header("Range", "bytes=$rangeStart-$rangeEnd")
-
-        val resp = client.newCall(request.build()).execute()
-        // 206 = 服务端支持 Range，按请求返回片段；200 = 服务端忽略 Range 返回整个文件，
-        // 两者都算成功——不能像 206-only 校验那样直接拒绝 200，否则这里又会退回整文件 GET 的老问题。
-        if (!resp.isSuccessful) {
-            val code = resp.code
-            resp.close()
-            throw IOException("WebDAV request failed: HTTP $code")
-        }
+        val resp = client.openWebDavFile(url, dataSpec.uri.toString(), "bytes=$rangeStart-$rangeEnd")
 
         val body = resp.body ?: run {
             resp.close()
@@ -71,10 +55,6 @@ class WebDavDataSource(
         val contentLength = body.contentLength()
 
         try {
-            if (resp.code == 200 && (rangeStart > 0 || dataSpec.length != Media3C.LENGTH_UNSET.toLong())) {
-                // 标记该服务器忽略 Range，避免后续分窗或后台尾部扫荡反复从头丢弃字节
-                rangeUnsupportedServers.add(serverId)
-            }
             if (resp.code == 200 && rangeStart > 0) {
                 // 服务端忽略了 Range，返回了从 0 开始的整个文件：本地丢弃前 rangeStart 字节
                 var toSkip = rangeStart
@@ -102,9 +82,6 @@ class WebDavDataSource(
                     available
                 }
             } else {
-                if (resp.code == 206) {
-                    rangeUnsupportedServers.remove(serverId)
-                }
                 val available = if (contentLength >= 0L) {
                     contentLength
                 } else {
@@ -163,13 +140,5 @@ class WebDavDataSource(
         response = null
         responseHeadersMap = emptyMap()
         bytesRemaining = Media3C.LENGTH_UNSET.toLong()
-    }
-
-    companion object {
-        // 使用 Collections.newSetFromMap 兼容 minSdk 23（ConcurrentHashMap.newKeySet 需 API 24+）
-        private val rangeUnsupportedServers: MutableSet<String> =
-            java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-
-        fun isRangeUnsupported(serverId: String): Boolean = rangeUnsupportedServers.contains(serverId)
     }
 }
