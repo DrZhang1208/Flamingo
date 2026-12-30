@@ -338,7 +338,8 @@ internal fun MainNavigationChrome(
     val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
     YosWrapper {
-        val color = Color(0xFFF5F5F5) withNight Color.Black
+        val defaultColor = Color(0xFFF5F5F5) withNight Color.Black
+        val color = if (glassMode.isLiquidGlass) defaultColor else LocalNavigationSurface.current?.value ?: defaultColor
         // Keep the fade above the tabs; navigation insets only extend the opaque part.
         val bottomMaskHeight = navBarBottom + if (isLandscapeNow) 76.dp else 128.dp
         val bottomBarBrush = remember(color, density) {
@@ -432,10 +433,10 @@ internal fun MainNavigationChrome(
             }
             // 横屏左侧栏渐变：左缘实色向右淡出（镜像底栏"下实上淡"）；
             // 端点随栏宽（含挖孔让位增量）同步
-            val railBrush = remember(color, density, landscapeRailInset) {
+            val railBrush = remember(defaultColor, density, landscapeRailInset) {
                 Brush.horizontalGradient(
-                    0f to color,
-                    0.55f to color.copy(alpha = 0.6f),
+                    0f to defaultColor,
+                    0.55f to defaultColor.copy(alpha = 0.6f),
                     1f to Color.Transparent,
                     endX = with(density) { (SideNavigatorWidth + landscapeRailInset).toPx() }
                 )

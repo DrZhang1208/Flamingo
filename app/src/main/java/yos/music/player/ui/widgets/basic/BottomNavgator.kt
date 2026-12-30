@@ -40,7 +40,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.liquidglass.LiquidGlassDock
-import yos.music.player.ui.theme.isFlamingoInDarkMode
+import yos.music.player.DockPalette
 
 @Stable
 data class NavItem(val label: String, val iconResId: Int)
@@ -227,7 +227,7 @@ fun RowScope.NavigatorItem(
  * Renders a refracting glass pill with an interactive sliding raised-glass lens.
  */
 @Composable
-fun LiquidGlassBottomDock(
+internal fun LiquidGlassBottomDock(
     nowLabel: () -> String,
     onLabelChange: (String) -> Unit,
     items: List<NavItem>,
@@ -235,12 +235,11 @@ fun LiquidGlassBottomDock(
     modifier: Modifier = Modifier,
     height: Dp,
     collapse: Float,
+    palette: DockPalette,
     compactLabel: String,
     onExpand: () -> Unit
 ) {
-    val isDark = isFlamingoInDarkMode()
-    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
-    val activeColor = MaterialTheme.colorScheme.primary
+    val (isDark, surfaceContainer, activeColor) = palette
     val currentLabel = nowLabel()
     val selectedIndex = remember(items, currentLabel) {
         items.indexOfFirst { it.label == currentLabel }.coerceAtLeast(0)

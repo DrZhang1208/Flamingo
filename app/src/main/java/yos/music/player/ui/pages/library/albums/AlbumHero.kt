@@ -18,7 +18,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -28,6 +27,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -120,8 +120,7 @@ internal fun AlbumBackdrop(
     state: LazyListState, cover: Uri?, surface: Color, colors: AlbumColors?,
     blur: Boolean, coverModifier: Modifier
 ) {
-    val visible by remember(state) { derivedStateOf { state.firstVisibleItemIndex == 0 } }
-    if (!visible) return
+    // Keep the cover painter and its blur layers alive across the first-item boundary.
     // Match the actual title block, including wrapped titles and system font scaling.
     val heroHeight = remember(state) {
         derivedStateOf { state.layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.index == 0 }?.size ?: 0 }
@@ -134,8 +133,9 @@ internal fun AlbumBackdrop(
     Column(
         Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.Top, unbounded = true)
             .graphicsLayer {
-                translationY = if (state.firstVisibleItemIndex == 0)
-                    -state.firstVisibleItemScrollOffset.toFloat() else -size.height
+                val visible = state.firstVisibleItemIndex == 0
+                alpha = if (visible) 1f else 0f
+                translationY = if (visible) -state.firstVisibleItemScrollOffset.toFloat() else -size.height
             }
     ) {
         AlbumCover(cover, surface, edge, blur, coverModifier)
@@ -167,7 +167,11 @@ private fun AlbumCover(
     thumb: Uri?, surface: Color, edge: List<Color>?, blur: Boolean, modifier: Modifier
 ) {
     val artwork = rememberLiquidGlassBackdropState()
-    Box(Modifier.albumCoverSize()) {
+    // The cover, its progressive blur and colour wash move as one. Reuse
+    // their composite when scrolling or sampling the top glass buttons.
+    val composite = if (blur) Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        else Modifier
+    Box(Modifier.albumCoverSize().then(composite)) {
         Image(
             painter = key(thumb) { rememberNowPlayingArtwork(thumb) },
             contentDescription = null,

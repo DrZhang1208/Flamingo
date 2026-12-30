@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -109,7 +110,8 @@ fun rememberLiquidGlassBackdropState(
     }
     val frost = if (sharedStyle != null) {
         val context = LocalGraphicsContext.current
-        val cache = remember(sharedStyle, context) { SharedBackdropFrost(sharedStyle, context) }
+        val style = rememberUpdatedState(sharedStyle)
+        val cache = remember(context) { SharedBackdropFrost(style, context) }
         DisposableEffect(cache) { onDispose(cache::release) }
         cache
     } else null
@@ -188,8 +190,7 @@ private data class LiquidGlassSourceElement(
     }
 }
 
-internal fun LayoutCoordinates.unclippedBoundsInRoot(): Rect {
-    val topLeft = localToRoot(Offset.Zero)
+internal fun LayoutCoordinates.unclippedBoundsInRoot(topLeft: Offset = localToRoot(Offset.Zero)): Rect {
     val bottomRight = localToRoot(Offset(size.width.toFloat(), size.height.toFloat()))
     return Rect(
         left = minOf(topLeft.x, bottomRight.x),
@@ -307,7 +308,7 @@ private class LiquidGlassSourceNode(
         if (!coordinates.isAttached) return
         state.sourceCoordinates = coordinates
         val newPos = coordinates.positionInRoot()
-        val newBounds = coordinates.unclippedBoundsInRoot()
+        val newBounds = coordinates.unclippedBoundsInRoot(newPos)
         val newSize = coordinates.size
         val sizeChanged = newSize != state.sourceSize
         val posChanged = newPos != state.sourcePositionInRoot || newBounds != state.sourceBoundsInRoot

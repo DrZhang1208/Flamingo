@@ -107,10 +107,11 @@ fun LiquidGlassBox(
         label = "LiquidGlassPressGlow"
     )
 
-    val glow = remember(pressFraction, pressed, touchPosition, boxSize) {
-        if (!pressGlow || pressFraction <= 0.001f || boxSize.height <= 0) {
-            LiquidGlassGlow.None
-        } else {
+    // Changes in pill size only matter when the touch glow is visible.
+    val glow = if (!pressGlow || pressFraction <= 0.001f || boxSize.height <= 0) {
+        LiquidGlassGlow.None
+    } else {
+        remember(pressFraction, pressed, touchPosition, boxSize) {
             val center = touchPosition ?: Offset(boxSize.width * 0.5f, boxSize.height * 0.5f)
             val baseReach = boxSize.height / sqrt(2f)
             val fadingExpansion = if (!pressed) 1f + 3f * (1f - pressFraction) else 1f
@@ -457,8 +458,9 @@ fun LiquidGlassDock(
     val controller = remember { DockMotionController(safeSelected.toFloat()) }
 
     // External programmatic tab switch (when user is not actively pressing the dock)
-    LaunchedEffect(safeSelected) {
-        controller.onExternalSelectedChanged(safeSelected)
+    val collapsed = collapse >= 1f
+    LaunchedEffect(safeSelected, collapsed) {
+        controller.onExternalSelectedChanged(safeSelected, collapsed)
     }
 
     // Single VSYNC frame ticker driving all active analytical springs synchronously.
@@ -1063,12 +1065,15 @@ private class DockMotionController(initialIndex: Float) {
         wakeChannel.trySend(Unit)
     }
 
-    fun onExternalSelectedChanged(newSelected: Int) {
+    fun onExternalSelectedChanged(newSelected: Int, collapsed: Boolean) {
         val rest = newSelected.toFloat()
-        if (pressedIndex == null && !pointerActive && abs(lens.target - rest) > 1e-3f) {
-            if (lens.springTo(rest, DOCK_TRAVEL_SPRING)) {
-                wakeTicker()
-            }
+        if (pressedIndex != null || pointerActive) return
+        if (collapsed) {
+            // The single slot is already centered. No hidden lateral spring to settle.
+            lens.jumpTo(rest)
+            jelly.jumpTo(0f)
+        } else if (abs(lens.target - rest) > 1e-3f && lens.springTo(rest, DOCK_TRAVEL_SPRING)) {
+            wakeTicker()
         }
     }
 

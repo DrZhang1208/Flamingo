@@ -260,9 +260,6 @@ fun HomeNav(
         // 访问过的 Tab 保留在组合树内但隐藏时不参与测量/布局/绘制，
         // 再次切回时零整页重建，消除切 Tab 首帧掉帧。
         val visitedPages = remember { mutableStateListOf(tabState.currentPage) }
-        if (tabState.currentPage !in visitedPages) {
-            visitedPages.add(tabState.currentPage)
-        }
 
         // 双槽过渡状态：最多只有 outgoing + incoming 两页参与过渡；
         // 默认渐变溶解，也可在界面设置中切回单页边缘锁定平移。

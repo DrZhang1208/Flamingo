@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.onSizeChanged
@@ -45,6 +46,9 @@ import yos.music.liquidglass.LiquidGlassBox
 import yos.music.liquidglass.LiquidGlassShadow
 import yos.music.liquidglass.LiquidGlassStyle
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.MainTabState
+import yos.music.player.ui.pages.library.albums.albumHighlight
+import yos.music.player.ui.pages.library.albums.albumInk
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.widgets.basic.LiquidGlassBottomDock
 import yos.music.player.ui.widgets.basic.NavItem
@@ -63,8 +67,12 @@ internal fun dockEase(value: Float): Float {
 internal class DockTravel(private val density: Float, private val onFold: (Boolean) -> Unit) : NestedScrollConnection {
     private var distance = 0f
 
-    override suspend fun onPreFling(available: Velocity): Velocity {
+    fun reset() {
         distance = 0f
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        reset()
         return Velocity.Zero
     }
 
@@ -102,29 +110,27 @@ internal class MusicDock(
     val keyboardLift: State<Int>,
     val expand: () -> Unit
 ) {
-    val insetFraction get() = dockEase(inline.value / 0.72f)
-    val dropFraction get() = dockEase((inline.value - 0.42f) / 0.58f)
-    val tabFraction get() = dockEase(inline.value / 0.72f + search.value)
-    val searchFraction get() = dockEase(search.value) * (1f - dockEase(inline.value / 0.42f))
+    // Once a phase has settled, the remaining spring travel must not invalidate its layout.
+    val insetFraction by derivedStateOf(structuralEqualityPolicy()) { dockEase(inline.value / 0.72f) }
+    val dropFraction by derivedStateOf(structuralEqualityPolicy()) { dockEase((inline.value - 0.42f) / 0.58f) }
+    val tabFraction by derivedStateOf(structuralEqualityPolicy()) { dockEase(inline.value / 0.72f + search.value) }
+    val searchFraction by derivedStateOf(structuralEqualityPolicy()) {
+        if (search.value <= 0f) 0f else dockEase(search.value) * (1f - dockEase(inline.value / 0.42f))
+    }
 }
 
 @Composable
-internal fun rememberMusicDock(route: String, page: Int, landscape: Boolean): MusicDock {
+internal fun rememberMusicDock(route: State<String>, tabs: MainTabState, landscape: Boolean): MusicDock {
     val density = LocalDensity.current
     val canFold = !landscape && LocalConfiguration.current.screenWidthDp >= 320
-    val searching = route == UI.Search
+    val searching by remember(route) { derivedStateOf { route.value == UI.Search } }
     var folded by rememberSaveable { mutableStateOf(false) }
-    var lastPage by rememberSaveable { mutableStateOf(route) }
-    var lastTab by rememberSaveable { mutableIntStateOf(page) }
-    LaunchedEffect(route, page) {
-        if (!searching) {
-            if (route != lastPage || lastTab != page) folded = false
-            lastPage = route
-            lastTab = page
-        }
-    }
-    val travel = remember(density, searching, canFold, route, page) {
+    val travel = remember(density, searching, canFold) {
         DockTravel(density.density) { if (!searching && canFold) folded = it }
+    }
+    // The folded state belongs to the app. Only a partial gesture belongs to the page.
+    LaunchedEffect(travel, route, tabs) {
+        snapshotFlow { route.value to tabs.currentPage }.collect { travel.reset() }
     }
     // Leave enough travel time for the label, icon and cover to move together.
     val spec = spring<Float>(dampingRatio = 0.9f, stiffness = 170f, visibilityThreshold = 0.001f)
@@ -146,6 +152,30 @@ internal fun rememberMusicDock(route: String, page: Int, landscape: Boolean): Mu
     }
 }
 
+@Immutable
+internal data class DockPalette(val dark: Boolean, val container: Color, val accent: Color) {
+    val ink = if (dark) Color.White else Color.Black
+}
+
+internal fun albumDockPalette(surface: Color, primary: Color): DockPalette {
+    val dark = surface.albumInk() == Color.White
+    // The lens already boosts backdrop saturation. Keep its dark tint near
+    // charcoal so a saturated sleeve doesn't colour the foreground twice.
+    val container = if (dark) lerp(Color(0xFF101014), surface, 0.22f) else surface
+    return DockPalette(dark, container, surface.albumHighlight(primary))
+}
+
+@Composable
+internal fun rememberDockPalette(): DockPalette {
+    val surface = LocalNavigationSurface.current?.value
+    val theme = MaterialTheme.colorScheme
+    val night = isFlamingoInDarkMode()
+    return remember(surface, theme, night) {
+        if (surface == null) DockPalette(night, theme.surfaceContainer, theme.primary)
+        else albumDockPalette(surface, theme.primary)
+    }
+}
+
 @Composable
 internal fun MusicTabBar(
     dock: MusicDock,
@@ -159,14 +189,13 @@ internal fun MusicTabBar(
     onSearch: () -> Unit,
     onBack: () -> Unit
 ) {
-    val dark = isFlamingoInDarkMode()
-    val container = MaterialTheme.colorScheme.surfaceContainer
+    val palette = rememberDockPalette()
+    val (dark, container, primary) = palette
     val style = remember(dark, container) { LiquidGlassStyle.pill(dark, container) }
     val shadows = remember(dark) { LiquidGlassShadow.dockShadows(dark) }
     val focusManager = LocalFocusManager.current
     val focus = remember { FocusRequester() }
-    val primary = MaterialTheme.colorScheme.primary
-    val ink = if (dark) Color.White else Color.Black
+    val ink = palette.ink
     val close = {
         focusManager.clearFocus(force = true)
         onBack()
@@ -194,7 +223,7 @@ internal fun MusicTabBar(
         LiquidGlassBottomDock(
             nowLabel = { current }, onLabelChange = select, items = items, backdrop = backdrop,
             modifier = Modifier.align(Alignment.CenterStart).width(leading).height(side),
-            height = side, collapse = fold, compactLabel = stringResource(
+            height = side, collapse = fold, palette = palette, compactLabel = stringResource(
                 if (dock.searching) R.string.search_return else R.string.tabs_expand
             ), onExpand = if (dock.searching) close else dock.expand
         )

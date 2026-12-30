@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import yos.music.player.ui.widgets.basic.UnboundedRippleIndication
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -101,9 +100,7 @@ import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.ui.pages.NowPlaying
 import yos.music.player.ui.pages.NowPlayingPage.Album
 import yos.music.player.ui.theme.YosRoundedCornerShape
-import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.rememberAdaptive
-import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.MINI_ARTWORK_ENDPOINT
 import yos.music.player.ui.widgets.PlayerArtworkBridge
 import yos.music.player.ui.widgets.PlayerArtworkBridgeOverlay
@@ -311,11 +308,12 @@ internal fun MiniPlayerOverlay(
                     }
                 }
 
-                val color = Color.White withNight Color(0xFF1C1C1E)
-                val isDark = isFlamingoInDarkMode()
+                val palette = rememberDockPalette()
+                val isDark = palette.dark
+                val color = if (isDark) palette.container else Color.White
                 val glassEnabled = LocalLiquidGlassConfig.current.enabled
                 val useGlassMiniPlayer = glassEnabled && glassBackdropState != null
-                val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+                val surfaceContainer = palette.container
                 val miniGlassStyle = remember(isDark, surfaceContainer) {
                     LiquidGlassStyle.pill(isDark, surfaceContainer)
                 }
@@ -651,7 +649,7 @@ internal fun MiniPlayerOverlay(
                                                         lineHeight = if (useGlassMiniPlayer) 17.sp else 16.sp,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
-                                                        color = Color.Black withNight Color.White
+                                                        color = palette.ink
                                                     )
                                                     if (useGlassMiniPlayer && artistSubtitle != null) {
                                                         Text(
@@ -661,7 +659,7 @@ internal fun MiniPlayerOverlay(
                                                             lineHeight = 14.sp,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
-                                                            color = Color.Black withNight Color.White,
+                                                            color = palette.ink,
                                                             modifier = Modifier.alpha(0.62f)
                                                         )
                                                     }
@@ -696,7 +694,7 @@ internal fun MiniPlayerOverlay(
                                                     if (MediaViewModelObject.isBuffering.value) {
                                                         CircularProgressIndicator(
                                                             modifier = Modifier.size(22.dp),
-                                                            color = Color.Black withNight Color.White,
+                                                            color = palette.ink,
                                                             strokeWidth = 2.dp
                                                         )
                                                     } else AnimatedContent(
@@ -711,14 +709,14 @@ internal fun MiniPlayerOverlay(
                                                                 painterResource(id = R.drawable.ic_nowplaying_mp_pause),
                                                                 contentDescription = "Pause",
                                                                 modifier = Modifier.fillMaxSize(),
-                                                                tint = Color.Black withNight Color.White
+                                                                tint = palette.ink
                                                             )
                                                         } else {
                                                             Icon(
                                                                 painterResource(id = R.drawable.ic_nowplaying_mp_play),
                                                                 contentDescription = "Play",
                                                                 modifier = Modifier.fillMaxSize(),
-                                                                tint = Color.Black withNight Color.White
+                                                                tint = palette.ink
                                                             )
                                                         }
                                                     }
@@ -755,7 +753,7 @@ internal fun MiniPlayerOverlay(
                                                             painterResource(id = R.drawable.ic_nowplaying_mp_fforward),
                                                             contentDescription = "Next",
                                                             modifier = Modifier.fillMaxSize(),
-                                                            tint = Color.Black withNight Color.White
+                                                            tint = palette.ink
                                                         )
                                                     }
                                                 }

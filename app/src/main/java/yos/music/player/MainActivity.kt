@@ -30,6 +30,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.navigationBars
 import yos.music.player.ui.pages.rememberMainTabState
+import yos.music.player.ui.pages.library.albums.albumInk
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
@@ -93,7 +95,7 @@ import yos.music.player.ui.widgets.basic.YosWrapper
 // Album artwork and its page background can differ in brightness. The full
 // player overrides both choices while it is visible.
 internal val LocalDarkStatusIcons = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
-internal val LocalDarkNavigationIcons = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
+internal val LocalNavigationSurface = staticCompositionLocalOf<MutableState<Color?>?> { null }
 
 class MainActivity : ComponentActivity() {
 
@@ -254,7 +256,16 @@ class MainActivity : ComponentActivity() {
                     // so MiniPlayer, BottomDock, and FloatingPopupMenu sample it instead of replaying
                     // the full NavHost display list 4-5x during scrolls and route transitions.
                     val glassMode = SettingsLibrary.liquidGlassRenderMode
-                    val darkPill = isFlamingoInDarkMode()
+                    val navigationSurface = remember { mutableStateOf<Color?>(null) }
+                    val night = isFlamingoInDarkMode()
+                    // Standard glass uses the same blur kernel for both tones. Only
+                    // Ultra also bakes the light/dark haze opacity into the shared layer.
+                    val darkPill = remember(night, glassMode) {
+                        derivedStateOf {
+                            if (night || glassMode.quality != LiquidGlassQuality.ULTRA) night
+                            else navigationSurface.value?.albumInk() == Color.White
+                        }
+                    }.value
                     val sharedStyle = remember(glassMode, darkPill) {
                         if (!glassMode.isLiquidGlass || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@remember null
                         val pill = LiquidGlassStyle.pill(darkPill)
@@ -273,10 +284,10 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val statusIcons = remember { mutableStateOf<Boolean?>(null) }
-                    val navigationIcons = remember { mutableStateOf<Boolean?>(null) }
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
-                        val useDarkIcons = !showNowPlaying.value && (navigationIcons.value ?: !isNight)
+                        val useDarkIcons = !showNowPlaying.value &&
+                            (navigationSurface.value?.let { it.albumInk() == Color.Black } ?: !isNight)
                         val darkStatus = !showNowPlaying.value && (statusIcons.value ?: !isNight)
                         DisposableEffect(drawingView, useDarkIcons, darkStatus) {
                             val window = (drawingView.context as? Activity)?.window
@@ -310,7 +321,7 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(defaultHome)
                     }
                     val tabState = rememberMainTabState()
-                    val dock = rememberMusicDock(route.value, tabState.currentPage, isLandscapeNow)
+                    val dock = rememberMusicDock(route, tabState, isLandscapeNow)
 
                     // 主界面
                     val transitionWork = remember { TransitionWork() }
@@ -320,7 +331,7 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(
                         LocalOverscrollConfiguration provides null,
                         LocalDarkStatusIcons provides statusIcons,
-                        LocalDarkNavigationIcons provides navigationIcons,
+                        LocalNavigationSurface provides navigationSurface,
                         LocalTransitionWork provides transitionWork,
                         LocalLiquidGlassConfig provides glassConfig,
                         LocalLiquidGlassBackdrop provides glassBackdropState,

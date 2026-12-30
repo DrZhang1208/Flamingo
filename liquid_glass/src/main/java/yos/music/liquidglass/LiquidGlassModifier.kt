@@ -343,7 +343,7 @@ private class LiquidGlassNode(
             return
         }
         val newPos = coordinates.positionInRoot()
-        val newBounds = coordinates.unclippedBoundsInRoot()
+        val newBounds = coordinates.unclippedBoundsInRoot(newPos)
         if (newPos != panePositionInRoot || newBounds != paneBoundsInRoot) {
             panePositionInRoot = newPos
             paneBoundsInRoot = newBounds
@@ -432,7 +432,7 @@ private class LiquidGlassNode(
             val freezeNow = freezeTransformCapture && paneBoundsInRoot.width > 0.5f && paneBoundsInRoot.height > 0.5f
             val liveCoords = if (freezeNow) null else latestCoordinates?.takeIf { it.isAttached }
             currentPos = liveCoords?.positionInRoot() ?: panePositionInRoot
-            currentBounds = liveCoords?.unclippedBoundsInRoot() ?: paneBoundsInRoot
+            currentBounds = liveCoords?.unclippedBoundsInRoot(currentPos) ?: paneBoundsInRoot
             if (!freezeNow) {
                 panePositionInRoot = currentPos
                 paneBoundsInRoot = currentBounds
@@ -451,7 +451,7 @@ private class LiquidGlassNode(
         }
         val liveSrc = source.sourceCoordinates?.takeIf { it.isAttached }
         val curSrcPos = liveSrc?.positionInRoot() ?: source.sourcePositionInRoot
-        val curSrcBounds = liveSrc?.unclippedBoundsInRoot() ?: source.sourceBoundsInRoot
+        val curSrcBounds = liveSrc?.unclippedBoundsInRoot(curSrcPos) ?: source.sourceBoundsInRoot
         val srcScaleX = if (source.sourceSize.width > 0 && curSrcBounds.width > 0.5f) {
             source.sourceSize.width.toFloat() / curSrcBounds.width
         } else {
@@ -1941,13 +1941,13 @@ private class LiquidGlassProgressiveBlurNode(
     private fun computeStripTransform(paneSize: Size, source: LiquidGlassBackdropState): BackdropSliceTransform {
         val livePane = latestCoordinates?.takeIf { it.isAttached }
         val curPanePos = livePane?.positionInRoot() ?: panePositionInRoot
-        val curPaneBounds = livePane?.unclippedBoundsInRoot() ?: paneBoundsInRoot
+        val curPaneBounds = livePane?.unclippedBoundsInRoot(curPanePos) ?: paneBoundsInRoot
         panePositionInRoot = curPanePos
         paneBoundsInRoot = curPaneBounds
 
         val liveSrc = source.sourceCoordinates?.takeIf { it.isAttached }
         val curSrcPos = liveSrc?.positionInRoot() ?: source.sourcePositionInRoot
-        val curSrcBounds = liveSrc?.unclippedBoundsInRoot() ?: source.sourceBoundsInRoot
+        val curSrcBounds = liveSrc?.unclippedBoundsInRoot(curSrcPos) ?: source.sourceBoundsInRoot
 
         val paneScaleX = if (paneSize.width > 0.5f && curPaneBounds.width > 0.5f) curPaneBounds.width / paneSize.width else 1f
         val paneScaleY = if (paneSize.height > 0.5f && curPaneBounds.height > 0.5f) curPaneBounds.height / paneSize.height else 1f
@@ -1997,7 +1997,7 @@ private class LiquidGlassProgressiveBlurNode(
             return
         }
         val newPos = coordinates.positionInRoot()
-        val newBounds = coordinates.unclippedBoundsInRoot()
+        val newBounds = coordinates.unclippedBoundsInRoot(newPos)
         if (newPos != panePositionInRoot || newBounds != paneBoundsInRoot) {
             panePositionInRoot = newPos
             paneBoundsInRoot = newBounds

@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -38,7 +39,7 @@ import yos.music.player.data.libraries.artistsList
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.LocalDarkStatusIcons
-import yos.music.player.LocalDarkNavigationIcons
+import yos.music.player.LocalNavigationSurface
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.dockEase
 import yos.music.player.ui.UI
@@ -70,10 +71,11 @@ internal fun AlbumScreen(
     val safeEnd = LocalLandscapeEndInset.current
     val dark = isFlamingoInDarkMode()
     val sample = rememberAlbumSample(cover)
+    val targetSurface = if (dark) sample?.colors?.dark ?: Color(0xFF101014)
+        else sample?.colors?.light ?: Color(0xFFF8F7F9)
     val surface by key(dark) {
         animateColorAsState(
-            if (dark) sample?.colors?.dark ?: Color(0xFF101014)
-            else sample?.colors?.light ?: Color(0xFFF8F7F9),
+            targetSurface,
             animationSpec = tween(200), label = "AlbumSurface"
         )
     }
@@ -84,13 +86,14 @@ internal fun AlbumScreen(
     val highlight = remember(surface, accent) { surface.albumHighlight(accent) }
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val statusIcons = LocalDarkStatusIcons.current
-    val navigationIcons = LocalDarkNavigationIcons.current
+    val navigationSurface = LocalNavigationSurface.current
     // On a rotated phone the system keys may be over the library rail instead.
     val navigationOnAlbum = !wide || WindowInsets.navigationBars.getRight(density, LayoutDirection.Ltr) > 0
-    if (navigationOnAlbum && navigationIcons != null) {
-        DisposableEffect(navigationIcons, darkSurface) {
-            navigationIcons.value = !darkSurface
-            onDispose { navigationIcons.value = null }
+    // Publish one palette per cover, independent of the surface animation and list scroll.
+    if (navigationOnAlbum && navigationSurface != null && sample != null) {
+        DisposableEffect(navigationSurface, targetSurface) {
+            navigationSurface.value = targetSurface
+            onDispose { navigationSurface.value = null }
         }
     }
     if (!wide && statusInset > 0.dp && sample != null && statusIcons != null) {
@@ -120,12 +123,14 @@ internal fun AlbumScreen(
     val backdrop = rememberLiquidGlassBackdropState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     CompositionLocalProvider(LocalContentColor provides ink) {
-        Box(Modifier.fillMaxSize().background(surface).padding(end = safeEnd)) {
+        Box(Modifier.fillMaxSize()
+            .then(if (safeEnd > 0.dp) Modifier.background(surface) else Modifier)
+            .padding(end = safeEnd)) {
             Box(
                 Modifier.fillMaxSize().clipToBounds().then(
-                    if (glass || blur) Modifier.liquidGlassSource(backdrop, backgroundColor = surface)
+                    if (glass || blur) Modifier.liquidGlassSource(backdrop)
                     else Modifier
-                )
+                ).background(surface)
             ) {
                 if (!wide) {
                     val coverModifier = if (effects && !AlbumBlurSupported) {
@@ -159,16 +164,20 @@ internal fun AlbumScreen(
                 }
             }
             val showBlur by remember(opacity) { derivedStateOf { opacity.value > 0f } }
-            if (blur && showBlur) {
+            if (blur) {
                 Spacer(
                     Modifier.fillMaxWidth().height(topHeight)
-                        .clipToBounds()
-                        .graphicsLayer { alpha = opacity.value }
+                        .graphicsLayer {
+                            clip = true
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = opacity.value
+                        }
                         .liquidGlassProgressiveBlur(
                             backdrop = backdrop,
                             maxBlurDp = 15f,
                             curveExponent = 1.24f,
-                            enabledOverride = true
+                            enabledOverride = true,
+                            progressProvider = { if (showBlur) 1f else 0f }
                         )
                 )
             }
