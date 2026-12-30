@@ -21,7 +21,7 @@ internal fun playbackIsWaiting(
 
 /** Retry transport failures only, not missing files, HTTP errors or bad decoders. */
 internal fun retryableNetworkPlaybackFailure(code: Int, scheme: String?, cause: Throwable?): Boolean {
-    if (scheme !in setOf("http", "https", "webdav", "smb")) return false
+    if (scheme !in setOf("http", "https", "webdav", "smb", "alist")) return false
     if (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
         code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) return true
     if (code != PlaybackException.ERROR_CODE_IO_UNSPECIFIED) return false

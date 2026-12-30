@@ -592,7 +592,7 @@ fun DownloadAndCache(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "播放远程 SMB / WebDAV 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响离线音乐）。",
+                        text = "播放远程 SMB / WebDAV / AList 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响离线音乐）。",
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

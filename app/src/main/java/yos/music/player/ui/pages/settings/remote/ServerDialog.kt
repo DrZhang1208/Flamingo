@@ -44,6 +44,7 @@ import kotlinx.coroutines.withContext
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.ServerConfig
 import yos.music.player.data.remote.ServerType
+import yos.music.player.data.remote.displayLabel
 import yos.music.player.ui.pages.settings.SwitchItem
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
@@ -65,7 +66,6 @@ internal fun ServerDialog(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    val isSmb = type == ServerType.SMB
     var form by remember(type, initial) { mutableStateOf(ServerForm.from(initial)) }
     var password by remember(initial) { mutableStateOf("") }
     var loading by remember(initial) { mutableStateOf(initial != null) }
@@ -137,7 +137,7 @@ internal fun ServerDialog(
             },
             content = {
                 ServerFields(
-                    form, { form = it }, isSmb, password, { password = it }, enabled = !busy
+                    form, { form = it }, type, password, { password = it }, enabled = !busy
                 )
             }
         ),
@@ -149,11 +149,13 @@ internal fun ServerDialog(
 private fun ServerFields(
     form: ServerForm,
     onChange: (ServerForm) -> Unit,
-    isSmb: Boolean,
+    type: ServerType,
     password: String,
     onPasswordChange: (String) -> Unit,
     enabled: Boolean
 ) {
+    val isSmb = type == ServerType.SMB
+    val isAlist = type == ServerType.ALIST
     val next = KeyboardOptions(imeAction = ImeAction.Next)
     Column(Modifier.fillMaxWidth()) {
         YosDialogTextField(
@@ -163,7 +165,11 @@ private fun ServerFields(
         YosDialogTextField(
             form.server, { onChange(form.copy(server = it)) },
             label = if (isSmb) "服务器" else "URL",
-            hint = if (isSmb) "IP 或主机名" else "https://nas.example.com",
+            hint = when {
+                isSmb -> "IP 或主机名"
+                isAlist -> "https://alist.example.com"
+                else -> "https://nas.example.com"
+            },
             modifier = Modifier.onFocusChanged {
                 if (!it.isFocused && form.server.endsWith('/') && !form.server.endsWith("://")) {
                     onChange(form.copy(server = form.server.trimEnd('/')))
@@ -188,8 +194,11 @@ private fun ServerFields(
             )
         }
         Text(
-            if (isSmb) "可填写 smb://主机/共享名，或连接后选择共享文件夹。"
-            else "URL 填写实际服务入口，如有 /dav 请保留。地址留空时从根目录浏览。",
+            when {
+                isSmb -> "可填写 smb://主机/共享名，或连接后选择共享文件夹。"
+                isAlist -> "URL 填写 AList / OpenList 站点根地址（无需 /dav）。地址留空时从根目录浏览。"
+                else -> "URL 填写实际服务入口，如有 /dav 请保留。地址留空时从根目录浏览。"
+            },
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp
         )

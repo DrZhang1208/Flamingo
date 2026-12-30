@@ -58,7 +58,7 @@ import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.remote.RemoteServerManager
-import yos.music.player.ui.pages.settings.remote.displayLabel
+import yos.music.player.data.remote.displayLabel
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI

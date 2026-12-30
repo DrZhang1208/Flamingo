@@ -10,19 +10,21 @@ import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.ServerType
 
 class RemoteDataSourceFactory(
-    private val context: Context
+    private val context: Context,
+    private val preferLocalDownload: Boolean = true
 ) : DataSource.Factory {
 
     private val defaultFactory = DefaultDataSource.Factory(context)
 
     override fun createDataSource(): DataSource {
-        return RemoteDataSource(context, defaultFactory)
+        return RemoteDataSource(context, defaultFactory, preferLocalDownload)
     }
 }
 
 class RemoteDataSource(
     private val context: Context,
-    private val defaultFactory: DataSource.Factory
+    private val defaultFactory: DataSource.Factory,
+    private val preferLocalDownload: Boolean = true
 ) : DataSource {
 
     private var delegate: DataSource? = null
@@ -36,21 +38,25 @@ class RemoteDataSource(
     override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
         val uri = dataSpec.uri
         val rawUri = uri.toString()
-        val localDownload = OfflineDownloadManager.getDownloadedFile(rawUri)
-        if (localDownload != null) {
-            delegate = defaultFactory.createDataSource()
-            listener?.let { delegate?.addTransferListener(it) }
-            val localSpec = dataSpec.buildUpon().setUri(Uri.fromFile(localDownload)).build()
-            return delegate!!.open(localSpec)
+        if (preferLocalDownload) {
+            val localDownload = OfflineDownloadManager.getDownloadedFile(rawUri)
+            if (localDownload != null) {
+                delegate = defaultFactory.createDataSource()
+                listener?.let { delegate?.addTransferListener(it) }
+                val localSpec = dataSpec.buildUpon().setUri(Uri.fromFile(localDownload)).build()
+                return delegate!!.open(localSpec)
+            }
         }
         val scheme = uri.scheme ?: when {
             rawUri.startsWith("webdav://") -> "webdav"
             rawUri.startsWith("smb://") -> "smb"
+            rawUri.startsWith("alist://") -> "alist"
             else -> null
         }
         delegate = (when (scheme) {
             "webdav" -> createWebDavSource(uri)
             "smb" -> createSmbSource(uri)
+            "alist" -> createAlistSource(uri)
             "http", "https" -> {
                 val matchingServer = findMatchingWebDavServer(uri.toString())
                 if (matchingServer != null) {
@@ -81,6 +87,14 @@ class RemoteDataSource(
         val config = findOrLoadServer(serverId) ?: throw IllegalStateException("WebDAV server not found: $serverId")
         val path = uri.path?.trimStart('/') ?: raw.substringAfter("webdav://$serverId/")
         return WebDavDataSource(config, path)
+    }
+
+    private fun createAlistSource(uri: android.net.Uri): AlistDataSource {
+        val raw = uri.toString()
+        val serverId = uri.host ?: raw.substringAfter("alist://").substringBefore("/")
+        val config = findOrLoadServer(serverId) ?: throw IllegalStateException("AList/OpenList server not found: $serverId")
+        val path = uri.path?.trimStart('/') ?: raw.substringAfter("alist://$serverId/")
+        return AlistDataSource(config, path)
     }
 
     private fun findOrLoadServer(serverId: String) = RemoteServerManager.getServer(serverId) ?: run {

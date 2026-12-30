@@ -112,7 +112,7 @@ internal class PlaybackNetworkRecovery(
 
     private fun isNetworkBackedRemote(uri: android.net.Uri?): Boolean {
         val scheme = uri?.scheme ?: return false
-        if (scheme !in setOf("http", "https", "webdav", "smb")) return false
+        if (scheme !in setOf("http", "https", "webdav", "smb", "alist")) return false
         return !OfflineDownloadManager.isDownloaded(uri.toString())
     }
 
@@ -211,7 +211,7 @@ internal class PlaybackNetworkRecovery(
             while (isActive) {
                 delay(500L)
                 val uri = player.currentMediaItem?.localConfiguration?.uri
-                val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb")
+                val isRemote = uri?.scheme in setOf("http", "https", "webdav", "smb", "alist")
                 val shouldMonitor = player.playWhenReady &&
                     player.playbackState == Player.STATE_READY &&
                     !FadeExo.isPausePending

@@ -248,7 +248,7 @@ private fun MineSources(navController: NavController, scanning: Boolean, scan: (
     val servers = RemoteServerManager.getAllServers().size
     MineSection(stringResource(R.string.mine_sources)) {
         MineRow(Icons.Rounded.CloudQueue, stringResource(R.string.mine_network),
-            subtitle = if (servers == 0) "SMB · WebDAV" else stringResource(R.string.mine_remote_summary, servers, remote)
+            subtitle = if (servers == 0) "SMB · WebDAV · AList" else stringResource(R.string.mine_remote_summary, servers, remote)
         ) { navController.toUI(UI.Settings.RemoteServerManagement) }
         MineDivider()
         MineRow(Icons.Rounded.FolderCopy, stringResource(R.string.settings_library_overview),

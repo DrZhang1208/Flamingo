@@ -35,6 +35,22 @@ internal data class ServerForm(
 
         val url = server.trim().takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
             ?.toHttpUrlOrNull()
+        if (type == ServerType.ALIST) {
+            require(url != null && url.username.isEmpty() && url.password.isEmpty() &&
+                url.query == null && url.fragment == null) { "请输入完整的 AList / OpenList URL，例如 https://alist.example.com" }
+            val folder = path.trim().trimEnd('/')
+            require("://" !in folder && '\\' !in folder) { "地址只需填写目录，如 /音乐" }
+            val parts = folder.split('/').filter { it.isNotEmpty() }
+            require(parts.none { it.replace("%2e", ".", ignoreCase = true) in listOf(".", "..") }) {
+                "地址中不能包含 . 或 .. 目录"
+            }
+            return base.copy(
+                host = url.toString().trimEnd('/'),
+                basePath = if (parts.isEmpty()) "" else parts.joinToString("/", prefix = "/"),
+                skipSslVerify = skipSsl,
+                label = label.trim().ifEmpty { url.host }
+            )
+        }
         require(url != null && url.username.isEmpty() && url.password.isEmpty() &&
             url.query == null && url.fragment == null) { "请输入完整的 WebDAV URL，例如 https://nas.example.com/dav" }
         val folder = path.trim().trimEnd('/')
@@ -71,6 +87,9 @@ internal data class ServerForm(
                 val port = smb?.port ?: config.port
                 return form.copy(server = smb?.server ?: config.host,
                     port = if (port == SmbTransport.DEFAULT_PORT) "" else port.toString())
+            }
+            if (config.type == ServerType.ALIST) {
+                return form.copy(path = config.basePath.trimEnd('/').let { if (it == "/") "" else it })
             }
             // Older versions only stored a full URL. Only split a complete path segment, never a host named "dav".
             if (config.basePath == "") return form

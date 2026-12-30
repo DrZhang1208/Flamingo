@@ -75,6 +75,7 @@ import yos.music.player.code.MediaController
 import yos.music.player.data.download.DownloadRecord
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.remote.displayLabel
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.PlayListLibrary
 import yos.music.player.data.objects.LibraryObject
@@ -545,7 +546,7 @@ private fun SongDetailContent(music: YosMediaItem) {
                         ?: ""
                     val sourceLabel = yos.music.player.data.remote.RemoteUri.parseServerId(uriStr)
                         ?.let { sid -> yos.music.player.data.remote.RemoteServerManager.getServer(sid) }
-                        ?.let { cfg -> if (cfg.type == yos.music.player.data.remote.ServerType.SMB) "SMB" else "WebDAV" }
+                        ?.let { cfg -> cfg.type.displayLabel() }
                         ?: "远程"
                     val resolvedInfo = yos.music.player.code.AudioMetadataUtils.AudioFileInfo(
                         bitrate = yos.music.player.code.AudioMetadataUtils.reliableBitrateKbps(

@@ -69,6 +69,7 @@ import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.MediaViewModelObject
+import yos.music.player.data.remote.RemoteFileNotFoundException
 import yos.music.player.data.remote.RemoteRetryManager
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.WebDavFileAccessException
@@ -327,9 +328,10 @@ class YosPlaybackService : MediaSessionService() {
             .build()
         val cacheSizeBytes = SettingsLibrary.RemoteCacheSizeMB.toLong() * 1024L * 1024L
         val cache = RemoteTrackCacheStore.getOrCreateCache(this, cacheSizeBytes)
-        val upstreamFactory = RemoteDataSourceFactory(this)
+        val directFactory = RemoteDataSourceFactory(this, preferLocalDownload = true)
+        val networkUpstreamFactory = RemoteDataSourceFactory(this, preferLocalDownload = false)
         if (cache != null) RemoteTrackCacheStore.pruneLocalCacheEntries(cache)
-        cacheManager.attach(cache, upstreamFactory)
+        cacheManager.attach(cache, networkUpstreamFactory)
 
         val player = ExoPlayer.Builder(
             this,
@@ -350,16 +352,18 @@ class YosPlaybackService : MediaSessionService() {
                 ProgressiveMediaSource.Factory(
                     if (cache != null) {
                         CacheRoutingDataSourceFactory(
-                            upstreamFactory,
-                            CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstreamFactory),
+                            directFactory,
+                            CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(networkUpstreamFactory),
                             cache
                         )
                     } else {
-                        upstreamFactory
+                        directFactory
                     }
                 ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (loadErrorInfo.exception is WebDavFileAccessException) return C.TIME_UNSET
+                        if (loadErrorInfo.exception is WebDavFileAccessException ||
+                            loadErrorInfo.exception is RemoteFileNotFoundException
+                        ) return C.TIME_UNSET
                         return super.getRetryDelayMsFor(loadErrorInfo)
                     }
                 })
@@ -469,7 +473,7 @@ class YosPlaybackService : MediaSessionService() {
 
     @OptIn(UnstableApi::class)
     private inner class PlaybackForwardingPlayer(private val player: ExoPlayer) : ForwardingPlayer(player) {
-        private val remoteSchemes = setOf("http", "https", "webdav", "smb")
+        private val remoteSchemes = setOf("http", "https", "webdav", "smb", "alist")
 
         override fun prepare() {
             val uri = player.currentMediaItem?.localConfiguration?.uri

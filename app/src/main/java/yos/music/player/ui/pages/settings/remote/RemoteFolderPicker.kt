@@ -57,6 +57,7 @@ import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.remote.RemoteFile
 import yos.music.player.data.remote.RemoteMetadataScanner
 import yos.music.player.data.remote.RemoteServerManager
+import yos.music.player.data.remote.displayLabel
 import yos.music.player.ui.pages.settings.backOr
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.SettingsChevron
@@ -129,7 +130,7 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
     BackHandler(enabled = true) { goToParent() }
 
     val folderName = currentPath.substringAfterLast('/').ifEmpty { config.label }
-    val sourceLabel = if (config.type == yos.music.player.data.remote.ServerType.SMB) "SMB" else "WebDAV"
+    val sourceLabel = config.type.displayLabel()
 
     SettingBackground {
         Title(title = folderName, showLargeTitle = false, onBack = { goToParent() }) {

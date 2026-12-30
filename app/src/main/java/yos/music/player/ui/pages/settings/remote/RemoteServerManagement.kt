@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.MoreVert
@@ -56,6 +57,7 @@ import yos.music.player.data.remote.ServerConfig
 import yos.music.player.data.remote.SmbAddress
 import yos.music.player.data.remote.ServerType
 import yos.music.player.data.remote.ServerRemovalIncomplete
+import yos.music.player.data.remote.displayLabel
 import yos.music.player.ui.pages.invalidateCachedMineCacheBytes
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.ListHeader
@@ -136,7 +138,7 @@ fun RemoteServerManagement(
                         ) {
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    if (server.type == ServerType.SMB) Icons.Filled.Lan else Icons.Filled.Cloud,
+                                    server.type.icon(),
                                     null,
                                     Modifier.size(24.dp),
                                     tint = when (connectionState) {
@@ -229,14 +231,14 @@ fun RemoteServerManagement(
 
             item("add_server") {
                 RoundColumn {
-                    for (type in listOf(ServerType.WEBDAV, ServerType.SMB)) {
-                        if (type == ServerType.SMB) Divider()
+                    listOf(ServerType.WEBDAV, ServerType.SMB, ServerType.ALIST).forEachIndexed { index, type ->
+                        if (index > 0) Divider()
                         Row(
                             Modifier.fillMaxWidth().clickable { showAddDialog = type }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(if (type == ServerType.SMB) Icons.Filled.Lan else Icons.Filled.Cloud, null,
+                            Icon(type.icon(), null,
                                 Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(12.dp))
                             Text("添加 ${type.displayLabel()} 服务器", fontSize = 16.sp,
@@ -440,4 +442,8 @@ private fun buildSubTitle(config: ServerConfig, state: RemoteConnectionState): S
     return "$hostText · $status"
 }
 
-internal fun ServerType.displayLabel(): String = if (this == ServerType.SMB) "SMB" else "WebDAV"
+private fun ServerType.icon() = when (this) {
+    ServerType.WEBDAV -> Icons.Filled.Cloud
+    ServerType.SMB -> Icons.Filled.Lan
+    ServerType.ALIST -> Icons.Filled.Dns
+}

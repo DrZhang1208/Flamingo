@@ -29,6 +29,7 @@ import yos.music.player.code.datasource.PLAYBACK_CACHE_WINDOW_BYTES
 import yos.music.player.code.datasource.shouldRouteToPlaybackCache
 import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.data.download.OfflineDownloadManager
+import yos.music.player.data.remote.RemoteFileNotFoundException
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteUri
 import yos.music.player.data.remote.WebDavFileAccessException
@@ -349,7 +350,10 @@ internal class RemoteTrackCacheManager(
                     cacheRemainingTrackOnce(uriString, serverId, cache, upstream)
                 }
 
-                if (!currentCoroutineContext().isActive || result.exceptionOrNull() is WebDavFileAccessException) break
+                if (!currentCoroutineContext().isActive ||
+                    result.exceptionOrNull() is WebDavFileAccessException ||
+                    result.exceptionOrNull() is RemoteFileNotFoundException
+                ) break
                 if (result.isSuccess) {
                     when (result.getOrThrow()) {
                         TailCacheRoundResult.DONE -> break
@@ -394,7 +398,8 @@ internal class RemoteTrackCacheManager(
             contentLength = RemoteTrackCacheStore.cachedContentLength(uriString)
         }
         if (contentLength <= 0L) {
-            val remotePath = RemoteUri.parseRemotePath(uriString)
+            val decodedPath = runCatching { Uri.parse(uriString).path?.trimStart('/') }.getOrNull()
+            val remotePath = decodedPath?.takeIf { it.isNotEmpty() } ?: RemoteUri.parseRemotePath(uriString)
             if (remotePath != null) {
                 val remoteSize = runCatching {
                     RemoteServerManager.getFileSize(serverId, remotePath)

@@ -35,6 +35,8 @@ interface DownloadTransferBackend {
 
     fun onDownloadCompleted(record: DownloadRecord)
 
+    fun onDownloadsRemoved(removed: List<DownloadRecord>) {}
+
     fun onActiveCountChanged(
         activeCount: Int,
         currentTitle: String?,
@@ -367,6 +369,7 @@ class DownloadEngine(
         val removed = repository.remove(uri)
         if (removed != null) {
             repository.deleteAssetFiles(removed)
+            runCatching { backend.onDownloadsRemoved(listOf(removed)) }
         }
         notifyActiveState(null, 0f)
         scheduleWorkersAsync()
@@ -380,7 +383,11 @@ class DownloadEngine(
                 task.job?.cancel()
             }
         }
-        repository.clearAll().forEach(repository::deleteAssetFiles)
+        val removed = repository.clearAll()
+        removed.forEach(repository::deleteAssetFiles)
+        if (removed.isNotEmpty()) {
+            runCatching { backend.onDownloadsRemoved(removed) }
+        }
         batchCompletedCount.set(0)
         batchTotalCount.set(0)
         notifyActiveState(null, 0f)

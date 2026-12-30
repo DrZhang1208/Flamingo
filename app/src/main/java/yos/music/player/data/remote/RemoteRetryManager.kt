@@ -36,8 +36,8 @@ object RemoteRetryManager {
     fun onTagExtractFailed(uri: String, serverId: String, remotePath: String, failure: Exception) {
         val (k, delay) = synchronized(lock) {
             val k = key(uri)
-            // 播放已被拒绝时，标签读取也不能在后台每 10 秒无限重试。
-            if (failure is WebDavFileAccessException) {
+            // 播放已被拒绝或文件不存在时，标签读取也不能在后台每 10 秒无限重试。
+            if (failure is WebDavFileAccessException || failure is RemoteFileNotFoundException) {
                 if (retryMap[k]?.isPlayback == true) {
                     cancelRetry(uri)
                     retryMap.remove(k)

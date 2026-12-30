@@ -14,7 +14,13 @@ import java.io.IOException
 import java.util.UUID
 import yos.music.player.data.libraries.MusicLibrary
 
-enum class ServerType { WEBDAV, SMB }
+enum class ServerType { WEBDAV, SMB, ALIST }
+
+fun ServerType.displayLabel(): String = when (this) {
+    ServerType.WEBDAV -> "WebDAV"
+    ServerType.SMB -> "SMB"
+    ServerType.ALIST -> "AList / OpenList"
+}
 enum class RemoteConnectionState { UNKNOWN, CHECKING, CONNECTED, DISCONNECTED }
 
 data class ServerConfig(
@@ -87,7 +93,8 @@ object RemoteServerManager {
 
     private val webDavTransport = WebDavTransport()
     private val smbTransport = SmbTransport()
-    private val transports get() = listOf<RemoteTransport>(webDavTransport, smbTransport)
+    private val alistTransport = AlistTransport()
+    private val transports get() = listOf<RemoteTransport>(webDavTransport, smbTransport, alistTransport)
 
     private val _connectionStates = MutableStateFlow<Map<String, RemoteConnectionState>>(emptyMap())
     val connectionStates: StateFlow<Map<String, RemoteConnectionState>> = _connectionStates
@@ -228,11 +235,16 @@ object RemoteServerManager {
     private fun transportFor(config: ServerConfig): RemoteTransport = when (config.type) {
         ServerType.WEBDAV -> webDavTransport
         ServerType.SMB -> smbTransport
+        ServerType.ALIST -> alistTransport
     }
 
     fun testConnection(config: ServerConfig, password: String?): String {
         if (config.host.isBlank()) {
-            return if (config.type == ServerType.SMB) "请输入服务器地址" else "请输入 WebDAV 地址"
+            return when (config.type) {
+                ServerType.SMB -> "请输入服务器地址"
+                ServerType.WEBDAV -> "请输入 WebDAV 地址"
+                ServerType.ALIST -> "请输入 AList / OpenList 地址"
+            }
         }
         return runCatching {
             transportFor(config).testConnection(config, password)
@@ -300,9 +312,21 @@ object RemoteServerManager {
         return smbTransport.getOrCreateContext(cfg)
     }
 
-    /** 网络恢复或播放重连前调用：驱逐 WebDAV 连接池的半开连接，并重置陈旧 SMB 会话 */
+    internal fun openAlistPlaybackResponse(
+        serverId: String,
+        remotePath: String,
+        fileUri: String,
+        range: String?
+    ): okhttp3.Response {
+        val cfg = getServer(serverId)?.takeIf { it.type == ServerType.ALIST }
+            ?: throw IOException("AList / OpenList server not found: $serverId")
+        return alistTransport.openPlaybackResponse(cfg, remotePath, fileUri, range)
+    }
+
+    /** 网络恢复或播放重连前调用：驱逐 WebDAV/AList 连接池的半开连接，并重置陈旧 SMB 会话 */
     fun onNetworkRestored() {
         webDavTransport.evictConnections()
+        alistTransport.evictConnections()
         smbTransport.resetContexts()
     }
 
@@ -352,7 +376,7 @@ object RemoteServerManager {
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
             bytes
         } catch (e: Exception) {
-            if (e !is WebDavFileAccessException) markServerFailure(serverId, cfg, e)
+            if (e !is WebDavFileAccessException && e !is RemoteFileNotFoundException) markServerFailure(serverId, cfg, e)
             throw e
         }
     }
@@ -364,7 +388,7 @@ object RemoteServerManager {
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
             stream
         } catch (e: Exception) {
-            if (e !is WebDavFileAccessException) markServerFailure(serverId, cfg, e)
+            if (e !is WebDavFileAccessException && e !is RemoteFileNotFoundException) markServerFailure(serverId, cfg, e)
             throw e
         }
     }
@@ -376,7 +400,7 @@ object RemoteServerManager {
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
             size
         }.getOrElse {
-            markServerFailure(serverId, cfg, it)
+            if (it !is WebDavFileAccessException && it !is RemoteFileNotFoundException) markServerFailure(serverId, cfg, it)
             0L
         }
     }
@@ -422,6 +446,8 @@ object RemoteServerManager {
             updateConnectionState(serverId, RemoteConnectionState.CONNECTED)
         } catch (denied: WebDavFileAccessException) {
             throw denied
+        } catch (missing: RemoteFileNotFoundException) {
+            throw missing
         } catch (cancelled: java.util.concurrent.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -450,7 +476,7 @@ object RemoteServerManager {
                 } else {
                     "（若使用 https 且为自签名证书可勾选「跳过 SSL 证书验证」）"
                 }
-                "WebDAV SSL 握手失败：$msg $schemeHint"
+                "${cfg.type.displayLabel()} SSL 握手失败：$msg $schemeHint"
             }
             is java.net.UnknownHostException -> "连接失败：无法解析主机（请检查地址是否正确）"
             is java.net.SocketTimeoutException -> "连接失败：超时（请检查网络、端口、服务器在线状态）"

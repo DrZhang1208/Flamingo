@@ -628,6 +628,39 @@ object OfflineDownloadManager {
             }
         }
 
+        override fun onDownloadsRemoved(removed: List<DownloadRecord>) {
+            val coverDir = RemoteTagDatabase.coverDir()
+            val songUpdates = mutableListOf<YosMediaItem>()
+            for (record in removed) {
+                val deletedCover = record.localCoverPath ?: continue
+                val deletedCoverUri = Uri.fromFile(File(deletedCover)).toString()
+                val fallbackUri = coverDir
+                    ?.let { File(it, "${record.uri.hashCode()}.jpg") }
+                    ?.takeIf { it.isFile && it.length() > 0L }
+                    ?.let { Uri.fromFile(it) }
+                val existingTags = runCatching { RemoteTagDatabase.get(record.uri) }.getOrNull()
+                if (existingTags != null && matchesCoverPath(existingTags.coverPath, deletedCover, deletedCoverUri)) {
+                    runCatching {
+                        RemoteTagDatabase.put(record.uri, existingTags.copy(coverPath = fallbackUri?.toString()))
+                    }
+                }
+                val existingSong = MusicLibrary.findSongByUri(record.uri)
+                if (existingSong != null && matchesCoverPath(existingSong.thumb?.toString(), deletedCover, deletedCoverUri)) {
+                    songUpdates.add(existingSong.copy(thumb = fallbackUri))
+                }
+            }
+            if (songUpdates.isNotEmpty()) {
+                MusicLibrary.updateSongsInFullList(songUpdates)
+            }
+        }
+
+        private fun matchesCoverPath(candidate: String?, deletedPath: String, deletedFileUri: String): Boolean {
+            if (candidate.isNullOrBlank()) return false
+            if (candidate == deletedPath || candidate == deletedFileUri) return true
+            val normalized = candidate.removePrefix("file://").removePrefix("file:")
+            return normalized == deletedPath
+        }
+
         override fun onActiveCountChanged(
             activeCount: Int,
             currentTitle: String?,

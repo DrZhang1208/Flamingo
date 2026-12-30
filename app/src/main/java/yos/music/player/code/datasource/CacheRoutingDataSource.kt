@@ -34,8 +34,12 @@ internal fun resolvePlaybackDataSourceRoute(
  * adds a write turnaround to every first play.
  */
 internal fun shouldRouteToPlaybackCache(rawUri: String, scheme: String?): Boolean = when (scheme) {
-    "webdav", "smb", "http", "https" -> true
-    else -> scheme == null && (rawUri.startsWith("webdav://") || rawUri.startsWith("smb://"))
+    "webdav", "smb", "alist", "http", "https" -> true
+    else -> scheme == null && (
+        rawUri.startsWith("webdav://") ||
+            rawUri.startsWith("smb://") ||
+            rawUri.startsWith("alist://")
+        )
 }
 
 /**
@@ -154,6 +158,18 @@ private class CacheRoutingDataSource(
     private fun openNextWindow(): Boolean {
         val baseSpec = originalSpec ?: return false
         if (knownTotalLength > 0L && currentPos >= knownTotalLength) return false
+        val localDownload = downloadedFileResolver(baseSpec.uri.toString())
+        if (localDownload != null) {
+            windowed = false
+            active = direct
+            val localSpec = baseSpec.buildUpon()
+                .setUri(Uri.fromFile(localDownload))
+                .setPosition(currentPos)
+                .setLength(C.LENGTH_UNSET.toLong())
+                .build()
+            direct.open(localSpec)
+            return true
+        }
         // 若上一窗口发现该服务端忽略 Range 返回 HTTP 200，立即停止继续分窗，
         // 退回单次开放式读取，避免后续每 2MB 都从头丢弃造成 O(N^2) 流量与超时
         if (isWebDavSequentialRead(baseSpec.uri.toString())) {

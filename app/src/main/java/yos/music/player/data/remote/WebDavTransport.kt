@@ -14,12 +14,19 @@ import java.util.concurrent.TimeUnit
  * WebDAV 传输实现：OkHttp 手写 PROPFIND / Range GET，解析失败降级 HTML 目录页。
  * 逻辑自 RemoteServerManager 平移，语义不变。
  */
-internal class WebDavTransport : RemoteTransport {
+internal fun parseHeadContentLength(response: Response): Long {
+    if (!response.isSuccessful) return 0L
+    val fromHeader = response.header("Content-Length")?.trim()?.toLongOrNull()
+    if (fromHeader != null && fromHeader >= 0L) return fromHeader
+    return response.body?.contentLength()?.coerceAtLeast(0L) ?: 0L
+}
 
-    private val baseClient = OkHttpClient.Builder()
+internal class WebDavTransport(
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+) : RemoteTransport {
 
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
     private val playbackClients = ConcurrentHashMap<String, OkHttpClient>()
@@ -142,15 +149,19 @@ internal class WebDavTransport : RemoteTransport {
     override fun getFileSize(config: ServerConfig, remotePath: String): Long {
         val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath)
-        val resp = client.newCall(Request.Builder().url(url).head().build()).execute()
-        // HEAD 响应也必须关闭，否则连接占住直到 GC
-        resp.use { return it.body?.contentLength()?.coerceAtLeast(0) ?: 0L }
+        val resp = client.newCall(
+            Request.Builder().url(url).head().header("User-Agent", WEBDAV_USER_AGENT).build()
+        ).execute()
+        // HEAD 响应也必须关闭，否则连接占住直到 GC；错误响应（如 403/404）不能把错误正文长度当文件大小
+        resp.use { return parseHeadContentLength(it) }
     }
 
     override fun headMetadata(config: ServerConfig, remotePath: String): RemoteFileIdentity {
         val client = getOrCreateClient(config)
         val url = buildUrl(config, remotePath)
-        val resp = client.newCall(Request.Builder().url(url).head().build()).execute()
+        val resp = client.newCall(
+            Request.Builder().url(url).head().header("User-Agent", WEBDAV_USER_AGENT).build()
+        ).execute()
         resp.use {
             if (!it.isSuccessful) return RemoteFileIdentity()
             val etag = it.header("ETag")?.trim('"')
@@ -250,7 +261,10 @@ internal class WebDavTransport : RemoteTransport {
         range: String? = null,
         isCancelled: () -> Boolean = { false }
     ): Response = openWebDavFile(
-        buildUrl(config, path), RemoteUri.buildUri(config.id, path, config.type), range, isCancelled
+        url = buildUrl(config, path),
+        fileUri = RemoteUri.buildUri(config.id, path, config.type),
+        range = range,
+        isCancelled = isCancelled
     )
 
     private fun buildClient(config: ServerConfig, password: String?): OkHttpClient {
