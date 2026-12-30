@@ -481,7 +481,8 @@ internal fun createPlaylistDialogPage(
         YosDialogTextField(
             value = newPlaylistName.value,
             onValueChange = { newPlaylistName.value = it },
-            placeholder = "歌单名称"
+            label = "歌单名称",
+            hint = "输入名称"
         )
     },
     positiveContent = "创建并添加",

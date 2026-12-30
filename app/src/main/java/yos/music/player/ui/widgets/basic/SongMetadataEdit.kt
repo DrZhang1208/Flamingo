@@ -16,11 +16,11 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -754,55 +755,55 @@ private fun MetadataEditForm(
                     }
 
                     Column {
-                        YosDialogTextField(title, { title = it }, placeholder = "标题", position = YosDialogFieldPosition.First)
-                        YosDialogTextField(artist, { artist = it }, placeholder = "艺术家", position = YosDialogFieldPosition.Middle)
-                        YosDialogTextField(album, { album = it }, placeholder = "专辑", position = YosDialogFieldPosition.Middle)
-                        YosDialogTextField(albumArtist, { albumArtist = it }, placeholder = "专辑艺人", position = YosDialogFieldPosition.Middle)
-                        YosDialogTextField(genre, { genre = it }, placeholder = "流派", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(title, { title = it }, label = "标题", hint = "歌曲名称", position = YosDialogFieldPosition.First)
+                        YosDialogTextField(artist, { artist = it }, label = "艺术家", hint = "艺人姓名", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(album, { album = it }, label = "专辑", hint = "专辑名称", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(albumArtist, { albumArtist = it }, label = "专辑艺人", hint = "艺人姓名", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(genre, { genre = it }, label = "流派", hint = "如 流行", position = YosDialogFieldPosition.Middle)
                         YosDialogTextField(
-                            year, { year = it }, placeholder = "年份（如 2024）",
+                            year, { year = it }, label = "年份", hint = "如 2024",
                             position = YosDialogFieldPosition.Middle,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                         )
-                        YosDialogTextField(composer, { composer = it }, placeholder = "作曲", position = YosDialogFieldPosition.Middle)
-                        YosDialogTextField(lyricist, { lyricist = it }, placeholder = "作词", position = YosDialogFieldPosition.Middle)
-                        Row(Modifier.fillMaxWidth()) {
+                        YosDialogTextField(composer, { composer = it }, label = "作曲", hint = "作曲人", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(lyricist, { lyricist = it }, label = "作词", hint = "作词人", position = YosDialogFieldPosition.Middle)
+                        MetadataNumberPair { fieldModifier ->
                             YosDialogTextField(
-                                trackNumber, { trackNumber = it }, placeholder = "音轨号",
-                                modifier = Modifier.weight(1f),
+                                trackNumber, { trackNumber = it }, label = "音轨号", hint = "如 1",
+                                modifier = fieldModifier,
                                 position = YosDialogFieldPosition.Middle,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
                             YosDialogTextField(
-                                trackTotal, { trackTotal = it }, placeholder = "总轨数",
-                                modifier = Modifier.weight(1f),
+                                trackTotal, { trackTotal = it }, label = "总轨数", hint = "如 12",
+                                modifier = fieldModifier,
                                 position = YosDialogFieldPosition.Middle,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
                         }
-                        Row(Modifier.fillMaxWidth()) {
+                        MetadataNumberPair { fieldModifier ->
                             YosDialogTextField(
-                                discNumber, { discNumber = it }, placeholder = "碟号",
-                                modifier = Modifier.weight(1f),
+                                discNumber, { discNumber = it }, label = "碟号", hint = "如 1",
+                                modifier = fieldModifier,
                                 position = YosDialogFieldPosition.Middle,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
                             YosDialogTextField(
-                                discTotal, { discTotal = it }, placeholder = "总碟数",
-                                modifier = Modifier.weight(1f),
+                                discTotal, { discTotal = it }, label = "总碟数", hint = "如 2",
+                                modifier = fieldModifier,
                                 position = YosDialogFieldPosition.Middle,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
                         }
                         YosDialogTextField(
-                            bpm, { bpm = it }, placeholder = "BPM",
+                            bpm, { bpm = it }, label = "BPM", hint = "如 120",
                             position = YosDialogFieldPosition.Middle,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                         )
-                        YosDialogTextField(label, { label = it }, placeholder = "唱片公司 / 厂牌", position = YosDialogFieldPosition.Middle)
-                        YosDialogTextField(copyright, { copyright = it }, placeholder = "版权信息", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(label, { label = it }, label = "厂牌", hint = "唱片公司", position = YosDialogFieldPosition.Middle)
+                        YosDialogTextField(copyright, { copyright = it }, label = "版权", hint = "版权信息", position = YosDialogFieldPosition.Middle)
                         YosDialogTextField(
-                            comment, { comment = it }, placeholder = "备注",
+                            comment, { comment = it }, label = "备注", hint = "添加备注",
                             position = YosDialogFieldPosition.Last,
                             singleLine = false
                         )
@@ -835,7 +836,8 @@ private fun MetadataEditForm(
                     YosDialogTextField(
                         value = lyrics,
                         onValueChange = { lyrics = it },
-                        placeholder = "在此编辑内嵌歌词（支持纯文本或 [00:12.34] LRC 时间轴）",
+                        label = "内嵌歌词",
+                        hint = "输入纯文本或带时间轴的 LRC 歌词",
                         modifier = Modifier.heightIn(min = 380.dp),
                         position = YosDialogFieldPosition.Single,
                         singleLine = false
@@ -905,26 +907,15 @@ private fun MetadataEditForm(
                                             )
                                         }
                                         Spacer(Modifier.height(6.dp))
-                                        Box(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clip(YosRoundedCornerShape(12.dp))
-                                                .border(
-                                                    width = 0.5.dp,
-                                                    color = (Color.Black withNight Color.White).copy(alpha = 0.12f),
-                                                    shape = YosRoundedCornerShape(12.dp)
-                                                )
-                                        ) {
-                                            YosDialogTextField(
-                                                value = entry.value,
-                                                onValueChange = { newVal ->
-                                                    val pos = extraTagList.indexOfFirst { it.id == entry.id }
-                                                    if (pos >= 0) extraTagList[pos] = extraTagList[pos].copy(value = newVal)
-                                                },
-                                                placeholder = "值（多个值用 ; 分隔）",
-                                                position = YosDialogFieldPosition.Single
-                                            )
-                                        }
+                                        YosDialogTextField(
+                                            value = entry.value,
+                                            onValueChange = { newVal ->
+                                                val pos = extraTagList.indexOfFirst { it.id == entry.id }
+                                                if (pos >= 0) extraTagList[pos] = extraTagList[pos].copy(value = newVal)
+                                            },
+                                            label = "标签值",
+                                            hint = "多个值用英文分号分隔"
+                                        )
                                     }
                                 }
                             }
@@ -933,8 +924,8 @@ private fun MetadataEditForm(
                     }
 
                     Column {
-                        YosDialogTextField(newTagKey, { newTagKey = it }, placeholder = "新标签键（如 MOOD / ISRC）", position = YosDialogFieldPosition.First)
-                        YosDialogTextField(newTagValue, { newTagValue = it }, placeholder = "新标签值", position = YosDialogFieldPosition.Last)
+                        YosDialogTextField(newTagKey, { newTagKey = it }, label = "标签键", hint = "如 MOOD、ISRC", position = YosDialogFieldPosition.First)
+                        YosDialogTextField(newTagValue, { newTagValue = it }, label = "标签值", hint = "输入标签值", position = YosDialogFieldPosition.Last)
                     }
                     Spacer(Modifier.height(8.dp))
                     SmallActionChip("添加自定义标签") {
@@ -957,6 +948,19 @@ private fun MetadataEditForm(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MetadataNumberPair(content: @Composable (Modifier) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 每格留出 40dp 内边距和间隔，以及三字标题、数字和光标的宽度。
+        val minimumCell = 40.dp + 96.dp * LocalDensity.current.fontScale
+        if (maxWidth >= minimumCell * 2) {
+            Row(Modifier.fillMaxWidth()) { content(Modifier.weight(1f)) }
+        } else {
+            Column(Modifier.fillMaxWidth()) { content(Modifier) }
         }
     }
 }

@@ -1,6 +1,8 @@
 package yos.music.player.data.remote
 
 import jcifs.CIFSContext
+import jcifs.SmbTransportPool
+import jcifs.context.CIFSContextWrapper
 import jcifs.DialectVersion
 import jcifs.ResolverType
 import jcifs.config.BaseConfiguration
@@ -61,6 +63,7 @@ internal class SmbTransport : RemoteTransport {
     }
 
     private fun buildContext(config: ServerConfig, password: String?): CIFSContext {
+        val address = SmbAddress.parse(config.host, config.port.takeIf { it in 1..65535 } ?: DEFAULT_PORT)
         val base = BaseContext(FlamingoConfiguration())
         val pwd = password ?: RemoteServerManager.getPassword(config.id)
         val authenticator = if ((config.username.isNullOrBlank()) && pwd.isNullOrBlank()) {
@@ -68,7 +71,23 @@ internal class SmbTransport : RemoteTransport {
         } else {
             NtlmPasswordAuthenticator(config.domain ?: "", config.username ?: "", pwd ?: "")
         }
-        return base.withCredentials(authenticator)
+        val context = base.withCredentials(authenticator)
+        if (address.port == DEFAULT_PORT || address.folder.isNotEmpty()) return context
+
+        // jcifs-ng 2.1.10 recreates the IPC$ URL without a port when enumerating shares.
+        // Keep that RPC on this server's configured port without redirecting other hosts.
+        val pool = context.transportPool
+        val serverPool = object : SmbTransportPool by pool {
+            override fun getSmbTransport(
+                tc: CIFSContext, name: String, port: Int, exclusive: Boolean, forceSigning: Boolean
+            ): jcifs.SmbTransport {
+                val useServerPort = name.equals(address.host, true) && (port <= 0 || port == DEFAULT_PORT)
+                return pool.getSmbTransport(tc, name, if (useServerPort) address.port else port, exclusive, forceSigning)
+            }
+        }
+        return object : CIFSContextWrapper(context) {
+            override fun getTransportPool() = serverPool
+        }
     }
 
     /** 真实 jcifs URL：smb://host[:port]/path；445 端口省略 */
@@ -77,7 +96,7 @@ internal class SmbTransport : RemoteTransport {
     override fun connect(config: ServerConfig, password: String?) {
         val ctx = buildContext(config, password)
         try {
-            // 验证方式：枚举服务器根的共享列表（后续浏览也依赖这一步）
+            // 按配置验证共享列表或指定的共享目录。
             SmbFile(buildUrl(config, ""), ctx).use { root ->
                 root.listFiles()
             }
@@ -102,7 +121,7 @@ internal class SmbTransport : RemoteTransport {
             SmbFile(buildUrl(config, ""), ctx).use { root ->
                 root.listFiles()
             }
-            "连接成功，可访问共享列表"
+            "连接成功，可访问服务器目录"
         } finally {
             runCatching { ctx.close() }
         }
@@ -249,15 +268,9 @@ internal class SmbTransport : RemoteTransport {
         /** 供 SmbDataSource 构建真实 jcifs URL：smb://host[:port]/path；445 端口省略。
          *  路径必须保持原始字符：jcifs 不做百分号解码，中文/空格按原样走 SMB 的 UTF-16 编码。 */
         fun buildUrlFor(config: ServerConfig, path: String): String {
-            // 兼容用户把 smb:// 前缀或 host:port 一起填进主机字段的情况
-            val raw = config.host.trim()
-                .removePrefix("smb://").removePrefix("SMB://").trimEnd('/')
-            val host = raw.substringBefore(':')
-            val inlinePort = raw.substringAfter(':', "").toIntOrNull()
-            val port = inlinePort ?: config.port.takeIf { it in 1..65535 } ?: DEFAULT_PORT
-            val clean = path.trimStart('/')
-            val base = if (port == DEFAULT_PORT) "smb://$host" else "smb://$host:$port"
-            return if (clean.isEmpty()) "$base/" else "$base/$clean"
+            val port = config.port.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+            val address = SmbAddress.parse(config.host, port)
+            return "smb://${address.authority}${address.folder}/${path.trimStart('/')}"
         }
     }
 }

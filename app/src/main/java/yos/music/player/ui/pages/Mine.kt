@@ -295,12 +295,8 @@ private fun MineDownloads(onClick: () -> Unit) {
 
 @Composable
 private fun MinePreferences(navController: NavController, totalPlays: Int?, openTimer: () -> Unit) {
-    val glass = when (SettingsLibrary.liquidGlassRenderMode) {
-        LiquidGlassRenderMode.GLASS_ULTRA -> R.string.settings_performance_ui_glass_mode_ultra
-        LiquidGlassRenderMode.GLASS_STANDARD -> R.string.settings_performance_ui_glass_mode_standard
-        LiquidGlassRenderMode.LEGACY_BLUR -> R.string.settings_performance_ui_glass_mode_blur
-        LiquidGlassRenderMode.OFF -> R.string.settings_performance_ui_glass_mode_off
-    }
+    val glass = if (SettingsLibrary.liquidGlassRenderMode == LiquidGlassRenderMode.GLASS_ULTRA)
+        R.string.settings_performance_ui_glass_mode_ultra else R.string.settings_performance_ui_glass_mode_standard
     val version by produceState("") {
         value = withContext(Dispatchers.IO) { runCatching { AppUtils.getAppVersionName() }.getOrNull().orEmpty() }
     }
@@ -312,7 +308,8 @@ private fun MinePreferences(navController: NavController, totalPlays: Int?, open
         ) { navController.toUI(UI.PlayCountStats) }
         MineDivider()
         MineRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_performance_ui_title),
-            value = stringResource(glass)) { navController.toUI(UI.Settings.UserInterfaceSetting) }
+            value = stringResource(R.string.settings_performance_ui_glass_effect_title) + " · " + stringResource(glass)
+        ) { navController.toUI(UI.Settings.UserInterfaceSetting) }
         MineDivider()
         MineRow(Icons.Rounded.Subtitles, stringResource(R.string.settings_performance_lyric_title)) {
             navController.toUI(UI.Settings.LyricSetting)
@@ -336,7 +333,7 @@ private fun MinePreferences(navController: NavController, totalPlays: Int?, open
 private fun MineTimer(openTimer: () -> Unit) {
     val active = SleepTimerManager.isActive.value
     val value = when {
-        !active -> stringResource(R.string.settings_performance_ui_glass_mode_off)
+        !active -> stringResource(R.string.mine_timer_off)
         SleepTimerManager.isExtendToSongEnd.value && SleepTimerManager.remainingSeconds.intValue == 0 ->
             stringResource(R.string.mine_song_end)
         else -> SleepTimerManager.getFormattedRemainingTime()

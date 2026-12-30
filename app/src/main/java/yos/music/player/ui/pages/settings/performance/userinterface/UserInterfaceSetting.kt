@@ -52,29 +52,18 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
 
                             Divider()
 
-                            val ultraLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_ultra)
                             val standardLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_standard)
-                            val blurLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_blur)
-                            val offLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_off)
-                            val modeOptions = remember(ultraLabel, standardLabel, blurLabel, offLabel) {
-                                listOf(
-                                    LiquidGlassRenderMode.GLASS_ULTRA to ultraLabel,
-                                    LiquidGlassRenderMode.GLASS_STANDARD to standardLabel,
-                                    LiquidGlassRenderMode.LEGACY_BLUR to blurLabel,
-                                    LiquidGlassRenderMode.OFF to offLabel
-                                )
-                            }
-                            val currentMode = SettingsLibrary.liquidGlassRenderMode
-                            val currentLabel = modeOptions.firstOrNull { it.first == currentMode }?.second ?: ultraLabel
-
+                            val enhancedLabel = stringResource(id = R.string.settings_performance_ui_glass_mode_ultra)
                             SelectItem(
                                 title = stringResource(id = R.string.settings_performance_ui_glass_effect_title),
-                                items = modeOptions.map { it.second },
-                                value = currentLabel,
+                                items = listOf(standardLabel, enhancedLabel),
+                                value = if (SettingsLibrary.liquidGlassRenderMode == LiquidGlassRenderMode.GLASS_ULTRA)
+                                    enhancedLabel else standardLabel,
                                 onValueChange = { selectedLabel ->
-                                    val selectedMode = modeOptions.firstOrNull { it.second == selectedLabel }?.first
-                                        ?: LiquidGlassRenderMode.GLASS_ULTRA
-                                    SettingsLibrary.setLiquidGlassRenderMode(selectedMode)
+                                    SettingsLibrary.setLiquidGlassRenderMode(
+                                        if (selectedLabel == enhancedLabel) LiquidGlassRenderMode.GLASS_ULTRA
+                                        else LiquidGlassRenderMode.GLASS_STANDARD
+                                    )
                                 }
                             )
                         }

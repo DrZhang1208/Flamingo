@@ -1,7 +1,6 @@
 package yos.music.player.ui.pages.settings.remote
 
 import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
@@ -25,12 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import yos.music.player.ui.pages.settings.CACHE_LIMIT_OPTIONS
 import yos.music.player.ui.pages.settings.SelectItem
 import yos.music.player.ui.pages.settings.formatStorageSize
-import yos.music.player.ui.pages.settings.SwitchItem
 import yos.music.player.ui.pages.settings.Divider
-import yos.music.player.ui.theme.YosRoundedCornerShape
-import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.widgets.basic.YosDialogFieldPosition
-import yos.music.player.ui.widgets.basic.YosDialogTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,17 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.data.libraries.MusicLibrary
@@ -63,6 +52,7 @@ import yos.music.player.data.remote.RemoteConnectionState
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteTagDatabase
 import yos.music.player.data.remote.ServerConfig
+import yos.music.player.data.remote.SmbAddress
 import yos.music.player.data.remote.ServerType
 import yos.music.player.data.remote.ServerRemovalIncomplete
 import yos.music.player.ui.pages.invalidateCachedMineCacheBytes
@@ -368,7 +358,6 @@ fun RemoteServerManagement(
     // 添加服务器对话框（按类型）
     showAddDialog?.let { addType ->
         ServerDialog(
-            title = "添加 ${addType.displayLabel()} 服务器",
             type = addType,
             onDismiss = { showAddDialog = null },
             onSaved = { saved ->
@@ -383,7 +372,6 @@ fun RemoteServerManagement(
     if (showEditDialog != null) {
         val s = showEditDialog!!
         ServerDialog(
-            title = "编辑服务器",
             type = s.type,
             initial = s,
             onDismiss = { showEditDialog = null },
@@ -445,135 +433,10 @@ private fun buildSubTitle(config: ServerConfig, state: RemoteConnectionState): S
         RemoteConnectionState.UNKNOWN -> "待检测"
     }
     val hostText = if (config.type == ServerType.SMB && config.port != 445) {
-        "${config.host}:${config.port}"
-    } else config.host
+        runCatching { SmbAddress.parse(config.host, config.port) }
+            .getOrNull()?.let { it.authority + it.folder } ?: config.host
+    } else config.host.trimEnd('/')
     return "$hostText · $status"
 }
 
 internal fun ServerType.displayLabel(): String = if (this == ServerType.SMB) "SMB" else "WebDAV"
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ServerDialog(
-    title: String,
-    type: ServerType,
-    initial: ServerConfig? = null,
-    onDismiss: () -> Unit,
-    onSaved: (ServerConfig) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var label by remember { mutableStateOf(initial?.label ?: "") }
-    var host by remember { mutableStateOf(initial?.host ?: "") }
-    var port by remember { mutableStateOf((initial?.port?.takeIf { type == ServerType.SMB })?.toString() ?: "") }
-    var domain by remember { mutableStateOf(initial?.domain ?: "") }
-    var username by remember { mutableStateOf(initial?.username ?: "") }
-    var password by remember(initial?.id) { mutableStateOf("") }
-    var passwordEdited by remember(initial?.id) { mutableStateOf(false) }
-    var loadingPassword by remember(initial?.id) { mutableStateOf(initial != null) }
-    LaunchedEffect(initial?.id) {
-        if (initial == null) return@LaunchedEffect
-        val loaded = withContext(Dispatchers.IO) { runCatching { RemoteServerManager.getPassword(initial.id) } }
-        if (loaded.isFailure) {
-            Toast.makeText(context, "读取服务器凭据失败", Toast.LENGTH_LONG).show()
-            onDismiss()
-        } else {
-            if (!passwordEdited) password = loaded.getOrNull().orEmpty()
-            loadingPassword = false
-        }
-    }
-    var skipSsl by remember { mutableStateOf(initial?.skipSslVerify ?: false) }
-    var connecting by remember { mutableStateOf(false) }
-    val isSmb = type == ServerType.SMB
-
-    OptionDialog(
-        icon = { Spacer(Modifier.size(0.dp)) },
-        title = title,
-        subTitle = if (isSmb) "填写服务器地址与账号（局域网 NAS 常用）" else "输入完整的 WebDAV 地址",
-        content = {
-            Column(Modifier.fillMaxWidth()) {
-                YosDialogTextField(label, { label = it }, placeholder = "连接名",
-                    position = YosDialogFieldPosition.First)
-                if (isSmb) {
-                    YosDialogTextField(host, { host = it }, placeholder = "地址（IP 或主机名）",
-                        position = YosDialogFieldPosition.Middle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    YosDialogTextField(port, { port = it }, placeholder = "端口（默认 445）",
-                        position = YosDialogFieldPosition.Middle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                    YosDialogTextField(domain, { domain = it }, placeholder = "域（可选，NAS 一般留空）",
-                        position = YosDialogFieldPosition.Middle)
-                } else {
-                    YosDialogTextField(host, { host = it }, placeholder = "地址",
-                        position = YosDialogFieldPosition.Middle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                }
-                YosDialogTextField(username, { username = it }, placeholder = "用户名（可选）",
-                    position = YosDialogFieldPosition.Middle)
-                YosDialogTextField(password, { passwordEdited = true; password = it }, placeholder = "密码（可选）",
-                    position = YosDialogFieldPosition.Last,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                if (!isSmb) {
-                    // 独立的开关行卡片：与上方输入组留出间距，自带圆角
-                    Box(Modifier.fillMaxWidth().padding(top = 10.dp)
-                        .clip(YosRoundedCornerShape(12.dp)).background(Color.White withNight Color(0xFF2C2C30))) {
-                        SwitchItem(title = "跳过 SSL 证书验证（自签名证书）",
-                            onClick = { skipSsl = !skipSsl }, checkedLambda = { skipSsl })
-                    }
-                }
-            }
-        },
-        positiveContent = if (loadingPassword) "读取中..." else if (connecting) "连接中..." else "连接",
-        dismissOnPositive = false,
-        onPositive = {
-            if (connecting || loadingPassword) return@OptionDialog
-            if (host.isBlank()) {
-                Toast.makeText(context, if (isSmb) "请输入服务器地址" else "请输入 WebDAV 地址", Toast.LENGTH_SHORT).show()
-                return@OptionDialog
-            }
-            if (isSmb && port.isNotBlank() && port.toIntOrNull() !in 1..65535) {
-                Toast.makeText(context, "端口无效（1-65535）", Toast.LENGTH_SHORT).show()
-                return@OptionDialog
-            }
-            val cfg = if (isSmb) {
-                ServerConfig(
-                    id = initial?.id ?: "", type = ServerType.SMB, label = label.ifBlank { host },
-                    host = host, port = port.toIntOrNull() ?: 445,
-                    domain = domain.ifBlank { null },
-                    username = username.ifBlank { null },
-                    authRequired = username.isNotBlank()
-                )
-            } else {
-                ServerConfig(
-                    id = initial?.id ?: "", type = ServerType.WEBDAV, label = label.ifBlank { host },
-                    host = host, username = username.ifBlank { null },
-                    authRequired = username.isNotBlank(), skipSslVerify = skipSsl
-                )
-            }
-            val pwd = password.ifBlank { null }
-            val credential = if (passwordEdited) password else pwd
-            connecting = true
-            scope.launch(Dispatchers.IO) {
-                val result = RemoteServerManager.testConnection(cfg, pwd)
-                ensureActive()
-                val saved = if (result.startsWith("连接成功")) runCatching {
-                    if (initial == null) RemoteServerManager.addServer(cfg, pwd)
-                    else cfg.also { RemoteServerManager.updateServer(it, credential) }
-                }.getOrNull() else null
-                withContext(Dispatchers.Main) {
-                    connecting = false
-                    if (saved != null) {
-                        onSaved(saved)
-                    } else {
-                        val message = if (result.startsWith("连接成功")) "服务器保存失败，请检查存储空间后重试" else result
-                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        },
-        negativeContent = "取消",
-        onNegative = { onDismiss() },
-        onDismissRequest = onDismiss
-    )
-}

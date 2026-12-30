@@ -129,7 +129,8 @@ fun PlayLists(
                 YosDialogTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
-                    placeholder = "歌单名称"
+                    label = "歌单名称",
+                    hint = "输入名称"
                 )
             },
             positiveContent = "创建",
@@ -321,7 +322,8 @@ private fun LazyItemScope.PlayListItem(
                     YosDialogTextField(
                         value = renameText,
                         onValueChange = { renameText = it },
-                        placeholder = "歌单名称"
+                        label = "歌单名称",
+                        hint = "输入新名称"
                     )
                 },
                 positiveContent = "确定", negativeContent = "取消",

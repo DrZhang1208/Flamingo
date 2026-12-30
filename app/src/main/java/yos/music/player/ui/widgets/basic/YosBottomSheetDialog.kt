@@ -850,14 +850,11 @@ private fun FlClashFloatingDialogHost(
     }
 }
 
-/**
- * Circular top-left close button styled after FlClash `SheetToolBar` / `TonalButton`
- * with `ElasticPress` swell and haptic click.
- */
 @Composable
-internal fun FlClashDialogCloseButton(
+internal fun DialogHeaderButton(
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
 ) {
     val isDark = isFlamingoInDarkMode()
     val context = LocalContext.current
@@ -871,10 +868,8 @@ internal fun FlClashDialogCloseButton(
     val surfaceColor = (if (isDark) Color.White else Color.Black).copy(
         alpha = if (isDark) 0.12f else 0.075f
     )
-    val iconColor = (if (isDark) Color.White else Color.Black).copy(alpha = 0.82f)
-
     Box(
-        modifier = modifier
+        modifier = Modifier
             .size(36.dp)
             .graphicsLayer {
                 scaleX = scale
@@ -885,6 +880,7 @@ internal fun FlClashDialogCloseButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                enabled = enabled,
                 role = Role.Button,
                 onClick = {
                     Vibrator.click(context)
@@ -893,12 +889,15 @@ internal fun FlClashDialogCloseButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = "关闭",
-            modifier = Modifier.size(19.dp),
-            tint = iconColor
-        )
+        val tint = (if (isDark) Color.White else Color.Black).copy(alpha = 0.82f)
+        CompositionLocalProvider(LocalContentColor provides tint, content = content)
+    }
+}
+
+@Composable
+private fun FlClashDialogCloseButton(onClick: () -> Unit) {
+    DialogHeaderButton(onClick) {
+        Icon(Icons.Rounded.Close, "关闭", Modifier.size(19.dp))
     }
 }
 
@@ -910,6 +909,7 @@ private fun FlClashDialogHeader(
     horizontal: Boolean = false,
     showCloseButton: Boolean = true,
     onCloseClick: () -> Unit,
+    headerAction: (@Composable () -> Unit)?,
     dragModifier: Modifier = Modifier
 ) {
     if (horizontal) {
@@ -950,6 +950,7 @@ private fun FlClashDialogHeader(
                     )
                 }
             }
+            headerAction?.invoke()
         }
     } else {
         Column(
@@ -981,7 +982,7 @@ private fun FlClashDialogHeader(
                         .weight(1f)
                         .padding(horizontal = 8.dp)
                 )
-                Spacer(Modifier.size(36.dp))
+                if (headerAction != null) headerAction() else Spacer(Modifier.size(36.dp))
             }
             Box(
                 modifier = Modifier.padding(top = 6.dp),
@@ -1029,7 +1030,8 @@ class OptionDialogPage(
     val dismissOnNegative: Boolean = true,
     val onPositive: (() -> Unit)? = null,
     val onNegative: (() -> Unit)? = null,
-    val horizontalTitle: Boolean = false
+    val horizontalTitle: Boolean = false,
+    val headerAction: (@Composable (DialogDismissAction) -> Unit)? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1263,6 +1265,7 @@ private fun OptionDialogBody(
             horizontal = page.horizontalTitle,
             showCloseButton = showCloseButton,
             onCloseClick = animatedDismiss,
+            headerAction = page.headerAction?.let { action -> { action(animatedDismiss) } },
             dragModifier = dragModifier
         )
 

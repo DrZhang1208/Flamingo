@@ -51,8 +51,7 @@ object SettingsLibrary {
             LyricCustomFontName
             MssGpuAccelerationEnabled
             NowplayingBackgroundEffect
-            BarBlurEffect
-            LiquidGlassMode
+            liquidGlassRenderMode
             TabTransitionStyle
             LyricsHideControls
             NotificationEnableIcon
@@ -335,30 +334,31 @@ object SettingsLibrary {
         initialValue = false
     )
 
-    /**
-     * 界面工具栏模糊效果（旧版开关，与 LiquidGlassMode 联动兼容）
-     */
-    var BarBlurEffect by mutableDataSaverStateOf(
-        dataSaverInterface = SettingsSaver,
-        key = "settings_performance_ui_blur_effect",
-        initialValue = false
-    )
+    private const val GLASS_MODE_KEY = "settings_performance_ui_liquid_glass_mode"
+    private const val LEGACY_BLUR_KEY = "settings_performance_ui_blur_effect"
 
-    /**
-     * 界面视觉材质模式（液态玻璃-极致 / 液态玻璃-标准 / 传统模糊 / 关闭）
-     */
-    var LiquidGlassMode by mutableDataSaverStateOf(
-        dataSaverInterface = SettingsSaver,
-        key = "settings_performance_ui_liquid_glass_mode",
-        initialValue = LiquidGlassRenderMode.GLASS_ULTRA.key
-    )
+    // 首次读取时完成迁移，避免页面先于后台预加载显示旧模式。
+    private val glassModeSetting by lazy {
+        val hasLegacySwitch = SettingsSaver.contains(LEGACY_BLUR_KEY)
+        val saved = SettingsSaver.readData(GLASS_MODE_KEY, "")
+        // 老版本即使选择了液态玻璃也会写入旧开关，优先保留明确的档位。
+        if ((hasLegacySwitch && saved.isEmpty()) || !LiquidGlassRenderMode.fromKey(saved).isLiquidGlass) {
+            SettingsSaver.saveData(GLASS_MODE_KEY, LiquidGlassRenderMode.GLASS_STANDARD.key)
+        }
+        if (hasLegacySwitch) SettingsSaver.remove(LEGACY_BLUR_KEY)
+        mutableDataSaverStateOf(
+            dataSaverInterface = SettingsSaver,
+            key = GLASS_MODE_KEY,
+            initialValue = LiquidGlassRenderMode.GLASS_ULTRA.key,
+            async = false
+        )
+    }
 
     val liquidGlassRenderMode: LiquidGlassRenderMode
-        get() = LiquidGlassRenderMode.fromKey(LiquidGlassMode)
+        get() = LiquidGlassRenderMode.fromKey(glassModeSetting.value)
 
     fun setLiquidGlassRenderMode(mode: LiquidGlassRenderMode) {
-        LiquidGlassMode = mode.key
-        BarBlurEffect = (mode == LiquidGlassRenderMode.LEGACY_BLUR)
+        glassModeSetting.value = if (mode.isLiquidGlass) mode.key else LiquidGlassRenderMode.GLASS_STANDARD.key
     }
 
     /**

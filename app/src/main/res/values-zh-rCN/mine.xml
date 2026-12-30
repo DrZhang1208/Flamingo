@@ -10,6 +10,7 @@
     <string name="mine_playback_preferences">播放与显示</string>
     <string name="mine_play_counts">播放次数</string>
     <string name="mine_timer">睡眠定时</string>
+    <string name="mine_timer_off">关闭</string>
     <string name="mine_song_end">播完当前歌曲</string>
     <string name="mine_scan_failed">媒体库刷新失败</string>
 </resources>

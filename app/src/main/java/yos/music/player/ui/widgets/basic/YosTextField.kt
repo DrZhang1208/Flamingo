@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,13 +32,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,95 +95,101 @@ fun SearchTextField(
 /** 相邻输入框的组内位置：决定外沿圆角与分割线归属 */
 enum class YosDialogFieldPosition { Single, First, Middle, Last }
 
-/**
- * 弹窗输入框：iOS 表单单元格风格——纯白底、外沿 0.5dp 细线，相邻字段
- * 以 [YosDialogFieldPosition] 拼成一组（首字段上圆角、末字段下圆角、
- * 中间收方，交界处的描边叠出细分隔线）。
- */
+/** 标题和提示都放在编辑器的装饰区内，点击整行即可聚焦。 */
 @Composable
 fun YosDialogTextField(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
+    label: String,
     modifier: Modifier = Modifier,
     position: YosDialogFieldPosition = YosDialogFieldPosition.Single,
     singleLine: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    hint: String = "",
+    enabled: Boolean = true,
+    trailingIcon: (@Composable () -> Unit)? = null
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val shape = remember(position) {
         when (position) {
-            YosDialogFieldPosition.Single -> YosRoundedCornerShape(12.dp)
-            YosDialogFieldPosition.First -> YosRoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-            YosDialogFieldPosition.Middle -> YosRoundedCornerShape(0.dp)
-            YosDialogFieldPosition.Last -> YosRoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+            YosDialogFieldPosition.Single -> YosRoundedCornerShape(18.dp)
+            YosDialogFieldPosition.First -> YosRoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+            YosDialogFieldPosition.Middle -> RectangleShape
+            YosDialogFieldPosition.Last -> YosRoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
         }
     }
     val fieldBackground = Color.White withNight Color(0xFF2C2C30)
-    val hairline = (Color.Black withNight Color.White).copy(alpha = 0.15f)
-    val fixedLineHeight = 22.sp
+    val ink = Color.Black withNight Color.White
+    val textColor = ink.copy(alpha = if (enabled) 1f else 0.45f)
+    val style = TextStyle(
+        color = textColor,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        textAlign = if (singleLine) TextAlign.End else TextAlign.Start
+    )
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
+        enabled = enabled,
         singleLine = singleLine,
-        textStyle = TextStyle(
-            color = Color.Black withNight Color.White,
-            fontSize = 16.sp,
-            lineHeight = fixedLineHeight
-        ),
+        textStyle = style,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
-        interactionSource = interactionSource,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().background(fieldBackground, shape),
         decorationBox = { inner ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(fieldBackground, shape)
-            ) {
-                // 单行输入框固定 48dp 高度，确保空态/英文/中文下高度与基线完全一致；
-                // 多行输入框保持 48dp 最小高度，避免空态塌陷同时允许内容自然换行。
-                val contentModifier = if (singleLine) {
-                    Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 14.dp)
-                } else {
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = 14.dp, vertical = 13.dp)
-                }
+            val editor: @Composable (Modifier) -> Unit = { editorModifier ->
+                // 将可用宽度传给 inner，短文本及光标也能贴齐右端。
                 Box(
-                    modifier = contentModifier,
-                    contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
+                    modifier = editorModifier,
+                    contentAlignment = if (singleLine) Alignment.CenterEnd else Alignment.TopStart,
+                    propagateMinConstraints = true
                 ) {
-                    if (value.isEmpty()) {
+                    if (value.isEmpty() && hint.isNotEmpty()) {
                         Text(
-                            text = placeholder,
-                            fontSize = 15.sp,
-                            lineHeight = fixedLineHeight,
-                            color = (Color.Black withNight Color.White).copy(alpha = 0.4f),
-                            maxLines = 1,
+                            text = hint,
+                            style = style,
+                            color = ink.copy(alpha = if (enabled) 0.48f else 0.34f),
+                            maxLines = if (singleLine) 1 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     inner()
                 }
-                // 相邻字段间只以横向细线分割，不带外框。
-                // 分割线画在未缩进的外层，直接全宽；不能用负 padding 抵消
-                // 内层缩进（Compose padding 不接受负值，会直接崩溃）。
+            }
+            Box(Modifier.fillMaxWidth()) {
+                if (singleLine) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            .padding(start = 16.dp, end = if (trailingIcon == null) 16.dp else 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = textColor, fontSize = 16.sp, lineHeight = 22.sp)
+                        Spacer(Modifier.size(8.dp))
+                        editor(Modifier.weight(1f))
+                        trailingIcon?.invoke()
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, color = textColor, fontSize = 16.sp, lineHeight = 22.sp,
+                                modifier = Modifier.weight(1f))
+                            trailingIcon?.invoke()
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        editor(Modifier.fillMaxWidth())
+                    }
+                }
                 if (position == YosDialogFieldPosition.First || position == YosDialogFieldPosition.Middle) {
                     Box(
                         Modifier
                             .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp)
                             .fillMaxWidth()
                             .height(0.5.dp)
-                            .background(hairline)
+                            .background(ink.copy(alpha = 0.15f))
                     )
                 }
             }
