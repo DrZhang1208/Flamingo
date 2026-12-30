@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
@@ -63,6 +64,7 @@ import yos.music.player.ui.pages.settings.SettingsExpandableSection
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.yosRoundColumn
 import yos.music.player.ui.pages.settings.backOr
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,15 +108,14 @@ fun RemoteServerManagement(
                 item("empty") {
                     Text("暂无远程服务器", modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
                 }
-            }
-
-            for (server in servers) {
-                val sid = server.id
-                val connectionState = connectionStates[sid] ?: RemoteConnectionState.UNKNOWN
-                val connected = connectionState == RemoteConnectionState.CONNECTED
-                val menuOpen = openMenuId == sid
-                item("server_$sid") {
-                    RoundColumn {
+            } else {
+                yosRoundColumn {
+                    itemsIndexed(servers, key = { _, server -> "server_${server.id}" }) { index, server ->
+                        val sid = server.id
+                        val connectionState = connectionStates[sid] ?: RemoteConnectionState.UNKNOWN
+                        val connected = connectionState == RemoteConnectionState.CONNECTED
+                        val menuOpen = openMenuId == sid
+                        if (index > 0) Divider(Modifier.padding(start = 36.dp))
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable(enabled = connectionState != RemoteConnectionState.CHECKING) {
@@ -223,7 +224,7 @@ fun RemoteServerManagement(
                         }
                     }
                 }
-                item("space_$sid") { GroupSpacer() }
+                item("space_servers") { GroupSpacer() }
             }
 
             item("add_server") {
