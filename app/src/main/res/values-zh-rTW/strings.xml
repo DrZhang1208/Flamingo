@@ -206,7 +206,7 @@
     <string name="home_quick_recent_added">最近加入</string>
         <string name="home_entry_songs_count">%d 首歌曲</string>
     <string name="home_quick_shuffle_desc">漫遊資料庫</string>
-    <string name="page_library_downloads">已下載</string>
+    <string name="page_library_downloads">離線音樂</string>
     <string name="download_notification_channel">離線下載</string>
     <string name="download_notification_channel_desc">顯示遠端歌曲離線下載進度</string>
     <string name="download_notification_downloading">正在下載離線音樂</string>

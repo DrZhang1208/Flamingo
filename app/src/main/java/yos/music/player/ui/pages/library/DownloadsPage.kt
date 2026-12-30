@@ -314,7 +314,7 @@ private fun LazyListScope.downloadedTabContent(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "暂无已下载的离线歌曲",
+                    text = "暂无离线歌曲",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -506,7 +506,7 @@ private fun DownloadsSegmentedBar(
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         val tabs = listOf(
-            DownloadsTab.DOWNLOADED to if (downloadedCount > 0) "已下载 ($downloadedCount)" else "已下载",
+            DownloadsTab.DOWNLOADED to if (downloadedCount > 0) "已完成 ($downloadedCount)" else "已完成",
             DownloadsTab.ACTIVE to if (pendingCount > 0) "下载中 ($pendingCount)" else "下载中"
         )
         tabs.forEach { (tab, label) ->

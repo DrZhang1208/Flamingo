@@ -26,7 +26,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -78,7 +77,7 @@ internal fun AlbumHero(
     val edge = remember(colors, surface, landscape) {
         // Before API 28 a ComposeShader cannot combine two linear gradients.
         if (landscape || colors == null || Build.VERSION.SDK_INT < 28) null
-        else colors.edge.map { lerp(surface, it, 0.26f) }
+        else colors.edge.map { surface.albumEdge(it) }
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (landscape) {

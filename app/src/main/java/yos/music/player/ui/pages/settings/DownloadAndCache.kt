@@ -509,7 +509,7 @@ fun DownloadAndCache(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = "已下载音乐",
+                                text = "离线音乐",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -592,7 +592,7 @@ fun DownloadAndCache(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "播放远程 SMB / WebDAV 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响已下载的离线音乐）。",
+                        text = "播放远程 SMB / WebDAV 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响离线音乐）。",
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -639,7 +639,7 @@ fun DownloadAndCache(
                         icon = Icons.Rounded.MusicNote,
                         iconTint = audioColor,
                         title = "清除音频缓存",
-                        subtitle = "不影响已下载的离线音乐",
+                        subtitle = "不影响离线音乐",
                         trailing = formatStorageSize(breakdown.audioBytes),
                         isDark = isDark,
                         onClick = { clearConfirm = CacheClearTarget.AUDIO }
@@ -649,7 +649,7 @@ fun DownloadAndCache(
                         icon = Icons.Rounded.Image,
                         iconTint = CoverAccentColor,
                         title = "清除标签与封面缓存",
-                        subtitle = "不影响已下载歌曲的本地封面",
+                        subtitle = "不影响离线歌曲的本地封面",
                         trailing = "${snapshot.tagCount} 条",
                         isDark = isDark,
                         onClick = { clearConfirm = CacheClearTarget.TAGS_AND_COVERS }
@@ -669,7 +669,7 @@ fun DownloadAndCache(
                         icon = Icons.Rounded.CleaningServices,
                         iconTint = DangerAccentColor,
                         title = "一键清理全部缓存",
-                        subtitle = "释放临时缓存，保留已下载离线音乐",
+                        subtitle = "释放临时缓存，保留离线音乐",
                         trailing = formatStorageSize(breakdown.audioBytes + breakdown.coverBytes),
                         isDestructive = true,
                         isDark = isDark,
@@ -680,7 +680,7 @@ fun DownloadAndCache(
                         icon = Icons.Rounded.DeleteSweep,
                         iconTint = DangerAccentColor,
                         title = "清空全部离线下载",
-                        subtitle = "删除所有已下载的远程歌曲及离线附件",
+                        subtitle = "删除所有远程歌曲的离线副本及附件",
                         trailing = "${downloadSummary.completedCount} 首",
                         isDestructive = true,
                         isDark = isDark,
@@ -688,7 +688,7 @@ fun DownloadAndCache(
                             if (downloadSummary.completedCount > 0 || pendingCount > 0) {
                                 clearConfirm = CacheClearTarget.DOWNLOADS
                             } else {
-                                Toast.makeText(context, "暂无已下载内容", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "暂无离线内容", Toast.LENGTH_SHORT).show()
                             }
                         }
                     )
@@ -700,11 +700,11 @@ fun DownloadAndCache(
 
     clearConfirm?.let { target ->
         val (dialogTitle, dialogSubtitle) = when (target) {
-            CacheClearTarget.AUDIO -> "清除音频缓存" to "确定要清除所有临时音频缓存吗？已下载的离线音乐不会受影响。"
-            CacheClearTarget.TAGS_AND_COVERS -> "清除标签与封面缓存" to "确定要清除远程音乐标签与封面缓存吗？已下载歌曲的本地封面会继续保留。"
+            CacheClearTarget.AUDIO -> "清除音频缓存" to "确定要清除所有临时音频缓存吗？离线音乐不会受影响。"
+            CacheClearTarget.TAGS_AND_COVERS -> "清除标签与封面缓存" to "确定要清除远程音乐标签与封面缓存吗？离线歌曲的本地封面会继续保留。"
             CacheClearTarget.LYRICS -> "清除歌词缓存" to "确定要清除当前内存中的歌词缓存吗？"
-            CacheClearTarget.ALL -> "清理全部缓存" to "确定要清理临时音频、标签封面与歌词缓存吗？已下载的离线音乐和本地歌曲不会受影响。"
-            CacheClearTarget.DOWNLOADS -> "清空全部离线下载" to "确定要删除全部 ${downloadSummary.completedCount} 首已下载离线歌曲及下载任务吗？删除后离线将无法播放。"
+            CacheClearTarget.ALL -> "清理全部缓存" to "确定要清理临时音频、标签封面与歌词缓存吗？离线音乐和本地歌曲不会受影响。"
+            CacheClearTarget.DOWNLOADS -> "清空全部离线下载" to "确定要删除全部 ${downloadSummary.completedCount} 首离线歌曲及下载任务吗？删除后离线将无法播放。"
         }
         OptionDialog(
             icon = {

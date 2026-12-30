@@ -19,13 +19,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
@@ -84,13 +82,13 @@ fun MusicList(
                 fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium,
                 color = if (isPlaying) highlightColor else normalColor
             )
-            if (isDownloaded || subtitleText.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            if (subtitleText.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isDownloaded) {
                     OfflineDownloadedBadge()
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    text = if (subtitleText.isEmpty()) stringResource(R.string.page_library_downloads) else subtitleText,
+                    text = subtitleText,
                     modifier = Modifier
                         .then(
                             if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
@@ -103,6 +101,7 @@ fun MusicList(
                 )
             }
         }
+        if (isDownloaded && subtitleText.isEmpty()) OfflineDownloadedBadge()
         SongMenuIcon(
             music, navController, showArtistMenuItem = artistContext == null,
             showAlbumMenuItem = artistContext == null, showRemoveFromPlaylist = showRemoveFromPlaylist

@@ -8,13 +8,13 @@ import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,7 +25,7 @@ import yos.music.player.data.download.EnqueueOutcome
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.YosMediaItem
 
-internal val OfflineBadgeColor = Color(0xFF10B981)
+private val DownloadDialogColor = Color(0xFF10B981)
 internal const val BATCH_DOWNLOAD_CONFIRM_THRESHOLD = 10
 
 internal fun buildSongDownloadMenuItem(
@@ -47,7 +47,7 @@ internal fun buildSongDownloadMenuItem(
                         EnqueueOutcome.PAUSED_FOR_WIFI ->
                             Toast.makeText(context, "当前非 Wi-Fi，已加入队列等待下载", Toast.LENGTH_SHORT).show()
                         EnqueueOutcome.ALREADY_DOWNLOADED ->
-                            Toast.makeText(context, "歌曲已下载", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "歌曲可离线播放", Toast.LENGTH_SHORT).show()
                         EnqueueOutcome.ALREADY_QUEUED ->
                             Toast.makeText(context, "歌曲已在下载队列中", Toast.LENGTH_SHORT).show()
                         EnqueueOutcome.SKIPPED_LOCAL -> Unit
@@ -139,7 +139,7 @@ internal suspend fun triggerBatchDownloadWithFeedback(
         result.alreadyQueuedCount > 0 ->
             "相关歌曲已在下载队列中"
         result.alreadyDownloadedCount > 0 ->
-            "所有远程歌曲均已下载"
+            "所有远程歌曲均可离线播放"
         else ->
             "没有可下载的远程歌曲"
     }
@@ -159,7 +159,7 @@ internal fun BatchDownloadConfirmDialog(
             Icon(
                 imageVector = Icons.Rounded.Download,
                 contentDescription = null,
-                tint = OfflineBadgeColor,
+                tint = DownloadDialogColor,
                 modifier = Modifier.size(30.dp)
             )
         },
@@ -181,8 +181,8 @@ internal fun BatchDownloadConfirmDialog(
 fun OfflineDownloadedBadge(modifier: Modifier = Modifier) {
     Icon(
         imageVector = Icons.Rounded.ArrowCircleDown,
-        contentDescription = "已下载",
-        tint = OfflineBadgeColor,
-        modifier = modifier.size(12.5.dp)
+        contentDescription = "可离线播放",
+        tint = LocalContentColor.current.copy(alpha = 0.38f),
+        modifier = modifier.size(12.dp)
     )
 }

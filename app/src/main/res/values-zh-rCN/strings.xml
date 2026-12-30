@@ -243,7 +243,7 @@
     <string name="home_quick_recent_added">最近添加</string>
         <string name="home_entry_songs_count">%d 首歌曲</string>
     <string name="home_quick_shuffle_desc">漫游资料库</string>
-    <string name="page_library_downloads">已下载</string>
+    <string name="page_library_downloads">离线音乐</string>
     <string name="download_notification_channel">离线下载</string>
     <string name="download_notification_channel_desc">显示远程歌曲离线下载进度</string>
     <string name="download_notification_downloading">正在下载离线音乐</string>

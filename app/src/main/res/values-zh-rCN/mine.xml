@@ -4,7 +4,7 @@
     <string name="mine_remote_summary">%1$d 台服务器 · %2$d 首远程歌曲</string>
     <string name="mine_local_summary">%1$d 首本地歌曲 · 共 %2$d 个文件夹</string>
     <string name="mine_listening_week">本周 %1$s</string>
-    <string name="mine_downloaded">已下载 %1$d 首</string>
+    <string name="mine_downloaded">离线音乐 %1$d 首</string>
     <string name="mine_downloading">下载中 %1$d 首</string>
     <string name="mine_cache_usage">缓存 %1$s</string>
     <string name="mine_playback_preferences">播放与显示</string>

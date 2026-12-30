@@ -404,7 +404,7 @@ private fun PreparingFileContent(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (downloadedBytes > 0L) "已下载 ${formatBytes(downloadedBytes)}" else "正在连接服务器…",
+                if (downloadedBytes > 0L) "已接收 ${formatBytes(downloadedBytes)}" else "正在连接服务器…",
                 fontSize = 12.sp,
                 modifier = Modifier.alpha(0.6f)
             )

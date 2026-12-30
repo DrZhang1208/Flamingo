@@ -88,9 +88,10 @@ import yos.music.player.ui.theme.rememberAdaptive
 import yos.music.player.ui.widgets.basic.SongMetadataEditorHost
 import yos.music.player.ui.widgets.basic.YosWrapper
 
-// Only full-bleed artwork may override the status icons. The player and
-// system navigation bar keep their own appearance.
+// Album artwork and its page background can differ in brightness. The full
+// player overrides both choices while it is visible.
 internal val LocalDarkStatusIcons = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
+internal val LocalDarkNavigationIcons = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
 
 class MainActivity : ComponentActivity() {
 
@@ -270,9 +271,10 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val statusIcons = remember { mutableStateOf<Boolean?>(null) }
+                    val navigationIcons = remember { mutableStateOf<Boolean?>(null) }
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
-                        val useDarkIcons = !showNowPlaying.value && !isNight
+                        val useDarkIcons = !showNowPlaying.value && (navigationIcons.value ?: !isNight)
                         val darkStatus = !showNowPlaying.value && (statusIcons.value ?: !isNight)
                         DisposableEffect(drawingView, useDarkIcons, darkStatus) {
                             val window = (drawingView.context as? Activity)?.window
@@ -313,6 +315,7 @@ class MainActivity : ComponentActivity() {
                     val visibleRoutes = navController.visibleEntries.collectAsState()
                     CompositionLocalProvider(
                         LocalDarkStatusIcons provides statusIcons,
+                        LocalDarkNavigationIcons provides navigationIcons,
                         LocalTransitionWork provides transitionWork,
                         LocalLiquidGlassConfig provides glassConfig,
                         LocalLiquidGlassBackdrop provides glassBackdropState,

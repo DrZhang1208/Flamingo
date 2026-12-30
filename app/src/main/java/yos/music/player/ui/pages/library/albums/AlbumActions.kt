@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,23 +85,16 @@ private fun isAlbumQueue(songs: List<YosMediaItem>): Boolean? {
     }
 }
 
-@Composable
-internal fun AlbumActions(
-    songs: List<YosMediaItem>,
-    collapse: () -> Float,
-    foreground: Color,
-    surface: Color,
-    modifier: Modifier = Modifier
+// The controls can leave the lazy list while an album is still being queued.
+// Keep commands and the batch confirmation alive for the screen's lifetime.
+internal class AlbumCommands(
+    val songs: List<YosMediaItem>,
+    val download: () -> Unit,
+    private val scope: CoroutineScope
 ) {
-    val scope = rememberCoroutineScope()
-    val current = isAlbumQueue(songs)
-    var starting by remember { mutableStateOf(false) }
-    val enabled = songs.isNotEmpty() && current != null && !starting
-    val shuffled = current == true && MediaController.shuffleEnabled.value
-    val buffering = current == true && MediaViewModelObject.isBuffering.value
-    val playing = current == true && (MediaViewModelObject.isPlaying.value || buffering)
-    val label = stringResource(if (playing) R.string.download_action_pause else R.string.normal_button_play)
-    val secondary = foreground.copy(alpha = 0.085f).compositeOver(surface)
+    var starting by mutableStateOf(false)
+        private set
+
     fun start(random: Boolean) {
         if (starting || songs.isEmpty()) return
         starting = true
@@ -113,12 +107,41 @@ internal fun AlbumActions(
             }
         }
     }
+}
 
+@Composable
+internal fun rememberAlbumCommands(songs: List<YosMediaItem>): AlbumCommands {
+    val scope = rememberCoroutineScope()
+    val download = rememberBatchDownload("下载整张专辑") {
+        val records = OfflineDownloadManager.records.value
+        songs.filter { it.serverId != null && it.uri != null && records[it.uri.toString()]?.isActive != true }
+            .distinctBy { it.uri }
+    }
+    return remember(LibraryRef(songs), download, scope) { AlbumCommands(songs, download, scope) }
+}
+
+@Composable
+internal fun AlbumActions(
+    commands: AlbumCommands,
+    collapse: () -> Float,
+    foreground: Color,
+    surface: Color,
+    modifier: Modifier = Modifier
+) {
+    val songs = commands.songs
+    val current = isAlbumQueue(songs)
+    val starting = commands.starting
+    val enabled = songs.isNotEmpty() && current != null && !starting
+    val shuffled = current == true && MediaController.shuffleEnabled.value
+    val buffering = current == true && MediaViewModelObject.isBuffering.value
+    val playing = current == true && (MediaViewModelObject.isPlaying.value || buffering)
+    val label = stringResource(if (playing) R.string.download_action_pause else R.string.normal_button_play)
+    val secondary = foreground.copy(alpha = 0.085f).compositeOver(surface)
     Layout(modifier = modifier.fillMaxWidth().height(56.dp), content = {
         val shuffleColor by animateColorAsState(if (shuffled) foreground else secondary, label = "shuffle")
         val shuffleInk by animateColorAsState(if (shuffled) surface else foreground, label = "shuffleInk")
         AlbumButton(stringResource(R.string.normal_button_shuffle), shuffleColor, enabled, shuffled,
-            onClick = { if (current == true) MediaController.toggleShuffle() else start(true) }) {
+            onClick = { if (current == true) MediaController.toggleShuffle() else commands.start(true) }) {
             Icon(painterResource(R.drawable.button_icon_shuffle), null, Modifier.size(27.dp), tint = shuffleInk)
         }
         AlbumButton(label, foreground, enabled, onClick = {
@@ -129,11 +152,11 @@ internal fun AlbumActions(
                 } else {
                     player?.fadePlay()
                 }
-            } else start(false)
+            } else commands.start(false)
         }) {
             AlbumPlayLabel(playing, buffering || starting, label, surface)
         }
-        key(LibraryRef(songs)) { AlbumDownloadButton(songs, foreground, secondary) }
+        key(LibraryRef(songs)) { AlbumDownloadButton(songs, foreground, secondary, commands.download) }
     }) { children, constraints ->
         // Only remeasure the controls on scroll. Their touch targets follow the visible shapes.
         val t = collapse().coerceIn(0f, 1f)
@@ -238,7 +261,7 @@ private fun albumDownload(uris: Set<String>, records: Map<String, DownloadRecord
     }
     val progress = (done + partial) / uris.size
     return when {
-        done == uris.size -> AlbumDownload(DownloadStatus.COMPLETED, 1f, "整张专辑已下载")
+        done == uris.size -> AlbumDownload(DownloadStatus.COMPLETED, 1f, "整张专辑可离线播放")
         active > 0 && done + active == uris.size -> AlbumDownload(DownloadStatus.DOWNLOADING, progress,
             "正在下载，已完成 $done/${uris.size} 首")
         failed -> AlbumDownload(DownloadStatus.FAILED, progress, "下载失败，重试下载")
@@ -248,13 +271,10 @@ private fun albumDownload(uris: Set<String>, records: Map<String, DownloadRecord
 }
 
 @Composable
-private fun AlbumDownloadButton(songs: List<YosMediaItem>, ink: Color, fill: Color) {
+private fun AlbumDownloadButton(
+    songs: List<YosMediaItem>, ink: Color, fill: Color, download: () -> Unit
+) {
     val context = LocalContext.current
-    val download = rememberBatchDownload("下载整张专辑") {
-        val records = OfflineDownloadManager.records.value
-        songs.filter { it.serverId != null && it.uri != null && records[it.uri.toString()]?.isActive != true }
-            .distinctBy { it.uri }
-    }
     // A restored album has no confirmed state until the first snapshot. Never
     // animate from a download arrow or accept a tap while that check is pending.
     val state = produceState<AlbumDownload?>(null) {

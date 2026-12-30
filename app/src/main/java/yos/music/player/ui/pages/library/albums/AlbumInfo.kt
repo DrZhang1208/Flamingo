@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -65,11 +65,9 @@ import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
-import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
-import yos.music.player.ui.widgets.basic.YosWrapper
 
 private class AlbumDetail(tracks: List<YosMediaItem>) {
     val songs = tracks.sortedWith { a, b ->
@@ -175,7 +173,7 @@ fun AlbumInfo(
                 albumName, songs, album.cover, album.year, navController,
                 onBack = onBack ?: { navController.popBackStack(); Unit },
                 onOpenArtist = ::openArtist
-            ) {
+            ) { highlight ->
                 item {
                     AlbumDivider()
                 }
@@ -206,6 +204,7 @@ fun AlbumInfo(
                             AlbumSongsItem(
                                 music = music,
                                 mainArtists = mainArtists,
+                                highlightColor = highlight,
                                 isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
                             ) {
                                 scope.launch(Dispatchers.IO) {
@@ -224,7 +223,7 @@ fun AlbumInfo(
                                         .padding(start = 54.dp, end = 20.dp)
                                         .alpha(0.25f)
                                         .height(0.5.dp)
-                                        .background(Color.Black withNight Color.White)
+                                        .background(LocalContentColor.current)
                                 )
                             }
                         }
@@ -289,7 +288,7 @@ private fun AlbumDivider(modifier: Modifier = Modifier) =
             .padding(horizontal = 20.dp)
             .alpha(0.2f)
             .height(0.5.dp)
-            .background(Color.Black withNight Color.White)
+            .background(LocalContentColor.current)
     )
 
 @Composable
@@ -297,14 +296,14 @@ private fun AlbumSongsItem(
     modifier: Modifier = Modifier,
     music: YosMediaItem,
     mainArtists: List<String>,
+    highlightColor: Color,
     isDownloaded: Boolean = false,
     onClick: () -> Unit
 ) {
     val isPlaying by remember(music.uri) {
         derivedStateOf { music.uri != null && MediaController.musicPlaying.value?.uri == music.uri }
     }
-    val highlightColor = MaterialTheme.colorScheme.primary
-    val normalColor = Color.Black withNight Color.White
+    val normalColor = LocalContentColor.current
 
     Row(
         modifier = modifier
@@ -339,43 +338,23 @@ private fun AlbumSongsItem(
                 lineHeight = 20.sp,
                 color = if (isPlaying) highlightColor else normalColor
             )
-            YosWrapper {
-                val needShowArtists = remember(music.artists, mainArtists) {
-                    !mainArtists.containsAll(music.artistsList ?: defaultArtists)
-                }
-                if (needShowArtists || isDownloaded) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isDownloaded) {
-                            OfflineDownloadedBadge()
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        if (needShowArtists) {
-                            Text(
-                                text = music.artistsName ?: defaultArtistsName,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .alpha(0.4f)
-                                    .then(
-                                        if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
-                                        else Modifier
-                                    ),
-                                lineHeight = 16.sp,
-                                color = if (isPlaying) highlightColor.copy(alpha = 0.7f) else normalColor.copy(alpha = 0.7f)
-                            )
-                        } else {
-                            Text(
-                                text = "已下载",
-                                fontSize = 11.sp,
-                                color = Color(0xFF10B981).copy(alpha = 0.85f),
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-                }
+            val needShowArtists = remember(music.artists, mainArtists) {
+                !mainArtists.containsAll(music.artistsList ?: defaultArtists)
+            }
+            if (needShowArtists) {
+                Text(
+                    text = music.artistsName ?: defaultArtistsName,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
+                    modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                        else Modifier,
+                    lineHeight = 16.sp,
+                    color = normalColor.copy(alpha = 0.64f)
+                )
             }
         }
+        if (isDownloaded) OfflineDownloadedBadge()
         SongMenuIcon(music, showArtistMenuItem = false, showAlbumMenuItem = false)
     }
 }

@@ -164,7 +164,7 @@ fun NormalMusic(
             Title(title = pageTitle, onBack = onBack) {}
         } else if (currentList.isEmpty()) {
             val message = if (listKind == LibraryListKind.DOWNLOADS) {
-                "暂无已下载的离线歌曲"
+                "暂无离线歌曲"
             } else {
                 stringResource(id = R.string.tip_no_song)
             }
@@ -204,7 +204,7 @@ fun NormalMusic(
 
             Box(Modifier.fillMaxSize()) {
                 if (showSortDialog.value) {
-                    // 「最近播放」额外提供“最近播放时间”选项，「已下载」提供“下载时间”选项
+                    // 「最近播放」额外提供“最近播放时间”选项，「离线音乐」提供“下载时间”选项
                     val sortOptions = remember(listKind) {
                         buildList {
                             if (listKind == LibraryListKind.RECENT_PLAYED) {

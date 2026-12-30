@@ -597,7 +597,7 @@ private fun SongDetailContent(music: YosMediaItem) {
                     DetailRow("文件格式", fileInfo.format)
                     DetailRow("文件来源", fileInfo.source)
                     offlineSizeBytes?.let { size ->
-                        DetailRow("离线状态", "已下载 (${yos.music.player.ui.pages.settings.formatStorageSize(size)})")
+                        DetailRow("离线状态", "可离线播放 (${yos.music.player.ui.pages.settings.formatStorageSize(size)})")
                     }
                 }
     }

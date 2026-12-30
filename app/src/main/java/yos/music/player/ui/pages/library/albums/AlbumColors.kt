@@ -13,6 +13,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -60,6 +62,34 @@ internal class AlbumSample(pixels: IntArray, val legacy: Bitmap?) {
 
 internal class AlbumColors(val light: Color, val dark: Color, val edge: List<Color>)
 
+// The cover can be dark even when the rest of the app is light.
+internal fun Color.albumInk(): Color = if (luminance() < 0.18f) Color.White else Color.Black
+
+private fun Color.hasContrastWith(other: Color): Boolean {
+    val a = luminance() + 0.05f
+    val b = other.luminance() + 0.05f
+    return maxOf(a, b) >= 4.5f * minOf(a, b)
+}
+
+// Only pull a bright or dark patch towards the page if it would wash out
+// the title. Both sides of the cover/title seam use the same adjusted stops.
+internal fun Color.albumEdge(zone: Color): Color {
+    val ink = albumInk()
+    val band = lerp(this, zone, 0.26f)
+    if (band.hasContrastWith(ink)) return band
+    return lerp(this, zone, 0.13f).takeIf { it.hasContrastWith(ink) } ?: this
+}
+
+internal fun Color.albumHighlight(accent: Color): Color {
+    val ink = albumInk()
+    // A red track title can otherwise disappear on a red sleeve.
+    for (step in 0..9) {
+        val candidate = lerp(accent, ink, step * 0.1f)
+        if (hasContrastWith(candidate)) return candidate
+    }
+    return ink
+}
+
 private class SampleMean {
     private var r = 0f
     private var g = 0f
@@ -90,8 +120,9 @@ internal fun albumColors(pixels: IntArray): AlbumColors {
         val color = Color(argb)
         val depth = (y + 0.5f) / SAMPLE_SIZE
         val border = if (y == SAMPLE_SIZE - 1 || x == 0 || x == SAMPLE_SIZE - 1) 0.32f else 1f
-        val weight = depth * depth * depth * depth * border
-        page.add(color, 0.01f + weight)
+        val lower = depth * depth * depth * depth
+        val weight = lower * lower * border
+        page.add(color, 0.003f + weight)
         // Overlap adjacent regions to keep local colour without copying detail.
         for (i in zones.indices) {
             val distance = (x + 0.5f - i * spacing) / (SAMPLE_SIZE * 0.375f)
@@ -100,17 +131,19 @@ internal fun albumColors(pixels: IntArray): AlbumColors {
         }
     }
     val base = page.color(Color.Gray)
-    // Adjust lightness separately so dark artwork keeps its hue on a light
-    // page. Limit chroma for vivid covers without amplifying neutral tones.
+    // Keep dark sleeves dark in both themes. Only lift midtones that need
+    // more contrast, and avoid a bright surface in night mode.
     val (lightness, a, b) = base.convert(ColorSpaces.Oklab)
-    val chroma = hypot(a, b)
-    val scale = minOf(0.68f, 0.065f / chroma.coerceAtLeast(0.001f))
-    fun tone(target: Float) = Color(
-        target, a * scale, b * scale, colorSpace = ColorSpaces.Oklab
-    ).convert(ColorSpaces.Srgb)
+    val chroma = hypot(a, b).coerceAtLeast(0.001f)
+    fun tone(target: Float, limit: Float): Color {
+        val scale = minOf(1f, limit / chroma)
+        return Color(target, a * scale, b * scale, colorSpace = ColorSpaces.Oklab)
+            .convert(ColorSpaces.Srgb)
+    }
     return AlbumColors(
-        light = tone(0.825f + 0.105f * lightness),
-        dark = tone(0.218f + 0.155f * lightness),
+        light = if (base.albumInk() == Color.White) tone(lightness.coerceIn(0.24f, 0.46f), 0.13f)
+            else tone(lightness.coerceIn(0.74f, 0.96f), 0.08f),
+        dark = tone((lightness * 0.84f).coerceIn(0.18f, 0.38f), 0.11f),
         edge = zones.map { it.color(base) }
     )
 }

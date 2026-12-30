@@ -177,7 +177,7 @@ internal fun rememberBatchDownload(title: String, songs: () -> List<YosMediaItem
                 when {
                     pending.size > BATCH_DOWNLOAD_CONFIRM_THRESHOLD -> confirmation = pending
                     pending.isEmpty() -> android.widget.Toast.makeText(
-                        context, "所有远程歌曲均已下载", android.widget.Toast.LENGTH_SHORT
+                        context, "所有远程歌曲均可离线播放", android.widget.Toast.LENGTH_SHORT
                     ).show()
                     else -> triggerBatchDownloadWithFeedback(pending, context)
                 }

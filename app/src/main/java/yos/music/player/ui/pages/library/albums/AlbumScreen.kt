@@ -4,11 +4,11 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.Download
@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +27,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import yos.music.liquidglass.*
@@ -34,6 +38,7 @@ import yos.music.player.data.libraries.artistsList
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.LocalDarkStatusIcons
+import yos.music.player.LocalDarkNavigationIcons
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.dockEase
 import yos.music.player.ui.UI
@@ -46,7 +51,6 @@ import yos.music.player.ui.widgets.basic.captureAnchorBounds
 
 internal val AlbumBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AlbumScreen(
     albumName: String,
@@ -56,13 +60,12 @@ internal fun AlbumScreen(
     navController: NavController,
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
-    content: LazyListScope.() -> Unit
+    content: LazyListScope.(highlight: Color) -> Unit
 ) {
     val state = rememberTransitionListState()
     val wide = isLandscape()
     val safeEnd = LocalLandscapeEndInset.current
     val dark = isFlamingoInDarkMode()
-    val ink = if (dark) Color.White else Color.Black
     val sample = rememberAlbumSample(cover)
     val surface by key(dark) {
         animateColorAsState(
@@ -72,28 +75,33 @@ internal fun AlbumScreen(
         )
     }
     val density = LocalDensity.current
+    val ink = surface.albumInk()
+    val darkSurface = ink == Color.White
+    val accent = MaterialTheme.colorScheme.primary
+    val highlight = remember(surface, accent) { surface.albumHighlight(accent) }
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val range = with(density) { 116.dp.toPx() }
-    // The list owns placement, including overscroll and flings. Only the shape
-    // of the controls depends on the distance to the sticky position.
-    val fold = remember(state, range) {
-        derivedStateOf {
-            val header = state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "albumActions" }
-            if (header == null) 0f else dockEase(1f - header.offset / range)
+    val statusIcons = LocalDarkStatusIcons.current
+    val navigationIcons = LocalDarkNavigationIcons.current
+    // On a rotated phone the system keys may be over the library rail instead.
+    val navigationOnAlbum = !wide || WindowInsets.navigationBars.getRight(density, LayoutDirection.Ltr) > 0
+    if (navigationOnAlbum && navigationIcons != null) {
+        DisposableEffect(navigationIcons, darkSurface) {
+            navigationIcons.value = !darkSurface
+            onDispose { navigationIcons.value = null }
         }
     }
-    val statusIcons = LocalDarkStatusIcons.current
     if (!wide && statusInset > 0.dp && sample != null && statusIcons != null) {
         val middle = with(density) { statusInset.toPx() / 2f }
         val limit = with(density) { AlbumCoverLimit.toPx() }
-        LaunchedEffect(state, statusIcons, sample, limit, middle) {
+        LaunchedEffect(state, statusIcons, sample, limit, middle, darkSurface) {
             try {
                 snapshotFlow {
                     val height = minOf(state.layoutInfo.viewportSize.width.toFloat(), limit)
                     if (height <= 0 || state.firstVisibleItemIndex != 0) null
                     else sample.iconBand((state.firstVisibleItemScrollOffset + middle) / height)
                 }.collect { band ->
-                    statusIcons.value = band?.let { sample.darkIcons(it, statusIcons.value) }
+                    statusIcons.value = band?.let { sample.darkIcons(it, statusIcons.value) } ?: !darkSurface
                 }
             } finally {
                 statusIcons.value = null
@@ -105,6 +113,13 @@ internal fun AlbumScreen(
     val effects = mode != LiquidGlassRenderMode.OFF
     val blur = AlbumBlurSupported && effects
     val topHeight = statusInset + 68.dp
+    val commands = rememberAlbumCommands(songs)
+    val actions = remember(state) {
+        derivedStateOf { state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "albumActions" } }
+    }
+    val fold = remember(actions, range) {
+        derivedStateOf { actions.value?.let { dockEase(1f - it.offset / range) } ?: 0f }
+    }
     val backdrop = rememberLiquidGlassBackdropState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     CompositionLocalProvider(LocalContentColor provides ink) {
@@ -125,29 +140,29 @@ internal fun AlbumScreen(
                     } else Modifier
                     AlbumHero(albumName, songs.first(), cover, year, surface, sample?.colors, blur, coverModifier)
                 }
-                stickyHeader(key = "albumActions") {
-                    Column(Modifier.fillMaxWidth().drawWithCache {
-                        val fade = Brush.verticalGradient(
-                            0f to surface, 0.78f to surface, 1f to surface.copy(alpha = 0f)
-                        )
-                        onDrawBehind { drawRect(fade, alpha = fold.value) }
-                    }) {
+                item("albumActions") {
+                    Column(Modifier.fillMaxWidth().clipToBounds()) {
                         Spacer(Modifier.height(maxOf(16.dp, statusInset)))
-                        AlbumActions(songs, { fold.value }, ink, surface)
+                        AlbumActions(commands, { fold.value }, ink, surface, Modifier.offset {
+                            // Clear the top bar as the first track reaches it, even
+                            // on a single where the list stops at that point.
+                            val row = actions.value ?: return@offset IntOffset.Zero
+                            val trackTop = row.offset + row.size
+                            val exit = dockEase(1f - (trackTop - topHeight.toPx()) / 56.dp.toPx())
+                            IntOffset(0, -((topHeight - 24.dp).toPx() * exit).toInt())
+                        })
                         Spacer(Modifier.height(24.dp))
                     }
                 }
-                content()
+                content(highlight)
+                item("albumTail") { AlbumScrollTail(state, topHeight) }
             }
-            // Blur the moving content only. Fade out before the sticky buttons
-            // reach the strip, without rebuilding the blur filter on every frame.
-            val opacity = remember(wide, fold, state, density) {
+            val opacity = remember(wide, state, density) {
                 val reveal = with(density) { 36.dp.toPx() }
                 derivedStateOf {
                     // A landscape cover is an inset thumbnail, clear at rest.
-                    val strength = if (wide && state.firstVisibleItemIndex == 0)
+                    if (wide && state.firstVisibleItemIndex == 0)
                         dockEase(state.firstVisibleItemScrollOffset / reveal) else 1f
-                    strength * (1f - fold.value)
                 }
             }
             val showBlur by remember(opacity) { derivedStateOf { opacity.value > 0f } }
@@ -171,11 +186,32 @@ internal fun AlbumScreen(
                     onDrawBehind { drawRect(shade) }
                 })
             AlbumTopBar(
-                songs.first().artistsList?.firstOrNull(), dark, ink, backdrop.takeIf { glass },
+                songs.first().artistsList?.firstOrNull(), darkSurface, ink, backdrop.takeIf { glass },
                 onBack, navController, onOpenArtist
             )
         }
     }
+}
+
+/** Allow short track lists to reach the toolbar. Relative offsets exclude
+ * scroll position, so the spacer stays the same size throughout the drag. */
+@Composable
+private fun AlbumScrollTail(state: LazyListState, topHeight: Dp) {
+    val density = LocalDensity.current
+    val extra by remember(state, topHeight, density) {
+        derivedStateOf {
+            val info = state.layoutInfo
+            val tail = info.visibleItemsInfo.lastOrNull()
+            val row = info.visibleItemsInfo.firstOrNull { it.key == "albumActions" }
+            if (tail?.key != "albumTail" || row == null) return@derivedStateOf 0.dp
+            val tracksHeight = tail.offset - (row.offset + row.size)
+            with(density) {
+                val available = info.viewportSize.height - info.afterContentPadding - topHeight.roundToPx()
+                (available - tracksHeight).coerceAtLeast(0).toDp()
+            }
+        }
+    }
+    Spacer(Modifier.height(extra))
 }
 
 @Composable
