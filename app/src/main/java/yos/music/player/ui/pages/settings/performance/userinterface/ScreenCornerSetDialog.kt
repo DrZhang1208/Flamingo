@@ -31,6 +31,7 @@ import io.github.alexzhirkevich.cupertino.theme.CupertinoTheme
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.ui.pages.settings.themedCupertinoSliderColors
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.DialogContent
@@ -80,9 +81,13 @@ fun ScreenCornerSetDialog(modifier: Modifier = Modifier, onDismiss: () -> Unit) 
                     }) {
                         Icon(painterResource(R.drawable.ic_tips_minus), "减小", Modifier.size(14.dp))
                     }
-                    CupertinoSlider(value = cornerValue.floatValue, onValueChange = {
-                        cornerValue.floatValue = it
-                    }, thumb = {
+                    CupertinoSlider(
+                        value = cornerValue.floatValue,
+                        onValueChange = {
+                            cornerValue.floatValue = it
+                        },
+                        colors = themedCupertinoSliderColors(),
+                        thumb = {
                         Spacer(
                             Modifier
                                 .size(23.dp)

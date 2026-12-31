@@ -24,6 +24,7 @@ import yos.music.player.code.utils.player.ReplayGainController
 import yos.music.player.code.utils.player.ReplayGainTags
 import yos.music.player.code.utils.player.extractReplayGainFromExoMetadata
 import yos.music.player.code.utils.player.extractReplayGainFromPropertyMap
+import yos.music.player.code.utils.player.shouldAcceptMetadataStatus
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.MusicLibrary.toYosMediaItem
@@ -306,7 +307,13 @@ internal class RemoteTrackMetadataSync(
 
     fun handleTrackTransition(mediaItem: MediaItem) {
         tagExtractJob?.cancel()
-        val yosItem = mediaItem.toYosMediaItem()
+        val rawYosItem = mediaItem.toYosMediaItem()
+        val queueItem = MediaController.playingMusicList.value
+            ?.getOrNull(MediaController.currentQueueIndex.intValue)
+            ?.takeIf { it.uri == rawYosItem.uri }
+        val yosItem = if (queueItem != null &&
+            shouldAcceptMetadataStatus(rawYosItem.tagScanStatus, queueItem.tagScanStatus)
+        ) queueItem else rawYosItem
         if (yosItem.serverId == null) {
             MediaController.onCase(yosItem)
             return
@@ -314,6 +321,18 @@ internal class RemoteTrackMetadataSync(
         // Publish the transition before Media3 dispatches metadata for the new item.
         val rawUri = yosItem.uri?.toString() ?: return
         musicPlaying.value = yosItem
+        if (yosItem !== rawYosItem &&
+            (yosItem.thumb != rawYosItem.thumb || yosItem.title != rawYosItem.title ||
+                yosItem.artists != rawYosItem.artists || yosItem.album != rawYosItem.album)
+        ) {
+            val mc = MediaController.commandPlayer()
+            val idx = mc?.currentMediaItemIndex
+            if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
+                mc.currentMediaItem?.localConfiguration?.uri == yosItem.uri
+            ) {
+                mc.replaceMediaItem(idx, yosItem.toMediaItem(loadRemoteTags = false))
+            }
+        }
         LyricsController.activateTrack(rawUri, MediaController.livePlayer()?.currentPosition?.toInt() ?: 0)
         onPrefetchNextTrack(rawUri)
         tagExtractJob = serviceScope.launch(Dispatchers.IO) {
@@ -466,6 +485,7 @@ internal class RemoteTrackMetadataSync(
                 val cur = musicPlaying.value ?: item
                 val updated = cur.copy(thumb = coverUri)
                 musicPlaying.value = updated
+                MediaController.syncQueueMetadata(listOf(updated))
                 MediaViewModelObject.updateNowPlayingBackgroundIfCurrent(uri, coverUri)
             }
             if ((resolvedBitrate ?: 0) > 0 || (resolvedSampleRate ?: 0) > 0) {

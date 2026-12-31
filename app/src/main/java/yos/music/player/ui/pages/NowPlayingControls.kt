@@ -401,12 +401,9 @@ internal fun ActionButtonsRow(
         val targetDialogPage = activeDialogPage.value
         if (music != null && targetDialogPage != null) {
             key(dialogOpenCount.intValue) {
-                val sleepMinutes = remember { mutableFloatStateOf(15f) }
+                val sleepMinutes = remember { mutableFloatStateOf(yos.music.player.ui.pages.rememberedSleepTimerMinutes()) }
                 val sleepExtendToSongEnd = remember {
-                    mutableStateOf(
-                        if (yos.music.player.code.SleepTimerManager.isActive.value) yos.music.player.code.SleepTimerManager.isExtendToSongEnd.value
-                        else SettingsLibrary.SleepTimerExtendToSongEnd
-                    )
+                    mutableStateOf(SettingsLibrary.SleepTimerExtendToSongEnd)
                 }
                 OptionDialog(
                     pages = listOf(

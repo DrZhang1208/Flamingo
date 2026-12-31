@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,15 +43,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -63,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.liquidglass.SmoothPillShape
@@ -74,7 +79,9 @@ import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.remote.RemoteTagDatabase
+import yos.music.player.ui.LocalTransitionWork
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.transitionSafePressHighlight
 import yos.music.player.ui.pages.updateCachedMineCacheBytes
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
@@ -94,11 +101,19 @@ import java.util.Locale
 private val StorageHeroCardShape = YosRoundedCornerShape(16.dp)
 private val StorageHeroBadgeShape = YosRoundedCornerShape(12.dp)
 private val CacheRowIconShape = YosRoundedCornerShape(9.dp)
+private val ProgressBarCapsuleShape = RoundedCornerShape(50)
 private val DownloadAccentColor = Color(0xFF10B981)
 private val CoverAccentColor = Color(0xFF5E5CE6)
-private val LyricAccentColor = Color(0xFF30B94C)
 private val DangerAccentColor = Color(0xFFE53935)
 private val SegmentedBarSpring = spring<Float>(stiffness = 280f)
+
+private fun Modifier.smoothFill(shape: Shape, color: Color): Modifier =
+    drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind {
+            drawOutline(outline = outline, color = color)
+        }
+    }
 
 @Immutable
 internal data class CacheLimitOption(
@@ -208,7 +223,7 @@ private fun isCacheMetadataFile(file: File): Boolean {
 }
 
 private enum class CacheClearTarget {
-    AUDIO, TAGS_AND_COVERS, LYRICS, ALL, DOWNLOADS
+    AUDIO, TAGS_AND_COVERS, ALL, DOWNLOADS
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -239,11 +254,15 @@ fun DownloadAndCache(
     var cacheLimitAnchor by remember { mutableStateOf(Rect.Zero) }
     val cacheLimitMenuController = rememberFloatingPopupMenuController()
     var clearConfirm by remember { mutableStateOf<CacheClearTarget?>(null) }
+    val transitionWork = LocalTransitionWork.current
 
     LaunchedEffect(refreshKey, downloadSummary.totalDownloadedBytes, downloadSummary.completedCount) {
-        // Delay initial disk traversal past NavHost's slide-in transition so opening feels instant.
+        // Delay initial disk traversal past NavHost's 420ms slide-in transition so opening feels instant.
         if (refreshKey == 0) {
-            delay(340L)
+            delay(460L)
+            if (transitionWork != null && transitionWork.moving) {
+                snapshotFlow { !transitionWork.moving }.first { it }
+            }
         }
         val fresh = withContext(Dispatchers.IO) {
             val downloadBytes = OfflineDownloadManager.computeFreshDiskBytes()
@@ -303,8 +322,7 @@ fun DownloadAndCache(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
-                        .clip(StorageHeroCardShape)
-                        .background(cardSurface)
+                        .smoothFill(StorageHeroCardShape, cardSurface)
                         .padding(18.dp)
                 ) {
                     Row(
@@ -314,8 +332,7 @@ fun DownloadAndCache(
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .clip(StorageHeroBadgeShape)
-                                .background(audioColor.copy(alpha = 0.12f)),
+                                .smoothFill(StorageHeroBadgeShape, audioColor.copy(alpha = 0.12f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -343,8 +360,7 @@ fun DownloadAndCache(
                             ?: "${selectedLimitMb} MB"
                         Row(
                             modifier = Modifier
-                                .clip(SmoothPillShape)
-                                .background(audioColor.copy(alpha = if (isDark) 0.18f else 0.10f))
+                                .smoothFill(SmoothPillShape, audioColor.copy(alpha = if (isDark) 0.18f else 0.10f))
                                 .floatingPopupMenuTrigger(
                                     controller = cacheLimitMenuController,
                                     isOpen = { showCacheLimitMenu },
@@ -378,7 +394,7 @@ fun DownloadAndCache(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
-                            .clip(SmoothPillShape)
+                            .clip(ProgressBarCapsuleShape)
                             .drawBehind {
                                 drawRect(trackBgColor)
                                 val barW = size.width
@@ -451,10 +467,11 @@ fun DownloadAndCache(
                             "暂停/失败 $pendingCount 首 · 点击查看"
                         else -> "查看正在下载与排队任务"
                     }
+                    val rowPressTint = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .transitionSafePressHighlight(tint = rowPressTint) {
                                 if (onOpenDownloadQueue != null) onOpenDownloadQueue()
                                 else navController.toUI(UI.DownloadQueue)
                             }
@@ -486,8 +503,7 @@ fun DownloadAndCache(
                         if (pendingCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .clip(SmoothPillShape)
-                                    .background(DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.14f))
+                                    .smoothFill(SmoothPillShape, DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.14f))
                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
                                 Text(
@@ -515,7 +531,7 @@ fun DownloadAndCache(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .transitionSafePressHighlight(tint = rowPressTint) {
                                 if (onOpenDownloadsList != null) onOpenDownloadsList()
                                 else navController.toUI(UI.Downloads)
                             }
@@ -551,7 +567,7 @@ fun DownloadAndCache(
                         if (completedCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .clip(SmoothPillShape)
+                                    .clip(ProgressBarCapsuleShape)
                                     .background(DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.12f))
                                     .clickable {
                                         Vibrator.click(context)
@@ -626,16 +642,6 @@ fun DownloadAndCache(
                     )
                     Divider()
                     CacheActionRow(
-                        icon = Icons.Rounded.Subtitles,
-                        iconTint = LyricAccentColor,
-                        title = "清除歌词缓存",
-                        subtitle = "重置已加载的内存歌词缓存",
-                        trailing = "内存",
-                        isDark = isDark,
-                        onClick = { clearConfirm = CacheClearTarget.LYRICS }
-                    )
-                    Divider()
-                    CacheActionRow(
                         icon = Icons.Rounded.CleaningServices,
                         iconTint = DangerAccentColor,
                         title = "一键清理全部缓存",
@@ -703,8 +709,7 @@ fun DownloadAndCache(
         val (dialogTitle, dialogSubtitle) = when (target) {
             CacheClearTarget.AUDIO -> "清除音频缓存" to "确定要清除所有临时音频缓存吗？离线音乐不会受影响。"
             CacheClearTarget.TAGS_AND_COVERS -> "清除标签与封面缓存" to "确定要清除远程音乐标签与封面缓存吗？离线歌曲的本地封面会继续保留。"
-            CacheClearTarget.LYRICS -> "清除歌词缓存" to "确定要清除当前内存中的歌词缓存吗？"
-            CacheClearTarget.ALL -> "清理全部缓存" to "确定要清理临时音频、标签封面与歌词缓存吗？离线音乐和本地歌曲不会受影响。"
+            CacheClearTarget.ALL -> "清理全部缓存" to "确定要清理临时音频与标签封面缓存吗？离线音乐和本地歌曲不会受影响。"
             CacheClearTarget.DOWNLOADS -> "清空全部离线下载" to "确定要删除全部 ${downloadSummary.completedCount} 首离线歌曲及下载任务吗？删除后离线将无法播放。"
         }
         OptionDialog(
@@ -729,8 +734,8 @@ fun DownloadAndCache(
                         CacheClearTarget.TAGS_AND_COVERS -> {
                             RemoteTagDatabase.clearAll()
                             OfflineDownloadManager.refreshCoversAfterTagCacheCleared()
+                            LyricsController.clearCache()
                         }
-                        CacheClearTarget.LYRICS -> LyricsController.clearCache()
                         CacheClearTarget.ALL -> {
                             clearAudioCacheFiles(audioDir)
                             RemoteTagDatabase.clearAll()
@@ -781,8 +786,7 @@ private fun StorageLegendChip(
         Box(
             modifier = Modifier
                 .size(8.dp)
-                .clip(CircleShape)
-                .background(color)
+                .background(color, CircleShape)
         )
         Spacer(Modifier.width(6.dp))
         Column {
@@ -813,8 +817,7 @@ private fun CacheRowIcon(
     Box(
         modifier = Modifier
             .size(32.dp)
-            .clip(CacheRowIconShape)
-            .background(tint.copy(alpha = if (isDark) 0.22f else 0.12f)),
+            .smoothFill(CacheRowIconShape, tint.copy(alpha = if (isDark) 0.22f else 0.12f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -837,10 +840,11 @@ private fun CacheActionRow(
     isDestructive: Boolean = false,
     onClick: () -> Unit
 ) {
+    val rowPressTint = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .transitionSafePressHighlight(tint = rowPressTint, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

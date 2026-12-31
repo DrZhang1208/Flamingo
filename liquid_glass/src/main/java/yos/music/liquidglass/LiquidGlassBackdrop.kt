@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -19,9 +20,11 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalGraphicsContext
@@ -149,13 +152,15 @@ fun Modifier.liquidGlassSource(
     enabled: Boolean = true,
     backgroundColor: Color = Color.Unspecified,
     refreshKey: Any? = null,
-    maxCaptureHeight: Dp = Dp.Unspecified
+    maxCaptureHeight: Dp = Dp.Unspecified,
+    enabledProvider: (() -> Boolean)? = null
 ): Modifier = this then LiquidGlassSourceElement(
     state = state,
     enabled = enabled,
     backgroundColor = backgroundColor,
     refreshKey = refreshKey,
-    maxCaptureHeight = maxCaptureHeight
+    maxCaptureHeight = maxCaptureHeight,
+    enabledProvider = enabledProvider
 )
 
 private data class LiquidGlassSourceElement(
@@ -163,14 +168,16 @@ private data class LiquidGlassSourceElement(
     val enabled: Boolean,
     val backgroundColor: Color,
     val refreshKey: Any?,
-    val maxCaptureHeight: Dp
+    val maxCaptureHeight: Dp,
+    val enabledProvider: (() -> Boolean)?
 ) : ModifierNodeElement<LiquidGlassSourceNode>() {
     override fun create(): LiquidGlassSourceNode = LiquidGlassSourceNode(
         state = state,
         enabled = enabled,
         backgroundColor = backgroundColor,
         refreshKey = refreshKey,
-        maxCaptureHeight = maxCaptureHeight
+        maxCaptureHeight = maxCaptureHeight,
+        enabledProvider = enabledProvider
     )
 
     override fun update(node: LiquidGlassSourceNode) {
@@ -180,7 +187,8 @@ private data class LiquidGlassSourceElement(
             wasEnabled != enabled ||
             node.backgroundColor != backgroundColor ||
             node.refreshKey != refreshKey ||
-            node.maxCaptureHeight != maxCaptureHeight
+            node.maxCaptureHeight != maxCaptureHeight ||
+            node.enabledProvider != enabledProvider
         if (prevState !== state && node.isAttached) {
             node.rebindState(state)
         } else {
@@ -190,6 +198,7 @@ private data class LiquidGlassSourceElement(
         node.backgroundColor = backgroundColor
         node.refreshKey = refreshKey
         node.maxCaptureHeight = maxCaptureHeight
+        node.enabledProvider = enabledProvider
         if (!enabled && wasEnabled) {
             state.hasRecordedContent = false
             state.notifySourceDrawn()
@@ -296,12 +305,37 @@ private class LiquidGlassSourceNode(
     var enabled: Boolean,
     var backgroundColor: Color,
     var refreshKey: Any?,
-    var maxCaptureHeight: Dp
-) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    var maxCaptureHeight: Dp,
+    var enabledProvider: (() -> Boolean)?
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, CompositionLocalConsumerModifierNode {
+
+    private var fullLayer: GraphicsLayer? = null
+    private var attachedGraphicsContext: GraphicsContext? = null
 
     private val invalidator: () -> Unit = {
         if (isAttached) {
             invalidateDraw()
+        }
+    }
+
+    private fun ensureFullLayer(): GraphicsLayer {
+        val ctx = currentValueOf(LocalGraphicsContext).also { attachedGraphicsContext = it }
+        fullLayer?.let { return it }
+        return ctx.createGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Auto
+            clip = false
+        }.also { fullLayer = it }
+    }
+
+    private fun releaseFullLayer() {
+        val ctx = (if (isAttached) currentValueOf(LocalGraphicsContext) else null) ?: attachedGraphicsContext
+        val layer = fullLayer
+        fullLayer = null
+        if (layer != null && ctx != null) {
+            ctx.releaseGraphicsLayer(layer)
+        }
+        if (!isAttached) {
+            attachedGraphicsContext = null
         }
     }
 
@@ -312,6 +346,11 @@ private class LiquidGlassSourceNode(
     override fun onDetach() {
         state.sourceCoordinates = null
         state.detachSourceInvalidator(invalidator)
+        releaseFullLayer()
+    }
+
+    override fun onReset() {
+        releaseFullLayer()
     }
 
     fun rebindState(newState: LiquidGlassBackdropState) {
@@ -345,9 +384,14 @@ private class LiquidGlassSourceNode(
     }
 
     override fun ContentDrawScope.draw() {
+        val active = enabled && (enabledProvider?.invoke() ?: true)
         // Fast path: when disabled or no active glass consumer is sampling this
         // backdrop, skip offscreen GraphicsLayer capture completely.
-        if (!enabled || !state.hasConsumers || size.width < 1f || size.height < 1f || state.isRecording) {
+        if (!active || !state.hasConsumers || size.width < 1f || size.height < 1f || state.isRecording) {
+            if (!active && state.hasRecordedContent && !state.isRecording) {
+                state.hasRecordedContent = false
+                state.notifySourceDrawn()
+            }
             drawContent()
             return
         }
@@ -360,16 +404,29 @@ private class LiquidGlassSourceNode(
             fullH
         }
         val cropped = captureH < fullH
+        var recordedFullLayer: GraphicsLayer? = null
         try {
             val bg = backgroundColor
             if (cropped) {
-                state.graphicsLayer.clip = true
-            }
-            recordContentSafely(state.graphicsLayer, IntSize(fullW, captureH)) {
-                if (bg != Color.Unspecified && bg.alpha > 0f) {
-                    drawRect(color = bg)
+                val contentLayer = ensureFullLayer()
+                recordContentSafely(contentLayer, IntSize(fullW, fullH)) {
+                    if (bg != Color.Unspecified && bg.alpha > 0f) {
+                        drawRect(color = bg)
+                    }
+                    drawContent()
                 }
-                drawContent()
+                state.graphicsLayer.clip = true
+                recordLayerSafely(state.graphicsLayer, IntSize(fullW, captureH)) {
+                    drawLayer(contentLayer)
+                }
+                recordedFullLayer = contentLayer
+            } else {
+                recordContentSafely(state.graphicsLayer, IntSize(fullW, fullH)) {
+                    if (bg != Color.Unspecified && bg.alpha > 0f) {
+                        drawRect(color = bg)
+                    }
+                    drawContent()
+                }
             }
             state.hasRecordedContent = true
             state.sourceDrawVersion++
@@ -377,9 +434,9 @@ private class LiquidGlassSourceNode(
             state.isRecording = false
         }
         drawLayer(state.graphicsLayer)
-        if (cropped) {
+        if (recordedFullLayer != null) {
             clipRect(left = 0f, top = captureH.toFloat(), right = size.width, bottom = size.height) {
-                this@draw.drawContent()
+                drawLayer(recordedFullLayer)
             }
         }
         state.notifySourceDrawn()

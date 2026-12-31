@@ -1,21 +1,23 @@
 package yos.music.player.ui.pages
 
+import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,12 +41,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -51,8 +62,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -61,8 +76,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import yos.music.liquidglass.LiquidGlassRenderMode
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.R
 import yos.music.player.appVersionName
+import yos.music.player.peekAppVersionName
 import yos.music.player.code.MediaController
 import yos.music.player.code.SleepTimerManager
 import yos.music.player.code.utils.others.Vibrator
@@ -71,26 +88,68 @@ import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.PlayListLibrary
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.settings.SettingsChevron
-import yos.music.player.ui.pages.settings.rememberLibraryScan
 import yos.music.player.ui.pages.settings.computeTotalFlamingoCacheBytes
 import yos.music.player.ui.pages.settings.formatStorageSize
+import yos.music.player.ui.pages.settings.rememberLibraryScan
 import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
+import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.OptionDialog
-import yos.music.player.ui.widgets.basic.RoundColumn
+import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.TitleBarIcon
 
 private var cachedMineCacheBytes by mutableLongStateOf(0L)
 private var cachedMineStatsUpdatedAtMs = 0L
 private var mineCacheRevision by mutableLongStateOf(0L)
 private const val MINE_CACHE_REFRESH_TTL_MS = 15_000L
+
+private val MineHeroShape = YosRoundedCornerShape(24.dp)
+private val MineHeroBottomStripShape = YosRoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+private val MineHeroTopPressShape = YosRoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+private val MineHeroBottomStartPressShape = YosRoundedCornerShape(bottomStart = 24.dp)
+private val MineHeroBottomEndPressShape = YosRoundedCornerShape(bottomEnd = 24.dp)
+private val MineCardShape = YosRoundedCornerShape(20.dp)
+private val MineCardTopRowShape = YosRoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+private val MineCardBottomRowShape = YosRoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+private val MineIconBadgeShape = YosRoundedCornerShape(10.dp)
+private val MineRowBadgeShape = YosRoundedCornerShape(9.dp)
+private val MineCoverMainShape = YosRoundedCornerShape(13.dp)
+private val MineCoverBackShape = YosRoundedCornerShape(11.dp)
+private val MineHeroEmptyBadgeShape = YosRoundedCornerShape(18.dp)
+
+private val MineHeroGradientLight = Brush.linearGradient(
+    colors = listOf(Color(0xFF7A1542), Color(0xFFCC2055), Color(0xFFF24B63)),
+    start = Offset.Zero,
+    end = Offset.Infinite
+)
+private val MineHeroGradientDark = Brush.linearGradient(
+    colors = listOf(Color(0xFF590E32), Color(0xFFA6184B), Color(0xFFD92E57)),
+    start = Offset.Zero,
+    end = Offset.Infinite
+)
+
+private val MineTimerAccentLight = Color(0xFF5856D6)
+private val MineTimerAccentDark = Color(0xFF6E6CF0)
+private val MineDownloadsAccent = Color(0xFF10B981)
+private val MineNetworkAccent = Color(0xFF0A84FF)
+private val MineLibraryAccent = Color(0xFFFF9500)
+private val MineRefreshAccent = Color(0xFF0EA5E9)
+private val MineUiAccent = Color(0xFFAF52DE)
+private val MineLyricAccent = Color(0xFFFF2D55)
+private val MineSettingsAccentLight = Color(0xFF636366)
+private val MineSettingsAccentDark = Color(0xFF8E8E93)
+private val MineOnlineDotColor = Color(0xFF34C759)
 
 internal fun updateCachedMineCacheBytes(bytes: Long) {
     cachedMineCacheBytes = bytes.coerceAtLeast(0L)
@@ -119,6 +178,108 @@ internal fun formatMineDurationShort(durationMs: Long): String {
     }
 }
 
+internal fun <T : Any> selectDistinctHeroCovers(
+    primary: Sequence<T?>,
+    fallback: Sequence<T?>,
+    limit: Int = 2
+): List<T> {
+    if (limit <= 0) return emptyList()
+    val result = ArrayList<T>(limit)
+    val seen = HashSet<T>(limit * 2)
+    fun collect(source: Sequence<T?>) {
+        for (item in source) {
+            if (result.size >= limit) return
+            if (item != null && seen.add(item)) {
+                result.add(item)
+            }
+        }
+    }
+    collect(primary)
+    if (result.size < limit) collect(fallback)
+    return result
+}
+
+internal fun findNumericSpans(text: String): List<IntRange> {
+    val spans = ArrayList<IntRange>(2)
+    var start = -1
+    for (i in text.indices) {
+        val isDigit = text[i] in '0'..'9'
+        if (isDigit && start == -1) {
+            start = i
+        } else if (!isDigit && start != -1) {
+            spans.add(start until i)
+            start = -1
+        }
+    }
+    if (start != -1) {
+        spans.add(start until text.length)
+    }
+    return spans
+}
+
+private fun buildHeroDurationText(formatted: String): AnnotatedString {
+    val spans = findNumericSpans(formatted)
+    if (spans.isEmpty()) {
+        return buildAnnotatedString {
+            pushStyle(SpanStyle(fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color.White))
+            append(formatted)
+            pop()
+        }
+    }
+    return buildAnnotatedString {
+        append(formatted)
+        addStyle(
+            SpanStyle(
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.88f)
+            ),
+            start = 0,
+            end = formatted.length
+        )
+        for (range in spans) {
+            addStyle(
+                SpanStyle(
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                ),
+                start = range.first,
+                end = range.last + 1
+            )
+        }
+    }
+}
+
+private fun Modifier.smoothVectorSurface(
+    shape: Shape,
+    backgroundColor: Color,
+    borderColor: Color = Color.Transparent,
+    borderWidth: Dp = 0.dp
+): Modifier = drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val stroke = if (borderWidth > 0.dp && borderColor.alpha > 0f) Stroke(width = borderWidth.toPx()) else null
+    onDrawBehind {
+        drawOutline(outline = outline, color = backgroundColor)
+        if (stroke != null) {
+            drawOutline(outline = outline, color = borderColor, style = stroke)
+        }
+    }
+}
+
+private fun Modifier.smoothVectorBorderOverlay(
+    shape: Shape,
+    borderColor: Color,
+    borderWidth: Dp
+): Modifier = drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val stroke = Stroke(width = borderWidth.toPx())
+    onDrawWithContent {
+        drawContent()
+        drawOutline(outline = outline, color = borderColor, style = stroke)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Mine(navController: NavController, onOpenPlaylistsTab: (() -> Unit)? = null) {
@@ -128,9 +289,13 @@ fun Mine(navController: NavController, onOpenPlaylistsTab: (() -> Unit)? = null)
     val songs = MusicLibrary.songs
     val favorites = FavPlayListLibrary.favPlayList
     LaunchedEffect(stats, LibraryRef(songs), LibraryRef(favorites)) {
-        val s = stats ?: return@LaunchedEffect
         delay(400L)
-        prewarmDefaultReplayPeriodStats(s, songs, favorites)
+        if (stats != null) {
+            prewarmDefaultReplayPeriodStats(stats, songs, favorites)
+        }
+        if (songs.isNotEmpty()) {
+            prewarmPlayCountStatsCache(currentStatsKey())
+        }
     }
     val scan = rememberLibraryScan()
     val context = LocalContext.current
@@ -141,37 +306,59 @@ fun Mine(navController: NavController, onOpenPlaylistsTab: (() -> Unit)? = null)
 
     // The dialog must survive a change from one column to two.
     var showTimer by remember { mutableStateOf(false) }
-    val minutes = remember { mutableFloatStateOf(15f) }
+    val minutes = remember { mutableFloatStateOf(rememberedSleepTimerMinutes()) }
     val extend = remember { mutableStateOf(SettingsLibrary.SleepTimerExtendToSongEnd) }
     val openTimer = {
-        minutes.floatValue = 15f
-        extend.value = if (SleepTimerManager.isActive.value) SleepTimerManager.isExtendToSongEnd.value
-            else SettingsLibrary.SleepTimerExtendToSongEnd
+        minutes.floatValue = rememberedSleepTimerMinutes()
+        extend.value = SettingsLibrary.SleepTimerExtendToSongEnd
         showTimer = true
     }
 
-    Title(title = stringResource(R.string.page_mine_title)) {
+    Title(
+        title = stringResource(R.string.page_mine_title),
+        rightBarIcon = {
+            TitleBarIcon(icon = Icons.Rounded.Settings) {
+                navController.toUI(UI.Settings.Main)
+            }
+        }
+    ) {
         if (landscape) {
             item("mine_wide") {
-                Row(inset, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Row(
+                    inset.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
                     Column(Modifier.weight(1f)) {
-                        MineProfile(navController, stats, onOpenPlaylistsTab)
-                        MineSources(navController, scan.running, refresh)
+                        MineHeroCard(navController, stats, songs, onOpenPlaylistsTab)
+                        Spacer(Modifier.height(14.dp))
+                        MineBentoGrid(navController, stats, openTimer)
                     }
                     Column(Modifier.weight(1f)) {
-                        MinePreferences(navController, stats?.totalPlays, openTimer)
+                        MineLibrarySection(navController, scan.running, refresh, firstInColumn = true)
+                        MineAppearanceAndAppSections(navController)
                     }
                 }
             }
         } else {
-            item("mine_profile") {
-                Column(inset) { MineProfile(navController, stats, onOpenPlaylistsTab) }
+            item("mine_hero") {
+                Column(inset.padding(top = 4.dp)) {
+                    MineHeroCard(navController, stats, songs, onOpenPlaylistsTab)
+                }
             }
-            item("mine_sources") {
-                Column(inset) { MineSources(navController, scan.running, refresh) }
+            item("mine_bento") {
+                Column(inset.padding(top = 14.dp)) {
+                    MineBentoGrid(navController, stats, openTimer)
+                }
+            }
+            item("mine_library") {
+                Column(inset) {
+                    MineLibrarySection(navController, scan.running, refresh)
+                }
             }
             item("mine_preferences") {
-                Column(inset) { MinePreferences(navController, stats?.totalPlays, openTimer) }
+                Column(inset) {
+                    MineAppearanceAndAppSections(navController)
+                }
             }
         }
     }
@@ -186,93 +373,402 @@ fun Mine(navController: NavController, onOpenPlaylistsTab: (() -> Unit)? = null)
 }
 
 @Composable
-private fun MineProfile(navController: NavController, stats: ListenStatsUiData?, openPlaylists: (() -> Unit)?) {
-    val colors = MaterialTheme.colorScheme
+private fun MineHeroCard(
+    navController: NavController,
+    stats: ListenStatsUiData?,
+    songs: List<YosMediaItem>,
+    openPlaylists: (() -> Unit)?
+) {
     val context = LocalContext.current
-    val songs = MusicLibrary.songs
-    Row(
-        Modifier.fillMaxWidth().musicPress { navController.toUI(UI.ListenStats) }.padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.size(64.dp).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.flamingo_icon), null, Modifier.size(37.dp), tint = Color.White)
+    val isDark = isFlamingoInDarkMode()
+    val favorites = FavPlayListLibrary.favPlayList
+    val playlists = PlayListLibrary.playList
+    val gradient = if (isDark) MineHeroGradientDark else MineHeroGradientLight
+    val heroCovers = remember(stats, LibraryRef(songs)) {
+        val primary = sequence {
+            if (stats != null) {
+                for (entry in stats.topAlbumsWeek) yield(entry.representative.thumb)
+                for (entry in stats.topAlbumsAll) yield(entry.representative.thumb)
+                for (entry in stats.recentAlbums) yield(entry.representative.thumb)
+                for (entry in stats.topSongsAll) yield(entry.song.thumb)
+            }
         }
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(stringResource(R.string.listen_stats_title),
-                fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-            val summary = when {
-                !SettingsLibrary.ListenHistory -> stringResource(R.string.listen_stats_disabled)
-                stats == null -> stringResource(R.string.app_name)
-                else -> {
-                    val duration = formatHoursMinutes(context, stats.weekDurationMs)
-                    if (stats.listenStreakDays > 0) {
-                        stringResource(R.string.mine_listening_week, duration) + " · " +
-                            stringResource(R.string.listen_stats_streak_days, stats.listenStreakDays)
-                    } else stringResource(R.string.listen_stats_week_and_plays, duration, stats.weekPlays)
+        val fallback = songs.asSequence().take(24).map { it.thumb }
+        selectDistinctHeroCovers(primary, fallback, limit = 2)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawWithCache {
+                val outline = MineHeroShape.createOutline(size, layoutDirection, this)
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(Color(0xFFFFA3B8).copy(alpha = 0.24f), Color.Transparent),
+                    center = Offset(size.width * 0.90f, size.height * 0.14f),
+                    radius = size.maxDimension * 0.56f
+                )
+                val borderStroke = Stroke(width = 0.75.dp.toPx())
+                val borderColor = Color.White.copy(alpha = 0.20f)
+                onDrawWithContent {
+                    drawOutline(outline = outline, brush = gradient)
+                    drawOutline(outline = outline, brush = glowBrush)
+                    drawContent()
+                    drawOutline(outline = outline, color = borderColor, style = borderStroke)
                 }
             }
-            Text(summary, fontSize = 14.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .transitionSafePressHighlight(tint = Color.White.copy(alpha = 0.14f), shape = MineHeroTopPressShape) {
+                    navController.toUI(UI.ListenStats)
+                }
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .smoothVectorSurface(SmoothPillShape, Color.White.copy(alpha = 0.18f))
+                            .padding(start = 8.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.flamingo_icon),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.listen_stats_title),
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    if (SettingsLibrary.ListenHistory && (stats?.listenStreakDays ?: 0) > 0) {
+                        Text(
+                            text = stringResource(R.string.listen_stats_streak_days, stats!!.listenStreakDays),
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .smoothVectorSurface(SmoothPillShape, Color.Black.copy(alpha = 0.20f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                when {
+                    !SettingsLibrary.ListenHistory -> {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            fontSize = 26.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.listen_stats_disabled),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    stats != null && (stats.weekDurationMs > 0L || stats.totalDurationMs > 0L) -> {
+                        val showWeek = stats.weekDurationMs > 0L
+                        val displayMs = if (showWeek) stats.weekDurationMs else stats.totalDurationMs
+                        val formatted = remember(context, displayMs) { formatHoursMinutes(context, displayMs) }
+                        val richDuration = remember(formatted) { buildHeroDurationText(formatted) }
+                        Text(
+                            text = richDuration,
+                            lineHeight = 34.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val label = stringResource(if (showWeek) R.string.mine_hero_week_label else R.string.listen_stats_total)
+                        val plays = stringResource(
+                            R.string.listen_stats_plays_count,
+                            if (showWeek) stats.weekPlays else stats.totalPlays
+                        )
+                        Text(
+                            text = "$label · $plays",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = Color.White.copy(alpha = 0.80f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = stringResource(R.string.mine_hero_empty_title),
+                            fontSize = 22.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.listen_stats_empty),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            MineHeroArtworkCollage(heroCovers)
         }
-        SettingsChevron()
-    }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        MineMetric(Modifier.weight(1f), songs.size, stringResource(R.string.page_library_songs)) {
-            LibraryObject.setTargetListWithTitle(context.getString(R.string.page_library_songs), songs, LibraryListKind.SONGS)
-            navController.toUI(UI.NormalMusic)
-        }
-        MetricDivider()
-        MineMetric(Modifier.weight(1f), FavPlayListLibrary.favPlayList.size, stringResource(R.string.home_quick_favorites)) {
-            LibraryObject.setTargetListWithTitle(context.getString(R.string.page_library_playlists_fav_title),
-                FavPlayListLibrary.favPlayList, LibraryListKind.PLAYLIST)
-            navController.toUI(UI.NormalMusic)
-        }
-        MetricDivider()
-        MineMetric(Modifier.weight(1f), PlayListLibrary.playList.size, stringResource(R.string.page_library_playlists)) {
-            if (openPlaylists != null) openPlaylists() else navController.toUI(UI.PlayLists)
+
+        Spacer(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.16f)))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .smoothVectorSurface(MineHeroBottomStripShape, Color.Black.copy(alpha = 0.18f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val songsTitle = stringResource(R.string.page_library_songs)
+            val favTitle = stringResource(R.string.page_library_playlists_fav_title)
+            MineHeroMetric(Modifier.weight(1f), songs.size, songsTitle, pressShape = MineHeroBottomStartPressShape) {
+                LibraryObject.setTargetListWithTitle(songsTitle, songs, LibraryListKind.SONGS)
+                navController.toUI(UI.NormalMusic)
+            }
+            MineHeroMetricDivider()
+            MineHeroMetric(Modifier.weight(1f), favorites.size, stringResource(R.string.home_quick_favorites)) {
+                LibraryObject.setTargetListWithTitle(favTitle, favorites, LibraryListKind.PLAYLIST)
+                navController.toUI(UI.NormalMusic)
+            }
+            MineHeroMetricDivider()
+            MineHeroMetric(Modifier.weight(1f), playlists.size, stringResource(R.string.page_library_playlists), pressShape = MineHeroBottomEndPressShape) {
+                if (openPlaylists != null) openPlaylists() else navController.toUI(UI.PlayLists)
+            }
         }
     }
 }
 
 @Composable
-private fun MetricDivider() {
-    Spacer(Modifier.width(0.5.dp).height(30.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)))
-}
-
-@Composable
-private fun MineMetric(modifier: Modifier, count: Int, label: String, onClick: () -> Unit) {
-    Column(modifier.musicPress(onClick).padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(count.toString(), fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(label, fontSize = 14.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun MineHeroArtworkCollage(covers: List<Uri>) {
+    Box(
+        modifier = Modifier.size(width = 86.dp, height = 72.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when (covers.size) {
+            0 -> {
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .smoothVectorSurface(
+                            shape = MineHeroEmptyBadgeShape,
+                            backgroundColor = Color.White.copy(alpha = 0.16f),
+                            borderColor = Color.White.copy(alpha = 0.24f),
+                            borderWidth = 1.dp
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.flamingo_icon),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            1 -> {
+                ShadowImageWithCache(
+                    dataLambda = { covers[0] },
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .graphicsLayer { rotationZ = 3f }
+                        .smoothVectorBorderOverlay(MineCoverMainShape, Color.White.copy(alpha = 0.45f), 1.2.dp),
+                    cornerRadius = 13.dp,
+                    shadowAlpha = 0f,
+                    imageQuality = ImageQuality.LOW
+                )
+            }
+            else -> {
+                ShadowImageWithCache(
+                    dataLambda = { covers[1] },
+                    contentDescription = null,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset(x = 0.dp, y = (-4).dp)
+                        .size(50.dp)
+                        .graphicsLayer { rotationZ = -9f }
+                        .smoothVectorBorderOverlay(MineCoverBackShape, Color.White.copy(alpha = 0.28f), 1.dp),
+                    cornerRadius = 11.dp,
+                    shadowAlpha = 0f,
+                    imageQuality = ImageQuality.LOW
+                )
+                ShadowImageWithCache(
+                    dataLambda = { covers[0] },
+                    contentDescription = null,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .offset(x = 0.dp, y = 2.dp)
+                        .size(62.dp)
+                        .graphicsLayer { rotationZ = 4f }
+                        .smoothVectorBorderOverlay(MineCoverMainShape, Color.White.copy(alpha = 0.48f), 1.2.dp),
+                    cornerRadius = 13.dp,
+                    shadowAlpha = 0f,
+                    imageQuality = ImageQuality.LOW
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun MineSources(navController: NavController, scanning: Boolean, scan: () -> Unit) {
-    val remote = MusicLibrary.remoteSongCount
-    val local = (MusicLibrary.songs.size - remote).coerceAtLeast(0)
-    val servers = RemoteServerManager.getAllServers().size
-    MineSection(stringResource(R.string.mine_sources)) {
-        MineRow(Icons.Rounded.CloudQueue, stringResource(R.string.mine_network),
-            subtitle = if (servers == 0) "SMB · WebDAV · AList" else stringResource(R.string.mine_remote_summary, servers, remote)
-        ) { navController.toUI(UI.Settings.RemoteServerManagement) }
-        MineDivider()
-        MineRow(Icons.Rounded.FolderCopy, stringResource(R.string.settings_library_overview),
-            subtitle = stringResource(R.string.mine_local_summary, local, MusicLibrary.allFolders.size)
-        ) { navController.toUI(UI.Settings.LibraryOverview) }
-        MineDivider()
-        MineDownloads { navController.toUI(UI.Settings.DownloadAndCache) }
-        MineDivider()
-        MineRow(Icons.Rounded.Refresh,
-            stringResource(if (scanning) R.string.tip_scanning else R.string.settings_library_refresh_now),
-            enabled = !scanning, showChevron = false, onClick = scan)
+private fun MineHeroMetricDivider() {
+    Spacer(Modifier.width(0.5.dp).height(24.dp).background(Color.White.copy(alpha = 0.16f)))
+}
+
+@Composable
+private fun MineHeroMetric(
+    modifier: Modifier,
+    count: Int,
+    label: String,
+    pressShape: Shape = RectangleShape,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .transitionSafePressHighlight(tint = Color.White.copy(alpha = 0.14f), shape = pressShape, onClick = onClick)
+            .padding(vertical = 11.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = count.toString(),
+            fontSize = 18.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.78f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 1.dp)
+        )
     }
 }
 
 @Composable
-private fun MineDownloads(onClick: () -> Unit) {
+private fun MineBentoGrid(
+    navController: NavController,
+    stats: ListenStatsUiData?,
+    openTimer: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            MineTimerBentoCard(Modifier.weight(1f), openTimer)
+            MinePlayCountsBentoCard(Modifier.weight(1f), stats?.totalPlays) {
+                navController.toUI(UI.PlayCountStats)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            MineDownloadsBentoCard(Modifier.weight(1f)) {
+                navController.toUI(UI.Settings.DownloadAndCache)
+            }
+            MineNetworkBentoCard(Modifier.weight(1f)) {
+                navController.toUI(UI.Settings.RemoteServerManagement)
+            }
+        }
+    }
+}
+
+// Isolated so the 1-second timer countdown only recomposes this card.
+@Composable
+private fun MineTimerBentoCard(modifier: Modifier, onClick: () -> Unit) {
+    val isDark = isFlamingoInDarkMode()
+    val active = SleepTimerManager.isActive.value
+    val accent = if (isDark) MineTimerAccentDark else MineTimerAccentLight
+    val label = if (active) {
+        val extend = SleepTimerManager.isExtendToSongEnd.value
+        if (extend && SleepTimerManager.remainingSeconds.intValue == 0) {
+            stringResource(R.string.mine_song_end)
+        } else {
+            val extendShort = stringResource(
+                if (extend) R.string.mine_timer_extend_short_on else R.string.mine_timer_extend_short_off
+            )
+            "${SleepTimerManager.getFormattedRemainingTime()} · $extendShort"
+        }
+    } else {
+        stringResource(
+            if (SettingsLibrary.SleepTimerExtendToSongEnd) R.string.mine_timer_extend_on
+            else R.string.mine_timer_extend_off
+        )
+    }
+    MineBentoCard(
+        modifier = modifier,
+        icon = if (active) Icons.Filled.Timer else Icons.Outlined.Timer,
+        accent = accent,
+        value = stringResource(R.string.mine_timer),
+        label = label,
+        highlighted = active,
+        statusDotColor = if (active) accent else null,
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun MinePlayCountsBentoCard(modifier: Modifier, totalPlays: Int?, onClick: () -> Unit) {
+    MineBentoCard(
+        modifier = modifier,
+        icon = Icons.Rounded.BarChart,
+        accent = MaterialTheme.colorScheme.primary,
+        value = stringResource(R.string.mine_bento_listen_stats),
+        label = stringResource(R.string.listen_stats_plays_count, totalPlays ?: 0),
+        onClick = onClick
+    )
+}
+
+// Isolated so download progress and cache scan updates stay scoped to this card.
+@Composable
+private fun MineDownloadsBentoCard(modifier: Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
     val summary by OfflineDownloadManager.summary.collectAsState()
     val revision = mineCacheRevision
@@ -290,121 +786,368 @@ private fun MineDownloads(onClick: () -> Unit) {
             updateCachedMineCacheBytes(bytes)
         }
     }
-    val downloads = stringResource(R.string.mine_downloaded, summary.completedCount)
-    val detail = when {
-        summary.activeCount > 0 -> stringResource(R.string.mine_downloading, summary.activeCount)
-        cachedMineCacheBytes > 0L -> stringResource(R.string.mine_cache_usage, formatStorageSize(cachedMineCacheBytes))
-        summary.totalDownloadedBytes > 0L -> formatStorageSize(summary.totalDownloadedBytes)
-        else -> null
+    val hasActive = summary.activeCount > 0
+    val totalBytes = cachedMineCacheBytes + summary.totalDownloadedBytes
+    val sizeText = formatStorageSize(totalBytes)
+    val label = if (hasActive) {
+        "$sizeText · ${stringResource(R.string.mine_downloading, summary.activeCount)}"
+    } else {
+        sizeText
     }
-    MineRow(Icons.Rounded.CloudDownload, stringResource(R.string.mine_download_cache),
-        subtitle = if (detail == null) downloads else "$downloads · $detail", onClick = onClick)
+    MineBentoCard(
+        modifier = modifier,
+        icon = Icons.Rounded.CloudDownload,
+        accent = MineDownloadsAccent,
+        value = stringResource(R.string.mine_download_cache),
+        label = label,
+        highlighted = hasActive,
+        statusDotColor = if (hasActive) MineDownloadsAccent else null,
+        onClick = onClick
+    )
 }
 
 @Composable
-private fun MinePreferences(navController: NavController, totalPlays: Int?, openTimer: () -> Unit) {
+private fun MineNetworkBentoCard(modifier: Modifier, onClick: () -> Unit) {
+    val servers = RemoteServerManager.getAllServers().size
+    val remote = MusicLibrary.remoteSongCount
+    MineBentoCard(
+        modifier = modifier,
+        icon = Icons.Rounded.CloudQueue,
+        accent = MineNetworkAccent,
+        value = stringResource(R.string.mine_bento_remote_servers),
+        label = stringResource(R.string.page_library_playlists_music_total, remote),
+        statusDotColor = if (servers > 0) MineOnlineDotColor else null,
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun MineBentoCard(
+    modifier: Modifier,
+    icon: ImageVector,
+    accent: Color,
+    value: String,
+    label: String,
+    highlighted: Boolean = false,
+    statusDotColor: Color? = null,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val isDark = isFlamingoInDarkMode()
+    val surfaceBg = if (highlighted) {
+        accent.copy(alpha = if (isDark) 0.16f else 0.10f)
+    } else {
+        colors.surfaceVariant
+    }
+    val borderColor = when {
+        highlighted -> accent.copy(alpha = if (isDark) 0.36f else 0.28f)
+        isDark -> Color.White.copy(alpha = 0.08f)
+        else -> Color.Black.copy(alpha = 0.05f)
+    }
+    Column(
+        modifier = modifier
+            .heightIn(min = 108.dp)
+            .musicPress(onClick)
+            .smoothVectorSurface(
+                shape = MineCardShape,
+                backgroundColor = surfaceBg,
+                borderColor = borderColor,
+                borderWidth = 0.5.dp
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .smoothVectorSurface(
+                        shape = MineIconBadgeShape,
+                        backgroundColor = accent.copy(alpha = if (isDark) 0.22f else 0.13f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (statusDotColor != null) {
+                    Spacer(Modifier.size(7.dp).background(statusDotColor, CircleShape))
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.48f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Column(Modifier.padding(top = 12.dp)) {
+            Text(
+                text = value,
+                fontSize = 16.5.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                fontWeight = if (highlighted) FontWeight.Medium else FontWeight.Normal,
+                color = if (highlighted) accent else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MineLibrarySection(
+    navController: NavController,
+    scanning: Boolean,
+    refresh: () -> Unit,
+    firstInColumn: Boolean = false
+) {
+    MineSectionEyebrow(
+        title = stringResource(R.string.mine_section_library),
+        topPadding = if (firstInColumn) 2.dp else 22.dp
+    )
+    MineCardGroup {
+        MineRow(
+            icon = Icons.Rounded.FolderCopy,
+            accent = MineLibraryAccent,
+            title = stringResource(R.string.settings_library_overview),
+            pressShape = MineCardTopRowShape
+        ) { navController.toUI(UI.Settings.LibraryOverview) }
+        MineDivider()
+        MineRow(
+            icon = Icons.Rounded.Refresh,
+            accent = MineRefreshAccent,
+            title = stringResource(if (scanning) R.string.tip_scanning else R.string.settings_library_refresh_now),
+            pressShape = MineCardBottomRowShape,
+            enabled = !scanning,
+            showChevron = false,
+            trailingIndicator = if (scanning) {
+                {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MineRefreshAccent
+                    )
+                }
+            } else null,
+            onClick = refresh
+        )
+    }
+}
+
+@Composable
+private fun MineAppearanceAndAppSections(navController: NavController) {
+    val isDark = isFlamingoInDarkMode()
     val glass = if (SettingsLibrary.liquidGlassRenderMode == LiquidGlassRenderMode.GLASS_ULTRA)
         R.string.settings_performance_ui_glass_mode_ultra else R.string.settings_performance_ui_glass_mode_standard
     val context = LocalContext.current
-    val version by produceState("") {
-        value = withContext(Dispatchers.IO) { context.appVersionName() }
+    val cachedVersion = remember { peekAppVersionName() }
+    val version by produceState(initialValue = cachedVersion.orEmpty()) {
+        if (cachedVersion == null) {
+            value = withContext(Dispatchers.IO) { context.appVersionName() }
+        }
     }
-    MineSection(stringResource(R.string.mine_playback_preferences)) {
-        MineTimer(openTimer)
-        MineDivider()
-        MineRow(Icons.Rounded.BarChart, stringResource(R.string.mine_play_counts),
-            value = totalPlays?.let { stringResource(R.string.listen_stats_plays_count, it) }
-        ) { navController.toUI(UI.PlayCountStats) }
-        MineDivider()
-        MineRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_performance_ui_title),
-            value = stringResource(R.string.settings_performance_ui_glass_effect_title) + " · " + stringResource(glass)
+    MineSectionEyebrow(title = stringResource(R.string.mine_playback_preferences), topPadding = 22.dp)
+    MineCardGroup {
+        MineRow(
+            icon = Icons.Rounded.AutoAwesome,
+            accent = MineUiAccent,
+            title = stringResource(R.string.settings_performance_ui_title),
+            value = stringResource(glass),
+            pressShape = MineCardTopRowShape
         ) { navController.toUI(UI.Settings.UserInterfaceSetting) }
         MineDivider()
-        MineRow(Icons.Rounded.Subtitles, stringResource(R.string.settings_performance_lyric_title)) {
-            navController.toUI(UI.Settings.LyricSetting)
-        }
+        MineRow(
+            icon = Icons.Rounded.Subtitles,
+            accent = MineLyricAccent,
+            title = stringResource(R.string.settings_performance_lyric_title),
+            pressShape = MineCardBottomRowShape
+        ) { navController.toUI(UI.Settings.LyricSetting) }
     }
     Spacer(Modifier.height(16.dp))
-    MineGroup {
-        MineRow(Icons.Rounded.Settings, stringResource(R.string.page_settings_title)) {
-            navController.toUI(UI.Settings.Main)
-        }
+    MineCardGroup {
+        MineRow(
+            icon = Icons.Rounded.Settings,
+            accent = if (isDark) MineSettingsAccentDark else MineSettingsAccentLight,
+            title = stringResource(R.string.page_settings_title),
+            pressShape = MineCardTopRowShape
+        ) { navController.toUI(UI.Settings.Main) }
         MineDivider()
-        MineRow(Icons.Rounded.Info, stringResource(R.string.settings_others_about),
-            value = version.takeIf { it.isNotEmpty() }?.let { "v$it" }
+        MineRow(
+            icon = Icons.Rounded.Info,
+            accent = if (isDark) MineTimerAccentDark else MineTimerAccentLight,
+            title = stringResource(R.string.settings_others_about),
+            value = version.takeIf { it.isNotEmpty() }?.let { "v$it" },
+            valueAsPill = true,
+            pressShape = MineCardBottomRowShape
         ) { navController.toUI(UI.Settings.About) }
     }
     Spacer(Modifier.height(12.dp))
 }
 
-// Only this row observes the one-second countdown.
 @Composable
-private fun MineTimer(openTimer: () -> Unit) {
-    val active = SleepTimerManager.isActive.value
-    val value = when {
-        !active -> stringResource(R.string.mine_timer_off)
-        SleepTimerManager.isExtendToSongEnd.value && SleepTimerManager.remainingSeconds.intValue == 0 ->
-            stringResource(R.string.mine_song_end)
-        else -> SleepTimerManager.getFormattedRemainingTime()
+private fun MineSectionEyebrow(title: String, topPadding: Dp = 22.dp) {
+    Text(
+        text = title,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .padding(start = 6.dp, top = topPadding, bottom = 8.dp)
+            .semantics { heading() }
+    )
+}
+
+@Composable
+private fun MineCardGroup(content: @Composable () -> Unit) {
+    val isDark = isFlamingoInDarkMode()
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .smoothVectorSurface(
+                shape = MineCardShape,
+                backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
+                borderColor = borderColor,
+                borderWidth = 0.5.dp
+            )
+    ) {
+        content()
     }
-    MineRow(if (active) Icons.Filled.Timer else Icons.Outlined.Timer,
-        stringResource(R.string.mine_timer), value = value, highlight = active, onClick = openTimer)
-}
-
-@Composable
-private fun MineSection(title: String, content: @Composable () -> Unit) {
-    Text(title, fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 26.sp,
-        modifier = Modifier.padding(top = 22.dp, bottom = 10.dp).semantics { heading() })
-    MineGroup(content)
-}
-
-@Composable
-private fun MineGroup(content: @Composable () -> Unit) {
-    RoundColumn(modifier = Modifier.fillMaxWidth(), backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
-        content = content)
 }
 
 @Composable
 private fun MineDivider() {
-    Spacer(Modifier.fillMaxWidth().padding(start = 52.dp).height(0.5.dp)
-        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)))
+    val isDark = isFlamingoInDarkMode()
+    Spacer(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 60.dp)
+            .height(0.5.dp)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.10f else 0.08f))
+    )
 }
 
 @Composable
 private fun MineRow(
     icon: ImageVector,
+    accent: Color,
     title: String,
     subtitle: String? = null,
     value: String? = null,
+    valueAsPill: Boolean = false,
+    pressShape: Shape = RectangleShape,
     enabled: Boolean = true,
     showChevron: Boolean = true,
-    highlight: Boolean = false,
+    trailingIndicator: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val isDark = isFlamingoInDarkMode()
     val width = LocalConfiguration.current.screenWidthDp
     val compact = width < 350 || (isLandscape() && width < 760)
-    val description = subtitle ?: value?.takeIf { compact }
+    val description = subtitle ?: value?.takeIf { compact && !valueAsPill }
+    val badgeBg = if (enabled) {
+        accent.copy(alpha = if (isDark) 0.22f else 0.13f)
+    } else {
+        colors.onSurface.copy(alpha = 0.08f)
+    }
+    val rowPressTint = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .transitionSafePressHighlight(enabled = enabled, tint = rowPressTint, shape = pressShape, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, Modifier.size(23.dp),
-            tint = if (enabled) colors.primary else colors.onSurfaceVariant)
-        Column(Modifier.weight(1f).padding(start = 13.dp, end = 8.dp)) {
-            Text(title, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
-                color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .smoothVectorSurface(shape = MineRowBadgeShape, backgroundColor = badgeBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = if (enabled) accent else colors.onSurfaceVariant
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
+            Text(
+                text = title,
+                fontSize = 15.5.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) colors.onSurface else colors.onSurfaceVariant
+            )
             if (description != null) {
-                Text(description, fontSize = 13.sp, lineHeight = 18.sp,
-                    color = if (highlight) colors.primary else colors.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    text = description,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
             }
         }
-        if (value != null && !compact) {
-            Text(value, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                color = if (highlight) colors.primary else colors.onSurfaceVariant,
-                modifier = Modifier.widthIn(max = 126.dp).padding(end = 8.dp))
+        if (value != null && (valueAsPill || !compact)) {
+            if (valueAsPill) {
+                Text(
+                    text = value,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(end = if (showChevron) 8.dp else 0.dp)
+                        .smoothVectorSurface(SmoothPillShape, colors.onSurface.copy(alpha = 0.07f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+            } else {
+                Text(
+                    text = value,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .widthIn(max = 126.dp)
+                        .padding(end = if (showChevron) 8.dp else 0.dp)
+                )
+            }
+        }
+        if (trailingIndicator != null) {
+            Box(Modifier.padding(end = if (showChevron) 8.dp else 2.dp)) {
+                trailingIndicator()
+            }
         }
         if (showChevron) SettingsChevron()
     }

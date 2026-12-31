@@ -412,6 +412,8 @@ object MusicLibrary {
 
     internal fun postSongUpdate(updated: YosMediaItem) {
         val uri = updated.uri ?: return
+        yos.music.player.code.MediaController.syncQueueMetadata(listOf(updated))
+        yos.music.player.data.objects.LibraryObject.updateSongsInTargetList(listOf(updated))
         val request = MetadataUpdate(updated)
         pendingMetadata[uri] = request
         metadataWriter.execute {
@@ -432,6 +434,8 @@ object MusicLibrary {
             applyMetadataLocked(updates)
         }
         visibleLibrary()
+        yos.music.player.code.MediaController.syncQueueMetadata(updates)
+        yos.music.player.data.objects.LibraryObject.updateSongsInTargetList(updates)
     }
 
     private fun applyMetadataLocked(updates: List<YosMediaItem>) {

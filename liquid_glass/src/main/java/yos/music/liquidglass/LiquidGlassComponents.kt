@@ -1,5 +1,6 @@
 package yos.music.liquidglass
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -7,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.abs
@@ -188,20 +196,52 @@ fun LiquidGlassIconButton(
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val motionPaused = LocalLiquidGlassMotionPaused.current
+    val scaleAnim = remember { Animatable(1f) }
+    val glowAnim = remember { Animatable(0f) }
+    var isPressed by remember { mutableStateOf(false) }
     var touchOffset by remember { mutableStateOf<Offset?>(null) }
     var btnSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1.09f else 1f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 380f),
-        label = "GlassIconBtnSwell"
-    )
-    val glowFraction by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isPressed) 100 else 340),
-        label = "GlassIconBtnGlow"
-    )
+    LaunchedEffect(interactionSource, enabled) {
+        if (!enabled) {
+            isPressed = false
+            scaleAnim.snapTo(1f)
+            glowAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val pressSpring = spring<Float>(dampingRatio = 0.56f, stiffness = 380f)
+        interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest { press ->
+            if (press is PressInteraction.Press) {
+                isPressed = true
+                coroutineScope {
+                    launch { scaleAnim.animateTo(1.09f, pressSpring) }
+                    launch { glowAnim.animateTo(1f, tween(durationMillis = 100)) }
+                }
+            } else {
+                isPressed = false
+                if (motionPaused.value) {
+                    scaleAnim.snapTo(1f)
+                    glowAnim.snapTo(0f)
+                } else {
+                    coroutineScope {
+                        val scaleJob = launch { scaleAnim.animateTo(1f, pressSpring) }
+                        val glowJob = launch { glowAnim.animateTo(0f, tween(durationMillis = 340)) }
+                        val watchJob = launch {
+                            snapshotFlow { motionPaused.value }.first { it }
+                            scaleJob.cancel()
+                            glowJob.cancel()
+                        }
+                        scaleJob.join()
+                        glowJob.join()
+                        watchJob.cancel()
+                    }
+                    if (scaleAnim.value != 1f) scaleAnim.snapTo(1f)
+                    if (glowAnim.value != 0f) glowAnim.snapTo(0f)
+                }
+            }
+        }
+    }
 
     val resolvedStyle = styleOverride ?: remember(isDark, surfaceContainer, accentColor) {
         if (accentColor != null) {
@@ -214,6 +254,7 @@ fun LiquidGlassIconButton(
         LiquidGlassShadow.barButtonShadows(isDark)
     }
 
+    val glowFraction = glowAnim.value
     val glow = remember(glowFraction, isPressed, touchOffset, btnSize) {
         if (glowFraction <= 0.001f || btnSize.height <= 0) {
             LiquidGlassGlow.None
@@ -234,8 +275,9 @@ fun LiquidGlassIconButton(
             .size(size)
             .onSizeChanged { btnSize = it }
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleAnim.value
+                scaleX = s
+                scaleY = s
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
@@ -295,21 +337,53 @@ fun LiquidGlassPillButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val motionPaused = LocalLiquidGlassMotionPaused.current
+    val scaleAnim = remember { Animatable(1f) }
+    val glowAnim = remember { Animatable(0f) }
+    var isPressed by remember { mutableStateOf(false) }
     var touchOffset by remember { mutableStateOf<Offset?>(null) }
     var btnSize by remember { mutableStateOf(IntSize.Zero) }
     val pillShape = SmoothPillShape
 
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1.06f else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f),
-        label = "GlassPillBtnSwell"
-    )
-    val glowFraction by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isPressed) 100 else 340),
-        label = "GlassPillBtnGlow"
-    )
+    LaunchedEffect(interactionSource, enabled) {
+        if (!enabled) {
+            isPressed = false
+            scaleAnim.snapTo(1f)
+            glowAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val pressSpring = spring<Float>(dampingRatio = 0.58f, stiffness = 380f)
+        interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest { press ->
+            if (press is PressInteraction.Press) {
+                isPressed = true
+                coroutineScope {
+                    launch { scaleAnim.animateTo(1.06f, pressSpring) }
+                    launch { glowAnim.animateTo(1f, tween(durationMillis = 100)) }
+                }
+            } else {
+                isPressed = false
+                if (motionPaused.value) {
+                    scaleAnim.snapTo(1f)
+                    glowAnim.snapTo(0f)
+                } else {
+                    coroutineScope {
+                        val scaleJob = launch { scaleAnim.animateTo(1f, pressSpring) }
+                        val glowJob = launch { glowAnim.animateTo(0f, tween(durationMillis = 340)) }
+                        val watchJob = launch {
+                            snapshotFlow { motionPaused.value }.first { it }
+                            scaleJob.cancel()
+                            glowJob.cancel()
+                        }
+                        scaleJob.join()
+                        glowJob.join()
+                        watchJob.cancel()
+                    }
+                    if (scaleAnim.value != 1f) scaleAnim.snapTo(1f)
+                    if (glowAnim.value != 0f) glowAnim.snapTo(0f)
+                }
+            }
+        }
+    }
 
     val resolvedStyle = styleOverride ?: remember(isDark, surfaceContainer, tintColor) {
         if (tintColor != null) {
@@ -320,6 +394,7 @@ fun LiquidGlassPillButton(
     }
     val shadows = remember(isDark) { LiquidGlassShadow.barButtonShadows(isDark) }
 
+    val glowFraction = glowAnim.value
     val glow = remember(glowFraction, isPressed, touchOffset, btnSize) {
         if (glowFraction <= 0.001f || btnSize.height <= 0) {
             LiquidGlassGlow.None
@@ -341,8 +416,9 @@ fun LiquidGlassPillButton(
             .height(height)
             .onSizeChanged { btnSize = it }
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleAnim.value
+                scaleX = s
+                scaleY = s
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput

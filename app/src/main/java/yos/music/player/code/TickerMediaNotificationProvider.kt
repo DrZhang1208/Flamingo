@@ -44,38 +44,103 @@ internal class TickerMediaNotificationProvider(
         delegate.handleCustomCommand(mediaSession, action, extras)
 }
 
+internal data class NotificationCustomButtonSpec(
+    val action: String,
+    val displayName: String,
+    val iconResId: Int,
+    val slot: Int
+)
+
+@OptIn(UnstableApi::class)
+internal fun resolveNotificationCustomButtonSpecs(
+    wanderMode: Boolean,
+    enableExtraIcons: Boolean,
+    useSmallerIcon: Boolean,
+    shuffleEnabled: Boolean,
+    repeatMode: Int,
+    previousAction: String,
+    previousDisplayName: String = previousAction,
+    shuffleAction: String,
+    repeatAction: String
+): List<NotificationCustomButtonSpec> {
+    val specs = ArrayList<NotificationCustomButtonSpec>(3)
+    if (wanderMode) {
+        val prevIcon = if (useSmallerIcon) R.drawable.ic_mini_previous_off else R.drawable.ic_previous_off
+        specs.add(
+            NotificationCustomButtonSpec(
+                action = previousAction,
+                displayName = previousDisplayName,
+                iconResId = prevIcon,
+                slot = CommandButton.SLOT_BACK
+            )
+        )
+    }
+    if (enableExtraIcons) {
+        val effectiveShuffle = !wanderMode && shuffleEnabled
+        val shuffleIcon = if (effectiveShuffle) {
+            if (useSmallerIcon) R.drawable.ic_mini_shuffle else R.drawable.ic_shuffle
+        } else {
+            if (useSmallerIcon) R.drawable.ic_mini_shuffle_off else R.drawable.ic_shuffle_off
+        }
+        specs.add(
+            NotificationCustomButtonSpec(
+                action = shuffleAction,
+                displayName = shuffleAction,
+                iconResId = shuffleIcon,
+                slot = CommandButton.SLOT_OVERFLOW
+            )
+        )
+        val effectiveRepeat = if (wanderMode) Player.REPEAT_MODE_OFF else repeatMode
+        val repeatIcon = when (effectiveRepeat) {
+            Player.REPEAT_MODE_ONE -> if (useSmallerIcon) R.drawable.ic_mini_repeat_one else R.drawable.ic_repeat_one
+            Player.REPEAT_MODE_ALL -> if (useSmallerIcon) R.drawable.ic_mini_repeat else R.drawable.ic_repeat
+            else -> if (useSmallerIcon) R.drawable.ic_mini_repeat_off else R.drawable.ic_repeat_off
+        }
+        specs.add(
+            NotificationCustomButtonSpec(
+                action = repeatAction,
+                displayName = repeatAction,
+                iconResId = repeatIcon,
+                slot = CommandButton.SLOT_OVERFLOW
+            )
+        )
+    }
+    return specs
+}
+
 @OptIn(UnstableApi::class)
 internal fun buildMediaSessionCustomButtons(
     player: Player,
+    wanderMode: Boolean,
+    previousAction: String,
+    previousDisplayName: String,
     shuffleAction: String,
     repeatAction: String
 ): ImmutableList<CommandButton> {
-    if (!SettingsLibrary.NotificationEnableIcon) return ImmutableList.of()
-    val useSmallerIcon = SettingsLibrary.NotificationSmallerIcon
-
-    val shuffleButtonIcon = if (MediaController.shuffleEnabled.value) {
-        if (useSmallerIcon) R.drawable.ic_mini_shuffle else R.drawable.ic_shuffle
-    } else {
-        if (useSmallerIcon) R.drawable.ic_mini_shuffle_off else R.drawable.ic_shuffle_off
+    val specs = resolveNotificationCustomButtonSpecs(
+        wanderMode = wanderMode,
+        enableExtraIcons = SettingsLibrary.NotificationEnableIcon,
+        useSmallerIcon = SettingsLibrary.NotificationSmallerIcon,
+        shuffleEnabled = MediaController.shuffleEnabled.value,
+        repeatMode = player.repeatMode,
+        previousAction = previousAction,
+        previousDisplayName = previousDisplayName,
+        shuffleAction = shuffleAction,
+        repeatAction = repeatAction
+    )
+    if (specs.isEmpty()) return ImmutableList.of()
+    val builder = ImmutableList.builder<CommandButton>()
+    for (spec in specs) {
+        builder.add(
+            CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                .setCustomIconResId(spec.iconResId)
+                .setDisplayName(spec.displayName)
+                .setSessionCommand(SessionCommand(spec.action, Bundle.EMPTY))
+                .setSlots(spec.slot)
+                .build()
+        )
     }
-    val shuffleButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-        .setCustomIconResId(shuffleButtonIcon)
-        .setDisplayName(shuffleAction)
-        .setSessionCommand(SessionCommand(shuffleAction, Bundle()))
-        .build()
-
-    val repeatButtonIcon = when (player.repeatMode) {
-        Player.REPEAT_MODE_ONE -> if (useSmallerIcon) R.drawable.ic_mini_repeat_one else R.drawable.ic_repeat_one
-        Player.REPEAT_MODE_ALL -> if (useSmallerIcon) R.drawable.ic_mini_repeat else R.drawable.ic_repeat
-        else -> if (useSmallerIcon) R.drawable.ic_mini_repeat_off else R.drawable.ic_repeat_off
-    }
-    val repeatButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-        .setCustomIconResId(repeatButtonIcon)
-        .setDisplayName(repeatAction)
-        .setSessionCommand(SessionCommand(repeatAction, Bundle()))
-        .build()
-
-    return ImmutableList.of(shuffleButton, repeatButton)
+    return builder.build()
 }
 
 /**
@@ -133,13 +198,12 @@ internal fun resolveWanderCommandAvailable(
 }
 
 /**
- * Reserves the Android 13+ SystemUI "previous" media notification slot when
- * Wander mode hides previous so custom actions (Shuffle on far-left, Repeat on
- * far-right) keep the exact same 5-slot alignment as normal playback instead of
- * collapsing inward into the previous slot.
+ * Wander mode fills the Android 13+ SystemUI "previous" media notification slot
+ * with a dimmed no-op custom button instead of leaving an empty reserved space,
+ * so `EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV` must NOT be set.
  */
 @OptIn(UnstableApi::class)
-internal fun shouldReservePrevNotificationSlot(wanderMode: Boolean): Boolean = wanderMode
+internal fun shouldReservePrevNotificationSlot(wanderMode: Boolean): Boolean = false
 
 @OptIn(UnstableApi::class)
 internal fun buildWanderSessionExtras(wanderMode: Boolean): Bundle {

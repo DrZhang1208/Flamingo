@@ -13,4 +13,15 @@
     <string name="mine_timer_off">Off</string>
     <string name="mine_song_end">End of Song</string>
     <string name="mine_scan_failed">Could not refresh the library</string>
+    <string name="mine_hero_empty_title">Your Music Space</string>
+    <string name="mine_hero_week_label">This week</string>
+    <string name="mine_remote_tracks_short">%1$d remote</string>
+    <string name="mine_servers_connected">Servers · %1$d</string>
+    <string name="mine_section_library">Library</string>
+    <string name="mine_bento_listen_stats">Listening Stats</string>
+    <string name="mine_bento_remote_servers">Remote Servers</string>
+    <string name="mine_timer_extend_on">Finish song: On</string>
+    <string name="mine_timer_extend_off">Finish song: Off</string>
+    <string name="mine_timer_extend_short_on">Finish song</string>
+    <string name="mine_timer_extend_short_off">Exact</string>
 </resources>

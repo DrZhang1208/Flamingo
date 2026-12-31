@@ -1,6 +1,7 @@
 package yos.music.player.code
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.session.MediaController as SessionMediaController
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +38,9 @@ import yos.music.player.code.utils.player.playbackTail
 import yos.music.player.code.utils.player.playbackIndex
 import yos.music.player.code.utils.player.postPlaybackUpdate
 import yos.music.player.code.utils.player.removeListItem
+import yos.music.player.code.utils.player.replaceItemsByKey
 import yos.music.player.code.utils.player.restoreNaturalQueue
+import yos.music.player.code.utils.player.shouldAcceptMetadataStatus
 import yos.music.player.code.utils.player.shuffleSource
 import yos.music.player.code.utils.player.toRadioTrackInfo
 import yos.music.player.data.libraries.FavPlayListLibrary
@@ -102,6 +106,115 @@ object MediaController {
 
     private val prepareMutex = Mutex()
     internal var refreshJob: CompletableJob? = null
+    private val pendingQueueMetadata = HashMap<Uri, YosMediaItem>()
+    private val queueMetadataSyncScheduled = AtomicBoolean(false)
+
+    /**
+     * Propagates freshly scanned, downloaded, or edited track metadata into the live
+     * playback queue (`playingMusicList`), natural unshuffled order (`sourceMusicList`),
+     * and active track (`musicPlaying`) without blocking callers.
+     */
+    internal fun syncQueueMetadata(updates: List<YosMediaItem>) {
+        if (updates.isEmpty()) return
+        var shouldLaunch = false
+        synchronized(pendingQueueMetadata) {
+            var added = false
+            for (song in updates) {
+                val uri = song.uri ?: continue
+                val existing = pendingQueueMetadata[uri]
+                if (existing == null || shouldAcceptMetadataStatus(existing.tagScanStatus, song.tagScanStatus)) {
+                    pendingQueueMetadata[uri] = song
+                    added = true
+                }
+            }
+            if (added && queueMetadataSyncScheduled.compareAndSet(false, true)) {
+                shouldLaunch = true
+            }
+        }
+        if (shouldLaunch) {
+            controllerScope.launch { drainQueueMetadataSync() }
+        }
+    }
+
+    private suspend fun drainQueueMetadataSync() {
+        while (true) {
+            val snapshot = synchronized(pendingQueueMetadata) {
+                if (pendingQueueMetadata.isEmpty()) {
+                    queueMetadataSyncScheduled.set(false)
+                    return
+                }
+                HashMap(pendingQueueMetadata).also { pendingQueueMetadata.clear() }
+            }
+            prepareMutex.withLock {
+                val queue = playingMusicList.value
+                val source = sourceMusicList
+                var changed = false
+                if (!queue.isNullOrEmpty()) {
+                    val updatedQueue = replaceItemsByKey(
+                        list = queue,
+                        updatesByKey = snapshot,
+                        keyOf = { it.uri },
+                        shouldReplace = { current, incoming ->
+                            current != incoming &&
+                                shouldAcceptMetadataStatus(current.tagScanStatus, incoming.tagScanStatus)
+                        }
+                    )
+                    if (updatedQueue !== queue) {
+                        playingMusicList.value = updatedQueue
+                        changed = true
+                    }
+                }
+                if (!source.isNullOrEmpty()) {
+                    val updatedSource = if (source === queue) {
+                        playingMusicList.value ?: source
+                    } else {
+                        replaceItemsByKey(
+                            list = source,
+                            updatesByKey = snapshot,
+                            keyOf = { it.uri },
+                            shouldReplace = { current, incoming ->
+                                current != incoming &&
+                                    shouldAcceptMetadataStatus(current.tagScanStatus, incoming.tagScanStatus)
+                            }
+                        )
+                    }
+                    if (updatedSource !== source) {
+                        sourceMusicList = updatedSource
+                        changed = true
+                    }
+                }
+                val cur = musicPlaying.value
+                val curFresh = cur?.uri?.let { snapshot[it] }
+                if (cur != null && curFresh != null && curFresh != cur &&
+                    shouldAcceptMetadataStatus(cur.tagScanStatus, curFresh.tagScanStatus)
+                ) {
+                    musicPlaying.value = curFresh
+                    if (curFresh.thumb != cur.thumb) {
+                        MediaViewModelObject.updateNowPlayingBackgroundIfCurrent(
+                            curFresh.uri?.toString(),
+                            curFresh.thumb
+                        )
+                    }
+                    if (curFresh.thumb != cur.thumb || curFresh.title != cur.title ||
+                        curFresh.artists != cur.artists || curFresh.album != cur.album
+                    ) {
+                        val mc = commandPlayer()
+                        val idx = mc?.currentMediaItemIndex
+                        if (mc != null && idx != null && idx in 0 until mc.mediaItemCount &&
+                            mc.currentMediaItem?.localConfiguration?.uri == curFresh.uri
+                        ) {
+                            mc.replaceMediaItem(idx, curFresh.toMediaItem(loadRemoteTags = false))
+                        }
+                    }
+                    changed = true
+                }
+                if (changed) {
+                    uiRefreshTrigger++
+                    YosPlaybackService.instance?.saveDataWithDelay()
+                }
+            }
+        }
+    }
 
     private fun resetRadioState() {
         radioPlayedPrimary.clear()
@@ -445,8 +558,9 @@ object MediaController {
         controllerScope.launch {
             prepareMutex.withLock {
                 val target = commandPlayer() ?: return@withLock
-                if (playingMusicList.value?.getOrNull(index) !== expected) return@withLock
-                seekQueueItem(target, index, expected)
+                val current = playingMusicList.value?.getOrNull(index) ?: return@withLock
+                if (current.uri != expected.uri) return@withLock
+                seekQueueItem(target, index, current)
             }
         }
     }
@@ -526,7 +640,7 @@ object MediaController {
             prepareMutex.withLock {
                 val target = commandPlayer() ?: return@withLock
                 val queue = playingMusicList.value ?: return@withLock
-                if (queue.size <= 1 || queue.getOrNull(index) !== expected) return@withLock
+                if (queue.size <= 1 || queue.getOrNull(index)?.uri != expected.uri) return@withLock
                 if (index !in 0 until target.mediaItemCount) return@withLock
                 val source = sourceMusicList ?: queue
                 val updated = removeListItem(queue, index)
@@ -699,6 +813,7 @@ object MediaController {
                 mc.replaceMediaItem(idx, u.toMediaItem(loadRemoteTags = false))
             }
         }
+        syncQueueMetadata(listOf(u))
         if (updateLibrary) MusicLibrary.postSongUpdate(u)
         uiRefreshTrigger++
         val lyricCandidate = chooseLyricCandidate(result.lyrics, result.sidecarLyrics)

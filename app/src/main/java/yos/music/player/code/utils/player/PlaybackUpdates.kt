@@ -146,3 +146,36 @@ internal fun <T> clearAfterIndex(list: List<T>, currentIndex: Int): List<T> {
     if (currentIndex < 0 || currentIndex >= list.lastIndex) return list
     return list.subList(0, currentIndex + 1).toList()
 }
+
+/**
+ * Prevents an older background scan failure or pending snapshot from overwriting
+ * metadata that was already extracted (e.g. during active playback).
+ */
+internal fun shouldAcceptMetadataStatus(currentStatus: String?, incomingStatus: String?): Boolean {
+    if (currentStatus == "COMPLETE" && incomingStatus != "COMPLETE") return false
+    return true
+}
+
+/**
+ * Replaces matching entries in [list] by key while preserving order and duplicate rows.
+ * Returns the original [list] reference unchanged when nothing changed so Compose
+ * `referentialEqualityPolicy()` observers avoid redundant recompositions.
+ */
+internal inline fun <T, K> replaceItemsByKey(
+    list: List<T>,
+    updatesByKey: Map<K, T>,
+    keyOf: (T) -> K?,
+    shouldReplace: (current: T, incoming: T) -> Boolean = { current, incoming -> current != incoming }
+): List<T> {
+    if (list.isEmpty() || updatesByKey.isEmpty()) return list
+    var copy: MutableList<T>? = null
+    for (i in list.indices) {
+        val current = list[i]
+        val key = keyOf(current) ?: continue
+        val incoming = updatesByKey[key] ?: continue
+        if (!shouldReplace(current, incoming)) continue
+        if (copy == null) copy = list.toMutableList()
+        copy[i] = incoming
+    }
+    return copy ?: list
+}

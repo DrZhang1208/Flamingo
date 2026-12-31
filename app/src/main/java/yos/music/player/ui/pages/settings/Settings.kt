@@ -55,11 +55,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.backup.BackupWebDavStore
 import yos.music.player.data.backup.FlamingoBackupManager
+import yos.music.player.data.backup.normalizeBackupRemotePath
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
-import yos.music.player.data.remote.RemoteServerManager
-import yos.music.player.data.remote.ServerType
 import yos.music.player.ui.UI
 import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.widgets.basic.OptionDialog
@@ -120,9 +120,11 @@ fun Settings(
         val scan = rememberLibraryScan()
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        val backupWebDavConfig = BackupWebDavStore.loadConfig()
+        var showBackupWebDavConfig by remember { mutableStateOf(false) }
         var webDavBackupMode by remember { mutableStateOf<Boolean?>(null) } // true=export, false=restore
-        var webDavPath by remember { mutableStateOf("/flamingo_backup.json") }
-        var selectedWebDavId by remember { mutableStateOf<String?>(null) }
+        var pendingWebDavAction by remember { mutableStateOf<Boolean?>(null) }
+        var webDavPath by remember { mutableStateOf(backupWebDavConfig.remotePath) }
 
         val exportBackupLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json")
@@ -166,63 +168,89 @@ fun Settings(
             }
         }
 
+        if (showBackupWebDavConfig) {
+            BackupWebDavConfigDialog(
+                initial = backupWebDavConfig,
+                onDismiss = {
+                    showBackupWebDavConfig = false
+                    pendingWebDavAction = null
+                },
+                onSaved = { saved ->
+                    showBackupWebDavConfig = false
+                    webDavPath = saved.remotePath
+                    val next = pendingWebDavAction
+                    pendingWebDavAction = null
+                    if (next != null) {
+                        webDavBackupMode = next
+                    } else {
+                        Toast.makeText(context, "备份 WebDAV 设置已保存", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onCleared = {
+                    showBackupWebDavConfig = false
+                    pendingWebDavAction = null
+                    webDavBackupMode = null
+                }
+            )
+        }
+
         val webDavMode = webDavBackupMode
         if (webDavMode != null) {
-            val webDavServers = remember(webDavMode) {
-                RemoteServerManager.getAllServers().filter { it.type == ServerType.WEBDAV }
-            }
-            val activeServerId = selectedWebDavId?.takeIf { id -> webDavServers.any { it.id == id } }
-                ?: webDavServers.firstOrNull()?.id
             OptionDialog(
                 icon = { Spacer(Modifier.size(0.dp)) },
                 title = if (webDavMode) "备份到 WebDAV" else "从 WebDAV 恢复",
                 content = {
                     Column(Modifier.fillMaxWidth()) {
-                        if (webDavServers.size > 1) {
-                            webDavServers.forEach { server ->
-                                val picked = server.id == activeServerId
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { selectedWebDavId = server.id }
-                                        .padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = (if (picked) "● " else "○ ") + server.label,
-                                        fontSize = 14.sp,
-                                        color = if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        } else {
-                            webDavServers.firstOrNull()?.let { server ->
-                                Text("服务器：${server.label}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(8.dp))
-                            }
-                        }
+                        Text(
+                            text = "服务器：${backupWebDavConfig.displayHost}",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
                         YosDialogTextField(
                             value = webDavPath,
                             onValueChange = { webDavPath = it },
-                            label = "远端路径",
+                            label = "备份路径",
                             hint = "/flamingo_backup.json"
+                        )
+                        Text(
+                            text = "修改备份 WebDAV 设置",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 10.dp)
+                                .clickable {
+                                    pendingWebDavAction = webDavMode
+                                    webDavBackupMode = null
+                                    showBackupWebDavConfig = true
+                                }
                         )
                     }
                 },
                 positiveContent = if (webDavMode) "上传" else "恢复",
                 negativeContent = "取消",
                 onPositive = {
-                    val targetId = activeServerId ?: return@OptionDialog
-                    val path = webDavPath.trim().ifEmpty { "/flamingo_backup.json" }
+                    val path = try {
+                        normalizeBackupRemotePath(webDavPath)
+                    } catch (e: IllegalArgumentException) {
+                        Toast.makeText(context, e.message, Toast.LENGTH_LONG).show()
+                        return@OptionDialog
+                    }
+                    val effectiveConfig = backupWebDavConfig.copy(remotePath = path)
                     webDavBackupMode = null
                     Toast.makeText(context, if (webDavMode) "正在上传备份…" else "正在读取备份…", Toast.LENGTH_SHORT).show()
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
+                                if (path != backupWebDavConfig.remotePath) {
+                                    BackupWebDavStore.saveConfig(context, effectiveConfig, password = null)
+                                }
+                                val password = BackupWebDavStore.getPassword(context)
                                 if (webDavMode) {
-                                    FlamingoBackupManager.exportToWebDav(targetId, path, context.cacheDir)
+                                    FlamingoBackupManager.exportToBackupWebDav(effectiveConfig, password)
                                     "已备份到 WebDAV：$path"
                                 } else {
-                                    val res = FlamingoBackupManager.restoreFromWebDav(targetId, path)
+                                    val res = FlamingoBackupManager.restoreFromBackupWebDav(effectiveConfig, password)
                                     "已恢复：歌单 ${res.playlistsMerged}、喜爱 ${res.favoritesAdded}、服务器 ${res.serversAdded}"
                                 }
                             }
@@ -253,10 +281,23 @@ fun Settings(
                 Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
             }
         }
+        val backupWebDavDesc = if (backupWebDavConfig.isConfigured) {
+            "${backupWebDavConfig.displayHost} · ${backupWebDavConfig.remotePath}"
+        } else {
+            "未配置 · 独立于音乐来源 WebDAV"
+        }
+        val onOpenBackupWebDavConfig: () -> Unit = {
+            pendingWebDavAction = null
+            showBackupWebDavConfig = true
+        }
         val onOpenWebDavBackup: (Boolean) -> Unit = { export ->
-            val hasWebDav = RemoteServerManager.getAllServers().any { it.type == ServerType.WEBDAV }
-            if (!hasWebDav) Toast.makeText(context, "请先在「网络音乐源」中添加 WebDAV 服务器", Toast.LENGTH_SHORT).show()
-            else webDavBackupMode = export
+            if (!backupWebDavConfig.isConfigured) {
+                pendingWebDavAction = export
+                showBackupWebDavConfig = true
+            } else {
+                webDavPath = backupWebDavConfig.remotePath
+                webDavBackupMode = export
+            }
         }
 
         if (landscape) {
@@ -279,6 +320,8 @@ fun Settings(
                             scan = scan,
                             onExportLocal = onExportLocal,
                             onImportLocal = onImportLocal,
+                            backupWebDavDesc = backupWebDavDesc,
+                            onOpenBackupWebDavConfig = onOpenBackupWebDavConfig,
                             onOpenWebDavBackup = onOpenWebDavBackup
                         )
                     }
@@ -405,6 +448,8 @@ fun Settings(
                         scan = scan,
                         onExportLocal = onExportLocal,
                         onImportLocal = onImportLocal,
+                        backupWebDavDesc = backupWebDavDesc,
+                        onOpenBackupWebDavConfig = onOpenBackupWebDavConfig,
                         onOpenWebDavBackup = onOpenWebDavBackup
                     )
                 })
@@ -421,6 +466,8 @@ private fun LazyListScope.settingsMenuItems(
     scan: LibraryScanAction,
     onExportLocal: () -> Unit,
     onImportLocal: () -> Unit,
+    backupWebDavDesc: String,
+    onOpenBackupWebDavConfig: () -> Unit,
     onOpenWebDavBackup: (Boolean) -> Unit
 ) {
     item("settings_library") {
@@ -557,6 +604,8 @@ private fun LazyListScope.settingsMenuItems(
             LabelItem(title = "导出本地备份", desc = "歌单、喜爱、统计与服务器列表（不含密码）", onClick = onExportLocal)
             Divider()
             LabelItem(title = "从本地备份恢复", onClick = onImportLocal)
+            Divider()
+            LabelItem(title = "备份 WebDAV 设置", desc = backupWebDavDesc, onClick = onOpenBackupWebDavConfig)
             Divider()
             LabelItem(title = "备份到 WebDAV") { onOpenWebDavBackup(true) }
             Divider()

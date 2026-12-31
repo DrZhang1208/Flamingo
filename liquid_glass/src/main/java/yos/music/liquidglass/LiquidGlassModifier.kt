@@ -651,7 +651,7 @@ private class LiquidGlassNode(
 
         val shapePath = getOrBuildShapePath(size, layoutDirection, this)
         if (shadows.isNotEmpty()) {
-            with(shadowCache) { draw(ensureGraphicsContext(), shapePath, shadows, allowScaleReuse = fastTransition) }
+            with(shadowCache) { draw(ensureGraphicsContext(), shapePath, shadows, allowScaleReuse = true) }
         }
 
         val source = backdrop
@@ -701,8 +701,10 @@ private class LiquidGlassNode(
     ) {
         val bleedDp = computeBackdropBleedDp(effectiveStyle, quality)
         val bleedPx = ceil(bleedDp * density).coerceAtLeast(0f)
-        val layerWidth = ceil(size.width + bleedPx * 2f).toInt().coerceAtLeast(1)
-        val layerHeight = ceil(size.height + bleedPx * 2f).toInt().coerceAtLeast(1)
+        val rawLayerW = ceil(size.width + bleedPx * 2f).toInt().coerceAtLeast(1)
+        val rawLayerH = ceil(size.height + bleedPx * 2f).toInt().coerceAtLeast(1)
+        val layerWidth = quantizeLayerExtent(rawLayerW, 64)
+        val layerHeight = quantizeLayerExtent(rawLayerH, 64)
 
         val layer = ensurePaneLayer()
         layer.clip = true
@@ -3355,8 +3357,10 @@ private class DockGlassRendererNode(
         // --- Layer 0: Frosted dock pill (evaluated ONCE at full unclipped bar size) ---
         val barBleedDp = computeBackdropBleedDp(effectiveDockStyle, quality)
         val barBleedPx = ceil(barBleedDp * density).coerceAtLeast(0f)
-        val barLayerW = ceil(size.width + barBleedPx * 2f).toInt().coerceAtLeast(1)
-        val barLayerH = ceil(size.height + barBleedPx * 2f).toInt().coerceAtLeast(1)
+        val rawBarLayerW = ceil(size.width + barBleedPx * 2f).toInt().coerceAtLeast(1)
+        val rawBarLayerH = ceil(size.height + barBleedPx * 2f).toInt().coerceAtLeast(1)
+        val barLayerW = quantizeLayerExtent(rawBarLayerW, 128)
+        val barLayerH = quantizeLayerExtent(rawBarLayerH, 128)
 
         val dockSize = size
         val dLayer = ensureDockGlassLayer()
@@ -3370,7 +3374,10 @@ private class DockGlassRendererNode(
         val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
         val backdropAlreadyBlurred = useDualHaze || useDownscaledBase
         val crop = postBlurCropPx(effectiveDockStyle, barBleedPx, density, backdropAlreadyBlurred)
-        val paneSize = IntSize(barLayerW - 2 * crop, barLayerH - 2 * crop)
+        val paneSize = IntSize(
+            (barLayerW - 2 * crop).coerceAtLeast(1),
+            (barLayerH - 2 * crop).coerceAtLeast(1)
+        )
         val paneBleedPx = barBleedPx - crop
         val dockTransform = computeAlignedAppBackdropTransform(
             dockSize, source, restBounds, frame.barSwellX, frame.barSwellY, frame.barTranslateX, barBleedPx, barBleedPx

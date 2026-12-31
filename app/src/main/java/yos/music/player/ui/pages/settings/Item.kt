@@ -39,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import io.github.alexzhirkevich.cupertino.CupertinoSliderColors
+import io.github.alexzhirkevich.cupertino.CupertinoSliderDefaults
 import io.github.alexzhirkevich.cupertino.CupertinoSwitch
 import io.github.alexzhirkevich.cupertino.CupertinoSwitchDefaults
 import yos.music.player.R
@@ -162,6 +165,18 @@ internal fun SettingsSwitch(
             checkedTrackColor = palette.primary,
             uncheckedTrackColor = palette.onSurface.copy(alpha = 0.19f)
         )
+    )
+}
+
+@Composable
+internal fun themedCupertinoSliderColors(): CupertinoSliderColors {
+    val palette = MaterialTheme.colorScheme
+    return CupertinoSliderDefaults.colors(
+        thumbColor = Color.White,
+        activeTrackColor = palette.primary,
+        inactiveTrackColor = palette.onSurface.copy(alpha = 0.16f),
+        disabledActiveTrackColor = palette.primary.copy(alpha = 0.38f),
+        disabledInactiveTrackColor = palette.onSurface.copy(alpha = 0.08f)
     )
 }
 

@@ -6,12 +6,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
 import yos.music.player.R
 import yos.music.player.appVersionName
+import yos.music.player.peekAppVersionName
 import yos.music.player.ui.pages.settings.DefaultItem
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.LabelItem
@@ -35,9 +37,12 @@ fun About(navController: NavController, onBack: (() -> Unit)? = null) =
                         val context = LocalContext.current
 
                         ListHeader(content = stringResource(id = R.string.settings_others_about_info))
-                        val appVersion = produceState("") {
-                            value = withContext(Dispatchers.IO) {
-                                context.appVersionName()
+                        val cachedVersion = remember { peekAppVersionName() }
+                        val appVersion = produceState(initialValue = cachedVersion.orEmpty()) {
+                            if (cachedVersion == null) {
+                                value = withContext(Dispatchers.IO) {
+                                    context.appVersionName()
+                                }
                             }
                         }
 

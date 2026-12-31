@@ -1,7 +1,10 @@
 package yos.music.liquidglass
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp as lerpColor
@@ -49,6 +52,9 @@ data class LiquidGlassConfig(
 )
 
 val LocalLiquidGlassConfig = compositionLocalOf { LiquidGlassConfig() }
+
+/** When true (e.g. during a NavHost slide transition), glass button release springs settle immediately to avoid dirtying offscreen transition caches. */
+val LocalLiquidGlassMotionPaused = staticCompositionLocalOf<State<Boolean>> { mutableStateOf(false) }
 
 /**
  * Lengths are in dp. The shader shrinks [bevel] and [refraction] to fit panes

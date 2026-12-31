@@ -4,6 +4,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
@@ -49,11 +50,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -105,6 +112,7 @@ import yos.music.player.ui.widgets.basic.SongMenuIcon
 
 private val HomeCardShape = YosRoundedCornerShape(16.dp)
 private val ForYouCardShape = YosRoundedCornerShape(18.dp)
+private val SectionTitleShape = YosRoundedCornerShape(10.dp)
 private val ForYouBottomScrim = Brush.verticalGradient(
     0.28f to Color.Transparent,
     0.68f to Color.Black.copy(alpha = 0.56f),
@@ -173,6 +181,86 @@ private data object MusicPress : IndicationNodeFactory {
         }
 }
 
+internal fun Modifier.transitionSafePressHighlight(
+    enabled: Boolean = true,
+    tint: Color = Color.Gray.copy(alpha = 0.14f),
+    shape: Shape = RectangleShape,
+    onClick: () -> Unit
+): Modifier = this.then(MusicPressLayer).clickable(
+    interactionSource = null,
+    indication = TransitionSafeHighlight(tint, shape),
+    enabled = enabled,
+    role = Role.Button,
+    onClick = onClick
+)
+
+private class TransitionSafeHighlight(
+    private val tint: Color,
+    private val shape: Shape = RectangleShape
+) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): Modifier.Node =
+        object : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+            private lateinit var alphaAnim: Animatable<Float, *>
+            private var cachedSize: Size = Size.Unspecified
+            private var cachedLayoutDirection: LayoutDirection? = null
+            private var cachedOutline: Outline? = null
+
+            override fun onAttach() {
+                alphaAnim = Animatable(0f)
+                coroutineScope.launch {
+                    interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest { press ->
+                        if (press is PressInteraction.Press) {
+                            alphaAnim.animateTo(1f, tween(durationMillis = 60))
+                        } else {
+                            val transitionWork = currentValueOf(LocalTransitionWork)
+                            if (transitionWork == null) {
+                                alphaAnim.animateTo(0f, tween(durationMillis = 140))
+                            } else if (transitionWork.moving) {
+                                alphaAnim.snapTo(0f)
+                            } else {
+                                coroutineScope {
+                                    val animJob = launch { alphaAnim.animateTo(0f, tween(durationMillis = 140)) }
+                                    val watchJob = launch {
+                                        snapshotFlow { transitionWork.moving }.first { it }
+                                        animJob.cancel()
+                                    }
+                                    animJob.join()
+                                    watchJob.cancel()
+                                }
+                                if (alphaAnim.value != 0f) alphaAnim.snapTo(0f)
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun ContentDrawScope.draw() {
+                drawContent()
+                val a = alphaAnim.value
+                if (a > 0.001f) {
+                    val color = tint.copy(alpha = tint.alpha * a)
+                    if (shape === RectangleShape) {
+                        drawRect(color)
+                    } else {
+                        val outline = cachedOutline?.takeIf {
+                            cachedSize == size && cachedLayoutDirection == layoutDirection
+                        } ?: shape.createOutline(size, layoutDirection, this).also {
+                            cachedSize = size
+                            cachedLayoutDirection = layoutDirection
+                            cachedOutline = it
+                        }
+                        drawOutline(outline = outline, color = color)
+                    }
+                }
+            }
+        }
+
+    override fun equals(other: Any?): Boolean =
+        other is TransitionSafeHighlight && other.tint == tint && other.shape == shape
+
+    override fun hashCode(): Int = 31 * tint.hashCode() + shape.hashCode()
+}
+
 @Composable
 internal fun MusicSectionTitle(text: String, onClick: (() -> Unit)? = null) {
     val paddingModifier = Modifier.padding(
@@ -189,7 +277,7 @@ internal fun MusicSectionTitle(text: String, onClick: (() -> Unit)? = null) {
     } else {
         Row(
             modifier = paddingModifier
-                .clip(YosRoundedCornerShape(10.dp))
+                .clip(SectionTitleShape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically

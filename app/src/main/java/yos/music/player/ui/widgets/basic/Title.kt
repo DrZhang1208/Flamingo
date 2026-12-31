@@ -248,14 +248,16 @@ private fun BaseTitleGrid(
 
     val glassMode = SettingsLibrary.liquidGlassRenderMode
     // At scroll=0, nothing sits under the top bar buttons (only solid pageContainerColor).
-    // Skipping the nested offscreen liquidGlassSource capture and per-button AGSL shaders
-    // until scrolled avoids double-drawing the entire LazyVerticalGrid and running 3-4
-    // multi-pass blur/refraction pipelines on every frame of the route slide transition.
-    val needsLiveTopGlass by remember(state, glassMode) {
+    // Defer the nested offscreen liquidGlassSource capture via enabledProvider so scrolling
+    // never recomposes Title/TitleBar or triggers first-scroll FBO allocation churn.
+    val needsLiveTopGlass = remember(state, glassMode) {
         derivedStateOf {
             glassMode.isLiquidGlass &&
                 (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0)
         }
+    }
+    val captureEnabledProvider = remember(needsLiveTopGlass) {
+        { needsLiveTopGlass.value }
     }
     Box(
         Modifier
@@ -286,10 +288,11 @@ private fun BaseTitleGrid(
                         .fillMaxSize()
                         .titleContentSource(
                             glass = glassMode.isLiquidGlass,
-                            captureEnabled = needsLiveTopGlass,
+                            captureEnabled = true,
                             state = contentBackdropState,
                             color = pageContainerColor,
-                            maxCaptureHeight = topCaptureHeight
+                            maxCaptureHeight = topCaptureHeight,
+                            captureEnabledProvider = captureEnabledProvider
                         )
                         // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
                         // 非详情页不加，避免影响横向滚动区块的全宽）
@@ -333,7 +336,7 @@ private fun BaseTitleGrid(
             }
         }
 
-        val activeBarBackdrop = if (needsLiveTopGlass) contentBackdropState else null
+        val activeBarBackdrop = if (glassMode.isLiquidGlass) contentBackdropState else null
         CompositionLocalProvider(LocalTitleGlassBackdrop provides activeBarBackdrop) {
             TitleBar(
                 title = title,
@@ -388,11 +391,14 @@ private fun BaseTitleList(
     }
 
     val glassMode = SettingsLibrary.liquidGlassRenderMode
-    val needsLiveTopGlass by remember(state, glassMode) {
+    val needsLiveTopGlass = remember(state, glassMode) {
         derivedStateOf {
             glassMode.isLiquidGlass &&
                 (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0)
         }
+    }
+    val captureEnabledProvider = remember(needsLiveTopGlass) {
+        { needsLiveTopGlass.value }
     }
     Box(
         Modifier
@@ -422,10 +428,11 @@ private fun BaseTitleList(
                         .fillMaxSize()
                         .titleContentSource(
                             glass = glassMode.isLiquidGlass,
-                            captureEnabled = needsLiveTopGlass,
+                            captureEnabled = true,
                             state = contentBackdropState,
                             color = pageContainerColor,
-                            maxCaptureHeight = topCaptureHeight
+                            maxCaptureHeight = topCaptureHeight,
+                            captureEnabledProvider = captureEnabledProvider
                         )
                         // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
                         // 非详情页不加，避免影响横向滚动区块的全宽）
@@ -462,7 +469,7 @@ private fun BaseTitleList(
             }
         }
 
-        val activeBarBackdrop = if (needsLiveTopGlass) contentBackdropState else null
+        val activeBarBackdrop = if (glassMode.isLiquidGlass) contentBackdropState else null
         CompositionLocalProvider(LocalTitleGlassBackdrop provides activeBarBackdrop) {
             TitleBar(
                 title = title,
@@ -599,11 +606,23 @@ private fun Modifier.titleContentSource(
     captureEnabled: Boolean,
     state: LiquidGlassBackdropState,
     color: Color,
-    maxCaptureHeight: Dp = Dp.Unspecified
+    maxCaptureHeight: Dp = Dp.Unspecified,
+    captureEnabledProvider: (() -> Boolean)? = null
 ): Modifier = when {
     !glass -> this
-    color.alpha == 1f -> liquidGlassSource(state, enabled = captureEnabled, maxCaptureHeight = maxCaptureHeight).background(color)
-    else -> liquidGlassSource(state, enabled = captureEnabled, backgroundColor = color, maxCaptureHeight = maxCaptureHeight)
+    color.alpha == 1f -> liquidGlassSource(
+        state,
+        enabled = captureEnabled,
+        maxCaptureHeight = maxCaptureHeight,
+        enabledProvider = captureEnabledProvider
+    ).background(color)
+    else -> liquidGlassSource(
+        state,
+        enabled = captureEnabled,
+        backgroundColor = color,
+        maxCaptureHeight = maxCaptureHeight,
+        enabledProvider = captureEnabledProvider
+    )
 }
 
 // Soft, continuous progressive blur tuning for the floating top bar:
@@ -658,12 +677,11 @@ private fun TitleProgressiveBlurOverlay(
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // Only flip visibility when crossing 0.001f; read exact progress inside draw()
-    // via progressProvider so scrolling never recomposes the overlay composable.
-    val visible by remember(blurProgress) {
-        derivedStateOf { blurProgress.value > 0.001f }
+    // Keep the progressive blur node mounted so its GPU layers and RenderEffect
+    // stay warm across scroll-to-top cycles; when progress <= 0.001f draw() returns early.
+    val progressProvider = remember(blurProgress) {
+        { if (blurProgress.value > 0.001f) 1f else 0f }
     }
-    if (!visible) return
     Spacer(
         modifier = modifier
             .fillMaxWidth()
@@ -679,7 +697,7 @@ private fun TitleProgressiveBlurOverlay(
                 maxBlurDp = TitleProgressiveBlurMaxDp,
                 veilMaxAlpha = if (isDark) TitleProgressiveBlurVeilAlphaDark else TitleProgressiveBlurVeilAlphaLight,
                 curveExponent = TitleProgressiveBlurCurveExponent,
-                progress = 1f
+                progressProvider = progressProvider
             )
     )
 }
@@ -792,23 +810,23 @@ private fun TitleBar(
                                 val back = stringResource(R.string.navigation_back)
                                 if (glassMode.isLiquidGlass) {
                                     LiquidGlassIconButton(
-                                        onClick = onBack,
+                                        onClick = { if (!searchExpanded) onBack() },
                                         backdrop = glassBackdropState,
                                         isDark = isDark,
                                         size = 44.dp,
                                         surfaceContainer = surfaceContainer,
-                                        enabled = !searchExpanded,
-                                        shadowsOverride = if (searchActive) emptyList() else null,
                                         modifier = Modifier.graphicsLayer {
+                                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                                             val s = 0.72f + 0.28f * normalAlpha
                                             scaleX = s
                                             scaleY = s
+                                            alpha = normalAlpha
                                         }
                                     ) {
                                         Icon(
                                             painterResource(R.drawable.ic_back),
                                             back,
-                                            Modifier.size(18.dp).graphicsLayer { alpha = normalAlpha },
+                                            Modifier.size(18.dp),
                                             tint = buttonGlyphTint
                                         )
                                     }
@@ -816,6 +834,7 @@ private fun TitleBar(
                                     Box(
                                         Modifier.size(44.dp).clip(CircleShape)
                                             .graphicsLayer {
+                                                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                                                 val s = 0.72f + 0.28f * normalAlpha
                                                 scaleX = s
                                                 scaleY = s
@@ -831,8 +850,9 @@ private fun TitleBar(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!searchActive) {
-                                if (searchConfig != null) {
+                            val hasTrailingActions = rightBarIcon != null || rightIcon != null
+                            if (searchConfig != null) {
+                                if (!searchActive) {
                                     TitleBarIcon(
                                         modifier = Modifier.onGloballyPositioned { coords ->
                                             searchAnchors.searchBtnRightPx = coords.positionInRoot().x + coords.size.width
@@ -841,13 +861,28 @@ private fun TitleBar(
                                     ) {
                                         if (!searchExpanded) searchExpanded = true
                                     }
-                                    if (rightBarIcon != null || rightIcon != null) {
+                                    if (hasTrailingActions) {
                                         Spacer(Modifier.width(4.dp))
                                     }
+                                } else if (normalAlpha > 0.01f && hasTrailingActions) {
+                                    Spacer(Modifier.width(52.dp))
                                 }
-                                if (rightBarIcon != null) rightBarIcon()
-                                else if (rightIcon != null && (glassMode.isLiquidGlass || showSmallTitle)) {
-                                    TitleBarIcon(icon = rightIcon, onBack = onRightIcon)
+                            }
+                            if (hasTrailingActions && (!searchActive || normalAlpha > 0.01f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.graphicsLayer {
+                                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                        val s = 0.72f + 0.28f * normalAlpha
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = normalAlpha
+                                    }
+                                ) {
+                                    if (rightBarIcon != null) rightBarIcon()
+                                    else if (rightIcon != null && (glassMode.isLiquidGlass || showSmallTitle)) {
+                                        TitleBarIcon(icon = rightIcon, onBack = onRightIcon)
+                                    }
                                 }
                             }
                         }
@@ -907,7 +942,7 @@ private fun TitleBar(
                         val pillWidth = lerp(44.dp, maxPillWidth, p)
                         val fieldAlpha = ((p - 0.14f) / 0.66f).coerceIn(0f, 1f)
                         val iconStartPad = lerp(12.dp, 14.dp, p)
-                        val closeIconP = ((p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                        val closeIconP = ((p - 0.36f) / 0.64f).coerceIn(0f, 1f)
                         val pillContent: @Composable () -> Unit = {
                             Row(
                                 modifier = Modifier
@@ -999,54 +1034,64 @@ private fun TitleBar(
                             }
                         }
 
-                        if (glassMode.isLiquidGlass) {
-                            LiquidGlassIconButton(
-                                onClick = closeSearch,
-                                backdrop = glassBackdropState,
-                                isDark = isDark,
-                                size = 44.dp,
-                                surfaceContainer = surfaceContainer,
-                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "关闭搜索",
-                                    tint = buttonGlyphTint,
-                                    modifier = Modifier.size(20.dp).graphicsLayer {
-                                        alpha = closeIconP
-                                        val s = 0.65f + 0.35f * closeIconP
-                                        scaleX = s
-                                        scaleY = s
-                                        rotationZ = (1f - closeIconP) * -90f
-                                    }
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .padding(end = 4.dp)
-                                    .size(44.dp)
-                                    .background((Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f), shape = CircleShape)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = closeSearch
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "关闭搜索",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(19.dp).graphicsLayer {
-                                        alpha = closeIconP
-                                        val s = 0.65f + 0.35f * closeIconP
-                                        scaleX = s
-                                        scaleY = s
-                                        rotationZ = (1f - closeIconP) * -90f
-                                    }
-                                )
+                        if (closeIconP > 0.01f) {
+                            if (glassMode.isLiquidGlass) {
+                                LiquidGlassIconButton(
+                                    onClick = closeSearch,
+                                    backdrop = glassBackdropState,
+                                    isDark = isDark,
+                                    size = 44.dp,
+                                    surfaceContainer = surfaceContainer,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 4.dp)
+                                        .graphicsLayer {
+                                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                            alpha = closeIconP
+                                            val s = 0.72f + 0.28f * closeIconP
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "关闭搜索",
+                                        tint = buttonGlyphTint,
+                                        modifier = Modifier.size(20.dp).graphicsLayer {
+                                            rotationZ = (1f - closeIconP) * -90f
+                                        }
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 4.dp)
+                                        .size(44.dp)
+                                        .graphicsLayer {
+                                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                            alpha = closeIconP
+                                            val s = 0.72f + 0.28f * closeIconP
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .background((Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f), shape = CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = closeSearch
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "关闭搜索",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp).graphicsLayer {
+                                            rotationZ = (1f - closeIconP) * -90f
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

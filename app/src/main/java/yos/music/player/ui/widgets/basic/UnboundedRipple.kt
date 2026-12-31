@@ -12,6 +12,7 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 internal object UnboundedRippleIndication : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
@@ -36,7 +37,7 @@ private class UnboundedRippleNode(
             createRippleModifierNode(
                 interactionSource = interactionSource,
                 bounded = false,
-                radius = Dp.Unspecified,
+                radius = 24.dp,
                 color = ColorProducer {
                     currentValueOf(LocalContentColor).takeIf { it != Color.Unspecified } ?: Color.White
                 },

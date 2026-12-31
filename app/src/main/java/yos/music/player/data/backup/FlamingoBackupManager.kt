@@ -14,7 +14,6 @@ import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.ServerConfig
-import java.io.File
 import java.net.URLDecoder
 import java.util.Locale
 
@@ -125,22 +124,12 @@ object FlamingoBackupManager {
         )
     }
 
-    fun exportToWebDav(serverId: String, remotePath: String, cacheDir: File) {
-        val cleanPath = if (remotePath.startsWith("/")) remotePath else "/$remotePath"
-        val tempFile = File(cacheDir, "flamingo_backup_${System.currentTimeMillis()}.json")
-        try {
-            tempFile.writeText(createBackupJson(), Charsets.UTF_8)
-            RemoteServerManager.uploadFile(serverId, cleanPath, tempFile)
-        } finally {
-            runCatching { tempFile.delete() }
-        }
+    fun exportToBackupWebDav(config: BackupWebDavConfig, password: String) {
+        BackupWebDavClient.uploadBackupJson(config, password, createBackupJson())
     }
 
-    fun restoreFromWebDav(serverId: String, remotePath: String): RestoreSummary {
-        val cleanPath = if (remotePath.startsWith("/")) remotePath else "/$remotePath"
-        val json = RemoteServerManager.openFileStream(serverId, cleanPath).bufferedReader(Charsets.UTF_8).use {
-            it.readText()
-        }
+    fun restoreFromBackupWebDav(config: BackupWebDavConfig, password: String): RestoreSummary {
+        val json = BackupWebDavClient.downloadBackupJson(config, password)
         return restoreFromJson(json)
     }
 

@@ -91,7 +91,7 @@ class YosRoundedCornerShape(
     bottomStart = bottomStart,
     bottomEnd = bottomEnd
 ) {
-    private val outlineSlots = Array(4) { CachedOutlineSlot() }
+    private val outlineSlots = Array(8) { CachedOutlineSlot() }
     private var nextSlot = 0
 
     override fun createOutline(
@@ -138,7 +138,7 @@ class YosRoundedCornerShape(
             }
         )
         val slot = outlineSlots[nextSlot]
-        nextSlot = (nextSlot + 1) and 3
+        nextSlot = (nextSlot + 1) and 7
         slot.size = size
         slot.topStart = topStart
         slot.topEnd = topEnd

@@ -41,11 +41,62 @@ import io.github.alexzhirkevich.cupertino.theme.CupertinoTheme
 import yos.music.player.code.SleepTimerManager
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.ui.pages.settings.SettingsSwitch
 import yos.music.player.ui.pages.settings.SwitchItem
+import yos.music.player.ui.pages.settings.themedCupertinoSliderColors
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.OptionDialogPage
+import kotlin.math.roundToInt
+
+internal const val SLEEP_TIMER_STEP_MINUTES = 5
+internal const val SLEEP_TIMER_MIN_MINUTES = 5
+internal const val SLEEP_TIMER_MAX_MINUTES = 120
+
+internal fun snapSleepTimerMinutes(
+    raw: Float,
+    minMinutes: Int = SLEEP_TIMER_MIN_MINUTES,
+    maxMinutes: Int = SLEEP_TIMER_MAX_MINUTES,
+    step: Int = SLEEP_TIMER_STEP_MINUTES
+): Float = ((raw / step).roundToInt() * step).coerceIn(minMinutes, maxMinutes).toFloat()
+
+internal fun stepSleepTimerMinutes(
+    current: Float,
+    delta: Int,
+    minMinutes: Int = SLEEP_TIMER_MIN_MINUTES,
+    maxMinutes: Int = SLEEP_TIMER_MAX_MINUTES
+): Float {
+    val snapped = snapSleepTimerMinutes(current, minMinutes, maxMinutes, SLEEP_TIMER_STEP_MINUTES).toInt()
+    return (snapped + delta).coerceIn(minMinutes, maxMinutes).toFloat()
+}
+
+internal fun rememberedSleepTimerMinutes(saved: Int = SettingsLibrary.SleepTimerMinutes): Float =
+    snapSleepTimerMinutes(saved.toFloat())
+
+internal fun applySleepTimerMinutesPreference(
+    minutesValue: Float,
+    minutesState: androidx.compose.runtime.MutableFloatState
+): Float {
+    val snapped = snapSleepTimerMinutes(minutesValue)
+    minutesState.floatValue = snapped
+    val snappedInt = snapped.toInt()
+    if (SettingsLibrary.SleepTimerMinutes != snappedInt) {
+        SettingsLibrary.SleepTimerMinutes = snappedInt
+    }
+    return snapped
+}
+
+internal fun applySleepTimerExtendPreference(
+    enabled: Boolean,
+    extendToSongEnd: androidx.compose.runtime.MutableState<Boolean>
+) {
+    extendToSongEnd.value = enabled
+    SettingsLibrary.SleepTimerExtendToSongEnd = enabled
+    if (SleepTimerManager.isActive.value && SleepTimerManager.remainingSeconds.intValue > 0) {
+        SleepTimerManager.isExtendToSongEnd.value = enabled
+    }
+}
 
 /**
  * 定时关闭选择页：菜单内页（NowPlaying 更多菜单）
@@ -60,25 +111,17 @@ internal fun sleepTimerDialogPage(
     extendToSongEnd: androidx.compose.runtime.MutableState<Boolean>
 ): OptionDialogPage = OptionDialogPage(
     key = key,
-    icon = {
-        Icon(
-            if (SleepTimerManager.isActive.value) Icons.Filled.Timer else Icons.Outlined.Timer,
-            contentDescription = null,
-            modifier = Modifier.size(40.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
-    },
     title = "定时关闭",
-    horizontalTitle = true,
     content = { dismiss ->
         val interactionSource = remember { MutableInteractionSource() }
+        val primaryColor = MaterialTheme.colorScheme.primary
             // 显示当前定时状态(如果已开启)
             if (SleepTimerManager.isActive.value) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            Color(0xFF2196F3).copy(alpha = 0.1f),
+                            primaryColor.copy(alpha = 0.10f),
                             YosRoundedCornerShape(8.dp)
                         )
                         .padding(12.dp),
@@ -87,7 +130,7 @@ internal fun sleepTimerDialogPage(
                     Icon(
                         if (SleepTimerManager.isActive.value) Icons.Filled.Timer else Icons.Outlined.Timer,
                         contentDescription = null,
-                        tint = Color(0xFF2196F3),
+                        tint = primaryColor,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
@@ -102,7 +145,7 @@ internal fun sleepTimerDialogPage(
                                 "剩余 ${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}"
                             },
                             fontSize = 14.sp,
-                            color = Color(0xFF2196F3)
+                            color = primaryColor
                         )
                     }
                     TextButton(
@@ -161,9 +204,10 @@ internal fun sleepTimerDialogPage(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = {
-                                    if (minutes.floatValue > 1f) {
+                                    val next = stepSleepTimerMinutes(minutes.floatValue, -SLEEP_TIMER_STEP_MINUTES)
+                                    if (next != minutes.floatValue) {
                                         Vibrator.click(context)
-                                        minutes.floatValue -= 1f
+                                        applySleepTimerMinutesPreference(next, minutes)
                                     }
                                 }
                             )
@@ -172,7 +216,8 @@ internal fun sleepTimerDialogPage(
                     // 拖动条(包含自定义thumb)
                     CupertinoSlider(
                         value = minutes.floatValue,
-                        onValueChange = { minutes.floatValue = it },
+                        onValueChange = { applySleepTimerMinutesPreference(it, minutes) },
+                        colors = themedCupertinoSliderColors(),
                         thumb = {
                             Spacer(
                                 Modifier
@@ -192,7 +237,7 @@ internal fun sleepTimerDialogPage(
                             .fillMaxWidth()
                             .weight(1f)
                             .padding(end = 8.dp, start = 12.dp),
-                        valueRange = 1f..120f
+                        valueRange = SLEEP_TIMER_MIN_MINUTES.toFloat()..SLEEP_TIMER_MAX_MINUTES.toFloat()
                     )
                     
                     // 加号按钮
@@ -207,9 +252,10 @@ internal fun sleepTimerDialogPage(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = {
-                                    if (minutes.floatValue < 120f) {
+                                    val next = stepSleepTimerMinutes(minutes.floatValue, SLEEP_TIMER_STEP_MINUTES)
+                                    if (next != minutes.floatValue) {
                                         Vibrator.click(context)
-                                        minutes.floatValue += 1f
+                                        applySleepTimerMinutesPreference(next, minutes)
                                     }
                                 }
                             )
@@ -240,6 +286,7 @@ internal fun sleepTimerDialogPage(
                                 indication = null
                             ) {
                                 Vibrator.click(context)
+                                applySleepTimerMinutesPreference(presetMinutes.toFloat(), minutes)
                                 SettingsLibrary.SleepTimerExtendToSongEnd = extendToSongEnd.value
                                 SleepTimerManager.startTimer(
                                     context,
@@ -262,25 +309,25 @@ internal fun sleepTimerDialogPage(
             Row(
                 Modifier.fillMaxWidth().height(48.dp)
                     .clip(YosRoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.onSecondary)
-                    .clickable { extendToSongEnd.value = !extendToSongEnd.value }
+                    .clickable { applySleepTimerExtendPreference(!extendToSongEnd.value, extendToSongEnd) }
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("延长到整首歌曲播完", fontSize = 16.sp, modifier = Modifier.weight(1f))
-                io.github.alexzhirkevich.cupertino.CupertinoSwitch(
+                SettingsSwitch(
                     checked = extendToSongEnd.value,
-                    onCheckedChange = { extendToSongEnd.value = !extendToSongEnd.value },
-                    modifier = Modifier.height(25.dp)
+                    onCheckedChange = { applySleepTimerExtendPreference(it, extendToSongEnd) }
                 )
             }
     },
     // 高亮确认按钮(复用调整圆角页面的样式)
     positiveContent = "开始定时",
     onPositive = {
+        val selectedMinutes = applySleepTimerMinutesPreference(minutes.floatValue, minutes).toInt()
         SettingsLibrary.SleepTimerExtendToSongEnd = extendToSongEnd.value
         SleepTimerManager.startTimer(
             context,
-            minutes.floatValue.toInt(),
+            selectedMinutes,
             currentSongUri,
             extendToSongEnd.value
         )

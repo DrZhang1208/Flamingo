@@ -45,6 +45,7 @@ import yos.music.player.ui.pages.settings.ListHeader
 import yos.music.player.ui.pages.settings.SettingBackground
 import yos.music.player.ui.pages.settings.SwitchItem
 import yos.music.player.ui.pages.settings.backOr
+import yos.music.player.ui.pages.settings.themedCupertinoSliderColors
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
 import java.io.File
@@ -352,7 +353,13 @@ fun SliderRow(value: Float, onValueChange: (Float) -> Unit, range: ClosedFloatin
         ) {
             Icon(painterResource(R.drawable.ic_tips_minus), "减小", Modifier.size(14.dp))
         }
-        CupertinoSlider(value, onValueChange, Modifier.weight(1f), valueRange = range)
+        CupertinoSlider(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.weight(1f),
+            valueRange = range,
+            colors = themedCupertinoSliderColors()
+        )
         IconButton(
             enabled = value < range.endInclusive,
             onClick = {

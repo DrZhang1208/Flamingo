@@ -74,6 +74,7 @@ import yos.music.player.code.utils.player.shouldApplyCrossfade
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.RemoteFileNotFoundException
@@ -108,6 +109,7 @@ class YosPlaybackService : MediaSessionService() {
 
     private val notificationID = 1145
     private val channelID = "YosMediaControllerChannel"
+    private val wanderPrevious = "wander_previous"
     private val shuffleMode = "shuffle_mode"
     private val repeatMode = "repeat_mode"
 
@@ -198,10 +200,18 @@ class YosPlaybackService : MediaSessionService() {
     fun setCustomButtons() {
         serviceScope.launch {
             val session = mediaSession ?: return@launch
+            val wanderMode = MediaController.wanderMode.value
             session.setCustomLayout(
-                buildMediaSessionCustomButtons(session.player, shuffleMode, repeatMode)
+                buildMediaSessionCustomButtons(
+                    player = session.player,
+                    wanderMode = wanderMode,
+                    previousAction = wanderPrevious,
+                    previousDisplayName = getString(R.string.playback_previous),
+                    shuffleAction = shuffleMode,
+                    repeatAction = repeatMode
+                )
             )
-            session.setSessionExtras(buildWanderSessionExtras(MediaController.wanderMode.value))
+            session.setSessionExtras(buildWanderSessionExtras(wanderMode))
         }
     }
 
@@ -304,39 +314,49 @@ class YosPlaybackService : MediaSessionService() {
         if (key == currentUri || key == nextTrackKey) return
         nextTrackJob?.cancel()
         nextTrackKey = key
+        fun resolveNextIfUnchanged(): YosMediaItem? {
+            val live = playingMusicList.value ?: return null
+            if (focusPlayer?.currentMediaItemIndex != index) return null
+            if (live.getOrNull(index)?.uri?.toString() != currentUri) return null
+            val candidate = live.getOrNull(index + 1)
+                ?: live.firstOrNull().takeIf { focusPlayer?.repeatMode == REPEAT_MODE_ALL }
+                ?: return null
+            return candidate.takeIf { it.uri?.toString() == key }
+        }
         nextTrackJob = serviceScope.launch {
             // Coalesce metadata callbacks and avoid contending with the track
             // that just started while the user skips rapidly.
             delay(250)
-            if (playingMusicList.value !== queue || focusPlayer?.currentMediaItemIndex != index) return@launch
+            val liveNext = resolveNextIfUnchanged() ?: return@launch
             optionalPlaybackTask(
                 onFailure = { android.util.Log.w("Flamingo", "下一首预加载失败", it) }
             ) {
                 val (thumb, localDownload) = withContext(Dispatchers.IO) {
-                    val cover = OfflineDownloadManager.getLocalCoverUri(key) ?: next.thumb
-                    val file = if (next.serverId == null) null else OfflineDownloadManager.getDownloadedFile(key)
+                    val cover = OfflineDownloadManager.getLocalCoverUri(key) ?: liveNext.thumb
+                    val file = if (liveNext.serverId == null) null else OfflineDownloadManager.getDownloadedFile(key)
                     cover to file
                 }
-                if (playingMusicList.value !== queue) return@optionalPlaybackTask
-                if (next.serverId == null) {
-                    next.uri.path?.let { localLyricsLoader.prefetchNext(key, it, next.duration) }
+                val freshNext = resolveNextIfUnchanged() ?: return@optionalPlaybackTask
+                val resolvedThumb = thumb ?: freshNext.thumb
+                if (freshNext.serverId == null) {
+                    freshNext.uri?.path?.let { localLyricsLoader.prefetchNext(key, it, freshNext.duration) }
                 } else {
                     if (localDownload == null) cacheManager.prefetchAudioHead(key)
                     if (!LyricsController.isCached(key)) {
-                        withContext(Dispatchers.IO) { prefetchRemoteLyrics(key, localDownload, next.duration) }
+                        withContext(Dispatchers.IO) { prefetchRemoteLyrics(key, localDownload, freshNext.duration) }
                     }
                 }
                 // Give the current cover (400ms debounce) priority. Execute in
                 // the same job so a new track can also cancel a pending Coil load.
-                if (thumb == null) return@optionalPlaybackTask
+                if (resolvedThumb == null) return@optionalPlaybackTask
                 delay(400)
-                if (playingMusicList.value !== queue ||
-                    MediaViewModelObject.nowPlayingBackground.value.artworkUri == thumb
+                if (resolveNextIfUnchanged() == null ||
+                    MediaViewModelObject.nowPlayingBackground.value.artworkUri == resolvedThumb
                 ) return@optionalPlaybackTask
                 val context = applicationContext
                 val width = nowPlayingArtworkWidth(context)
-                Coil.imageLoader(context).execute(nowPlayingArtworkRequest(context, thumb, width))
-                prefetchQueuedBackground(context, thumb)
+                Coil.imageLoader(context).execute(nowPlayingArtworkRequest(context, resolvedThumb, width))
+                prefetchQueuedBackground(context, resolvedThumb)
             }
         }
     }
@@ -835,6 +855,7 @@ class YosPlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(wanderPrevious, Bundle.EMPTY))
                 .add(SessionCommand(shuffleMode, Bundle.EMPTY))
                 .add(SessionCommand(repeatMode, Bundle.EMPTY))
                 .build()
@@ -849,7 +870,9 @@ class YosPlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == shuffleMode) {
+            if (customCommand.customAction == wanderPrevious) {
+                // Disabled placeholder button in Wander mode; keep as a no-op.
+            } else if (customCommand.customAction == shuffleMode) {
                 toggleShuffle()
                 setCustomButtons()
             } else if (customCommand.customAction == repeatMode) {

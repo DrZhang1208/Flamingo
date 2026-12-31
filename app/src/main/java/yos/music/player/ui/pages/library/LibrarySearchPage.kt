@@ -405,14 +405,6 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
                 }
             }
         }
-        // Lift the busy category artwork away from the search text and glass player.
-        val paper = MaterialTheme.colorScheme.background
-        val veil = remember(paper) {
-            Brush.verticalGradient(0f to paper.copy(alpha = 0f), 0.36f to paper.copy(alpha = 0.54f),
-                0.8f to paper.copy(alpha = 0.86f), 1f to paper)
-        }
-        Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(if (wide) 94.dp else 184.dp)
-            .background(veil))
     }
 }
 

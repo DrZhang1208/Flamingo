@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
@@ -165,27 +168,30 @@ fun ShadowImageWithCache(
     val cacheKey = remember(url, imageQuality) { artworkCacheKey(url, imageQuality) }
     // Synchronous memory cache lookup avoids a Coil request and crossfade on warm rows
     // (including remote covers already decoded once in this session).
-    val thumbnail = remember(context, url, imageQuality) {
+    val initialThumb = remember(context, url, imageQuality) {
         if (imageQuality != ImageQuality.RAW && url != null) {
             context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap
                 ?.takeUnless { it.isRecycled }
         } else null
     }
+    var loadedBitmap by remember(context, cacheKey) { mutableStateOf(initialThumb) }
+    val activeBitmap = loadedBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    val useDirectOutline = shadowAlpha == 0f && contentDescription == null && imageQuality != ImageQuality.RAW && url != null
     val square = modifier
         .fillMaxWidth()
         .aspectRatio(1f)
-    if (thumbnail != null && shadowAlpha == 0f && contentDescription == null) {
+    if (activeBitmap != null && shadowAlpha == 0f && contentDescription == null) {
         // Decorative library thumbnails have a fixed square layout. Fill the smooth
         // outline directly instead of clipping a separate image layer on every replay.
         Spacer(square.drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            val scale = maxOf(size.width / thumbnail.width, size.height / thumbnail.height)
-            val shader = BitmapShader(thumbnail, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            val scale = maxOf(size.width / activeBitmap.width, size.height / activeBitmap.height)
+            val shader = BitmapShader(activeBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             shader.setLocalMatrix(Matrix().apply {
                 setScale(scale, scale)
                 postTranslate(
-                    (size.width - thumbnail.width * scale) * 0.5f,
-                    (size.height - thumbnail.height * scale) * 0.5f
+                    (size.width - activeBitmap.width * scale) * 0.5f,
+                    (size.height - activeBitmap.height * scale) * 0.5f
                 )
             })
             val brush = ShaderBrush(shader)
@@ -224,9 +230,9 @@ fun ShadowImageWithCache(
             contentScale = ContentScale.Crop,
             modifier = coverModifier
         )
-    } else if (thumbnail != null) {
+    } else if (activeBitmap != null) {
         Image(
-            bitmap = thumbnail.asImageBitmap(),
+            bitmap = activeBitmap.asImageBitmap(),
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = coverModifier
@@ -260,6 +266,13 @@ fun ShadowImageWithCache(
             model = request,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
+            onSuccess = if (useDirectOutline) {
+                { state ->
+                    (state.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                        ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                        ?.let { loadedBitmap = it }
+                }
+            } else null,
             modifier = coverModifier
         )
     }

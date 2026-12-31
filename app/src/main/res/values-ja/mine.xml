@@ -13,4 +13,15 @@
     <string name="mine_timer_off">オフ</string>
     <string name="mine_song_end">曲の終了時</string>
     <string name="mine_scan_failed">ライブラリを更新できませんでした</string>
+    <string name="mine_hero_empty_title">マイミュージック</string>
+    <string name="mine_hero_week_label">今週の再生</string>
+    <string name="mine_remote_tracks_short">リモート %1$d 曲</string>
+    <string name="mine_servers_connected">サーバー · %1$d 台</string>
+    <string name="mine_section_library">ライブラリ</string>
+    <string name="mine_bento_listen_stats">再生統計</string>
+    <string name="mine_bento_remote_servers">リモートサーバー</string>
+    <string name="mine_timer_extend_on">曲の終了まで延長：オン</string>
+    <string name="mine_timer_extend_off">曲の終了まで延長：オフ</string>
+    <string name="mine_timer_extend_short_on">曲終了時</string>
+    <string name="mine_timer_extend_short_off">時間通り</string>
 </resources>

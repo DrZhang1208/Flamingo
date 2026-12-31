@@ -770,12 +770,13 @@ internal fun MiniPlayerOverlay(
                                                     }
                                                 }
                                                 Row(
-                                                    Modifier.clipToBounds()
-                                                        .layout { measurable, constraints ->
-                                                            val next = measurable.measure(constraints)
-                                                            val fraction = if (isLandscapeNow) 1f else 1f - dock.insetFraction
-                                                            layout((next.width * fraction).roundToInt(), next.height) {
+                                                    Modifier.layout { measurable, constraints ->
+                                                        val next = measurable.measure(constraints)
+                                                        val fraction = if (isLandscapeNow) 1f else 1f - dock.insetFraction
+                                                        layout((next.width * fraction).roundToInt(), next.height) {
+                                                            if (fraction > 0.001f) {
                                                                 next.placeWithLayer(0, 0) {
+                                                                    compositingStrategy = CompositingStrategy.ModulateAlpha
                                                                     transformOrigin = TransformOrigin(0f, 0.5f)
                                                                     scaleX = fraction
                                                                     scaleY = fraction
@@ -783,6 +784,7 @@ internal fun MiniPlayerOverlay(
                                                                 }
                                                             }
                                                         }
+                                                    }
                                                 ) {
                                                     Spacer(modifier = Modifier.width(18.dp))
                                                     Box(

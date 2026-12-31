@@ -131,6 +131,19 @@ internal object PlayCountStatsCache {
     }
 }
 
+internal suspend fun prewarmPlayCountStatsCache(key: StatsKey) {
+    if (key.songs.isEmpty() || PlayCountStatsCache.peek(key) != null) return
+    withContext(Dispatchers.Default) {
+        PlayCountStatsCache.warm(key, { isActive && key == currentStatsKey() }) {
+            rankSongs(
+                key.songs,
+                MusicLibrary.getPlayCountSnapshot(),
+                ListenStatsLibrary.getDurationSnapshot()
+            ) { it.uri?.toString() }
+        }
+    }
+}
+
 private class RankingCandidate(
     val song: YosMediaItem,
     val count: Int,
@@ -248,7 +261,7 @@ fun PlayCountStatsPage(
 
     val songSearchPlaceholder = stringResource(R.string.page_library_search_songs)
     Title(
-        title = stringResource(R.string.normal_button_sort_by_play_count),
+        title = stringResource(R.string.mine_bento_listen_stats),
         onBack = onBack,
         searchConfig = if (!noSongs) {
             TitleSearchConfig(
@@ -274,15 +287,18 @@ fun PlayCountStatsPage(
             }
         }
 
-        item("play_count_header") {
-            MusicSectionTitle(stringResource(R.string.listen_stats_top_songs))
-            if (summary != null) Text(
-                text = stringResource(R.string.play_count_summary,
-                    summary.playedSongs, summary.totalSongs, summary.totalPlays),
-                fontSize = 14.sp, lineHeight = 19.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp + landscapeEndInset, bottom = 10.dp)
-            )
+        if (summary != null) {
+            item("play_count_header") {
+                Text(
+                    text = stringResource(
+                        R.string.play_count_summary,
+                        summary.playedSongs, summary.totalSongs, summary.totalPlays
+                    ),
+                    fontSize = 14.sp, lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp + landscapeEndInset, top = 2.dp, bottom = 12.dp)
+                )
+            }
         }
 
         val displayedEntries = visible?.entries.orEmpty()

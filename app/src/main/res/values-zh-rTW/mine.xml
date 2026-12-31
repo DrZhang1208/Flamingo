@@ -9,8 +9,19 @@
     <string name="mine_cache_usage">快取 %1$s</string>
     <string name="mine_playback_preferences">播放與顯示</string>
     <string name="mine_play_counts">播放次數</string>
-    <string name="mine_timer">睡眠定時</string>
+    <string name="mine_timer">定時關閉</string>
     <string name="mine_timer_off">關閉</string>
     <string name="mine_song_end">播完目前歌曲</string>
     <string name="mine_scan_failed">資料庫重新整理失敗</string>
+    <string name="mine_hero_empty_title">我的音樂空間</string>
+    <string name="mine_hero_week_label">本週聆聽</string>
+    <string name="mine_remote_tracks_short">%1$d 首遠端</string>
+    <string name="mine_servers_connected">網路伺服器 · %1$d 台</string>
+    <string name="mine_section_library">媒體庫</string>
+    <string name="mine_bento_listen_stats">聽歌統計</string>
+    <string name="mine_bento_remote_servers">遠端伺服器</string>
+    <string name="mine_timer_extend_on">已開啟播完目前歌曲</string>
+    <string name="mine_timer_extend_off">未開啟播完目前歌曲</string>
+    <string name="mine_timer_extend_short_on">播完目前曲</string>
+    <string name="mine_timer_extend_short_off">準時關閉</string>
 </resources>

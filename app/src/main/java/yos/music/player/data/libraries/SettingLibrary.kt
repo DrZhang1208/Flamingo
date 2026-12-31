@@ -77,6 +77,10 @@ object SettingsLibrary {
             CrossfadeDisableForAlbum
             RecentSearchQueries
             RemoteCacheSizeMB
+            BackupWebDavUrl
+            BackupWebDavUsername
+            BackupWebDavPath
+            BackupWebDavSkipSsl
             EnableExcludeSongsUnderOneMinute
             DebugLyricEnableHighlight
             DebugLyricEnableGlow
@@ -102,6 +106,15 @@ object SettingsLibrary {
         dataSaverInterface = SettingsSaver,
         key = "settings_sleep_timer_extend_to_song_end",
         initialValue = false
+    )
+
+    /**
+     * 定时关闭最近设置的时长（分钟，5–120 且为 5 的倍数），弹窗默认跟随该时长
+     */
+    var SleepTimerMinutes by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_sleep_timer_minutes",
+        initialValue = 15
     )
 
     /**
@@ -655,6 +668,31 @@ object SettingsLibrary {
         dataSaverInterface = SettingsSaver,
         key = "library_recent_search_queries",
         initialValue = ""
+    )
+
+    /** 独立备份 WebDAV 配置（密码单独存入 EncryptedSharedPreferences，不与音乐来源共享） */
+    var BackupWebDavUrl by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "backup_webdav_url",
+        initialValue = ""
+    )
+
+    var BackupWebDavUsername by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "backup_webdav_username",
+        initialValue = ""
+    )
+
+    var BackupWebDavPath by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "backup_webdav_path",
+        initialValue = "/flamingo_backup.json"
+    )
+
+    var BackupWebDavSkipSsl by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "backup_webdav_skip_ssl",
+        initialValue = false
     )
 }
 

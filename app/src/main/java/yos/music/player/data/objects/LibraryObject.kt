@@ -4,6 +4,8 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
+import yos.music.player.code.utils.player.replaceItemsByKey
+import yos.music.player.code.utils.player.shouldAcceptMetadataStatus
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.YosMediaItem
@@ -69,11 +71,27 @@ object LibraryObject {
         targetFolder.value = folder.serverId to folder.path
     }
 
-    fun updateSongInTargetList(updated: YosMediaItem) {
+    fun updateSongInTargetList(updated: YosMediaItem) = updateSongsInTargetList(listOf(updated))
+
+    fun updateSongsInTargetList(updates: List<YosMediaItem>) {
         val current = targetList.value
-        val idx = current.indexOfFirst { it.uri == updated.uri }
-        if (idx >= 0 && current[idx] != updated) {
-            targetList.value = current.toMutableList().also { it[idx] = updated }
+        if (current.isEmpty() || updates.isEmpty()) return
+        val byUri = HashMap<android.net.Uri, YosMediaItem>(updates.size)
+        for (song in updates) {
+            val uri = song.uri ?: continue
+            byUri[uri] = song
+        }
+        if (byUri.isEmpty()) return
+        val next = replaceItemsByKey(
+            list = current,
+            updatesByKey = byUri,
+            keyOf = { it.uri },
+            shouldReplace = { old, fresh ->
+                old != fresh && shouldAcceptMetadataStatus(old.tagScanStatus, fresh.tagScanStatus)
+            }
+        )
+        if (next !== current) {
+            targetList.value = next
             refreshTrigger.value++
         }
     }

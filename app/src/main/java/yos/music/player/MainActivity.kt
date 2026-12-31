@@ -69,6 +69,7 @@ import yos.music.liquidglass.LiquidGlassConfig
 import yos.music.liquidglass.LiquidGlassOverlayHost
 import yos.music.liquidglass.LocalLiquidGlassBackdrop
 import yos.music.liquidglass.LocalLiquidGlassConfig
+import yos.music.liquidglass.LocalLiquidGlassMotionPaused
 import yos.music.liquidglass.LocalLiquidGlassOverlayHost
 import yos.music.liquidglass.LiquidGlassStyle
 import yos.music.liquidglass.LiquidGlassQuality
@@ -384,6 +385,9 @@ class MainActivity : ComponentActivity() {
                     val backgroundUiPaused = remember(sheetState) {
                         derivedStateOf { sheetState.progress > 0.001f }
                     }
+                    val glassMotionPaused = remember(transitionWork) {
+                        derivedStateOf { transitionWork.moving }
+                    }
                     val visibleRoutes = navController.visibleEntries.collectAsState()
                     // The app owns edge motion. Keep Android stretch out of lists and nested sheets.
                     @OptIn(ExperimentalFoundationApi::class)
@@ -393,6 +397,7 @@ class MainActivity : ComponentActivity() {
                         LocalTransitionWork provides transitionWork,
                         LocalBackgroundUiPaused provides backgroundUiPaused,
                         LocalLiquidGlassConfig provides glassConfig,
+                        LocalLiquidGlassMotionPaused provides glassMotionPaused,
                         LocalLiquidGlassBackdrop provides glassBackdropState,
                         LocalLiquidGlassOverlayHost provides overlayHostState
                     ) {

@@ -4,7 +4,6 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -37,10 +36,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -104,20 +105,40 @@ private val ArtistBottomScrim = Brush.verticalGradient(
     0.72f to Color.Black.copy(alpha = 0.54f),
     1f to Color.Black.copy(alpha = 0.80f)
 )
-private val GenrePalettes = listOf(
+private val GenreBrushes: List<Brush> = listOf(
     listOf(Color(0xFFE03E52), Color(0xFF8E1B3A)),
     listOf(Color(0xFF2E6CE6), Color(0xFF172F6E)),
     listOf(Color(0xFF7B42F6), Color(0xFF391D7A)),
     listOf(Color(0xFF0D9488), Color(0xFF0B3B3E)),
     listOf(Color(0xFFD97706), Color(0xFF78350F)),
     listOf(Color(0xFFDB2777), Color(0xFF701A4B))
-)
-private val DecadePalettes = listOf(
+).map { colors ->
+    Brush.linearGradient(colors = colors, start = Offset.Zero, end = Offset.Infinite)
+}
+private val DecadeBrushes: List<Brush> = listOf(
     listOf(Color(0xFF27334A), Color(0xFF131926)),
     listOf(Color(0xFF3D2B4C), Color(0xFF1D1326)),
     listOf(Color(0xFF1F3E42), Color(0xFF102022)),
     listOf(Color(0xFF4A3128), Color(0xFF241712))
-)
+).map { colors ->
+    Brush.linearGradient(colors = colors, start = Offset.Zero, end = Offset.Infinite)
+}
+
+private fun Modifier.smoothBrushBackground(shape: Shape, brush: Brush): Modifier =
+    drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind {
+            drawOutline(outline = outline, brush = brush)
+        }
+    }
+
+private fun Modifier.smoothColorBackground(shape: Shape, color: Color): Modifier =
+    drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind {
+            drawOutline(outline = outline, color = color)
+        }
+    }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -319,7 +340,7 @@ fun RadioPage(navController: NavController) {
                             val isActive = activeStation?.id == station.id
                             GenreRadioCard(
                                 entry = entry,
-                                colors = GenrePalettes[index % GenrePalettes.size],
+                                brush = GenreBrushes[index % GenreBrushes.size],
                                 isActive = isActive,
                                 isPlaying = isActive && isActivelyPlaying,
                                 onClick = { triggerStation(station) }
@@ -348,7 +369,7 @@ fun RadioPage(navController: NavController) {
                             val isActive = activeStation?.id == station.id
                             DecadeRadioCard(
                                 entry = entry,
-                                colors = DecadePalettes[index % DecadePalettes.size],
+                                brush = DecadeBrushes[index % DecadeBrushes.size],
                                 isActive = isActive,
                                 isPlaying = isActive && isActivelyPlaying,
                                 onClick = { triggerStation(station) }
@@ -381,8 +402,7 @@ private fun FeaturedStationCard(
         modifier = modifier
             .height(170.dp)
             .musicPress(onClick)
-            .clip(FeaturedStationCardShape)
-            .background(background)
+            .smoothBrushBackground(FeaturedStationCardShape, background)
             .padding(18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -442,33 +462,29 @@ private fun FeaturedStationCard(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .size(134.dp)
-                .clip(FeaturedCoverShape)
-        ) {
-            if (isFavoriteStyle) {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(FavoritesStarArtBrush),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Star,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(64.dp)
-                    )
-                }
-            } else {
-                ShadowImageWithCache(
-                    dataLambda = { cover },
+        if (isFavoriteStyle) {
+            Box(
+                modifier = Modifier
+                    .size(134.dp)
+                    .smoothBrushBackground(FeaturedCoverShape, FavoritesStarArtBrush),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Star,
                     contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 0.dp,
-                    shadowAlpha = 0f,
-                    imageQuality = ImageQuality.HIGH
+                    tint = Color.White,
+                    modifier = Modifier.size(64.dp)
                 )
             }
+        } else {
+            ShadowImageWithCache(
+                dataLambda = { cover },
+                contentDescription = null,
+                modifier = Modifier.size(134.dp),
+                cornerRadius = 14.dp,
+                shadowAlpha = 0f,
+                imageQuality = ImageQuality.HIGH
+            )
         }
     }
 }
@@ -484,24 +500,22 @@ private fun ArtistRadioCard(
         modifier = Modifier
             .size(168.dp)
             .musicPress(onClick)
-            .clip(RadioTileShape)
     ) {
         ShadowImageWithCache(
             dataLambda = { entry.cover },
             contentDescription = null,
             modifier = Modifier.matchParentSize(),
-            cornerRadius = 0.dp,
+            cornerRadius = 18.dp,
             shadowAlpha = 0f,
             imageQuality = ImageQuality.HIGH
         )
-        Spacer(Modifier.matchParentSize().background(ArtistBottomScrim))
+        Spacer(Modifier.matchParentSize().smoothBrushBackground(RadioTileShape, ArtistBottomScrim))
         if (isActive) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(12.dp)
-                    .clip(SmoothPillShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .smoothColorBackground(SmoothPillShape, Color.Black.copy(alpha = 0.45f))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -553,38 +567,29 @@ private fun ArtistRadioCard(
 @Composable
 private fun GenreRadioCard(
     entry: RadioGenreEntry,
-    colors: List<Color>,
+    brush: Brush,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
-    val brush = remember(colors) {
-        Brush.linearGradient(colors = colors, start = Offset.Zero, end = Offset.Infinite)
-    }
     Box(
         modifier = Modifier
             .size(156.dp)
             .musicPress(onClick)
-            .clip(RadioTileShape)
-            .background(brush)
+            .smoothBrushBackground(RadioTileShape, brush)
             .padding(14.dp)
     ) {
         if (entry.cover != null) {
-            Box(
+            ShadowImageWithCache(
+                dataLambda = { entry.cover },
+                contentDescription = null,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(58.dp)
-                    .clip(YosRoundedCornerShape(12.dp))
-            ) {
-                ShadowImageWithCache(
-                    dataLambda = { entry.cover },
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 0.dp,
-                    shadowAlpha = 0f,
-                    imageQuality = ImageQuality.LOW
-                )
-            }
+                    .size(58.dp),
+                cornerRadius = 12.dp,
+                shadowAlpha = 0f,
+                imageQuality = ImageQuality.LOW
+            )
         }
         Icon(
             painter = painterResource(R.drawable.ic_tab_radio),
@@ -622,21 +627,17 @@ private fun GenreRadioCard(
 @Composable
 private fun DecadeRadioCard(
     entry: RadioDecadeEntry,
-    colors: List<Color>,
+    brush: Brush,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
-    val brush = remember(colors) {
-        Brush.linearGradient(colors = colors, start = Offset.Zero, end = Offset.Infinite)
-    }
     Box(
         modifier = Modifier
             .width(156.dp)
             .height(110.dp)
             .musicPress(onClick)
-            .clip(RadioTileShape)
-            .background(brush)
+            .smoothBrushBackground(RadioTileShape, brush)
             .padding(14.dp)
     ) {
         Text(
@@ -669,8 +670,7 @@ private fun RadioPlayButton(
     Box(
         modifier = Modifier
             .size(size)
-            .clip(CircleShape)
-            .background(Color.White),
+            .background(Color.White, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Icon(

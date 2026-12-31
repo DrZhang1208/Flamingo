@@ -45,8 +45,15 @@ internal val SharedGson: Gson by lazy {
         .create()
 }
 
+@Volatile
+private var cachedAppVersionName: String? = null
+
+internal fun peekAppVersionName(): String? = cachedAppVersionName
+
 internal fun android.content.Context.appVersionName(): String =
-    runCatching { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }.getOrDefault("")
+    cachedAppVersionName ?: runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+    }.getOrDefault("").also { cachedAppVersionName = it }
 
 class YosBasicApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -302,22 +309,58 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                 playStatusData.queueIndex, savedMusic.uri) { it.uri }
             val queue = savedPlayingMusicList?.takeIf { restoredIndex >= 0 } ?: listOf(savedMusic)
             val source = playListData.sourceMusicList?.takeIf { restoredIndex >= 0 }
+            // Hydrate restored queue snapshots against any fresher metadata already loaded in MusicLibrary.
+            val librarySongs = MusicLibrary.songs
+            val byUri = if (librarySongs.isNotEmpty()) {
+                HashMap<android.net.Uri, yos.music.player.data.libraries.YosMediaItem>(librarySongs.size).apply {
+                    for (song in librarySongs) {
+                        song.uri?.let { put(it, song) }
+                    }
+                }
+            } else emptyMap()
+            val hydratedQueue = yos.music.player.code.utils.player.replaceItemsByKey(
+                list = queue,
+                updatesByKey = byUri,
+                keyOf = { it.uri },
+                shouldReplace = { old, fresh ->
+                    old != fresh && yos.music.player.code.utils.player.shouldAcceptMetadataStatus(
+                        old.tagScanStatus, fresh.tagScanStatus
+                    )
+                }
+            )
+            val hydratedSource = source?.let {
+                yos.music.player.code.utils.player.replaceItemsByKey(
+                    list = it,
+                    updatesByKey = byUri,
+                    keyOf = { item -> item.uri },
+                    shouldReplace = { old, fresh ->
+                        old != fresh && yos.music.player.code.utils.player.shouldAcceptMetadataStatus(
+                            old.tagScanStatus, fresh.tagScanStatus
+                        )
+                    }
+                )
+            }
+            val hydratedMusic = savedMusic.uri?.let { byUri[it] }?.takeIf { fresh ->
+                yos.music.player.code.utils.player.shouldAcceptMetadataStatus(
+                    savedMusic.tagScanStatus, fresh.tagScanStatus
+                )
+            } ?: savedMusic
             // Legacy saves inferred wander from a single item and repeat-off.
             // New saves distinguish an explicitly selected single song.
             val wander = playStatusData.wanderMode ?: (
-                restoredIndex >= 0 && queue.size == 1 && (source?.size ?: 0) <= 1 &&
+                restoredIndex >= 0 && hydratedQueue.size == 1 && (hydratedSource?.size ?: 0) <= 1 &&
                     playStatusData.repeatMode == Player.REPEAT_MODE_OFF &&
                     (playListData.mainMusicList?.size ?: 0) > 1
                 )
             val safePosition = yos.music.player.code.utils.player.sanitizePersistedPositionMs(
-                playStatusData.position, savedMusic.duration, androidx.media3.common.Player.STATE_READY
+                playStatusData.position, hydratedMusic.duration, androidx.media3.common.Player.STATE_READY
             )
             if (!needsRestore(owner)) return
             yos.music.player.code.MediaController.prepare(
-                savedMusic, queue, safePosition,
+                hydratedMusic, hydratedQueue, safePosition,
                 playStatusData.shuffleModeEnabled, playStatusData.repeatMode,
                 play = false,
-                sourceList = source,
+                sourceList = hydratedSource,
                 restoredPlayCounted = playStatusData.playCounted,
                 queueIndex = restoredIndex.coerceAtLeast(0),
                 restoredWander = wander,
@@ -333,6 +376,11 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         // Wait for local visibility rules before resuming network work.
         try {
             catalogLoad?.join()
+            // Hydrate any restored playback queue with metadata already persisted in MusicLibrary.
+            val loadedSongs = MusicLibrary.songs
+            if (loadedSongs.isNotEmpty()) {
+                yos.music.player.code.MediaController.syncQueueMetadata(loadedSongs)
+            }
             // 加载服务器配置并连接
             val savedConfigs = MusicLibrary.loadRemoteServers()
             if (!savedConfigs.isNullOrBlank()) {
