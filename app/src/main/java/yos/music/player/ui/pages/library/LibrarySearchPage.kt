@@ -133,7 +133,8 @@ private suspend fun groupSearch(
     playlists: List<PlayList>,
     term: String,
     favorites: String,
-    selected: SearchSection?
+    selected: SearchSection?,
+    canonicalArtists: Map<String, Uri>? = null
 ): SearchResults {
     val context = currentCoroutineContext()
     val albums = linkedMapOf<String, SearchLink>()
@@ -153,11 +154,20 @@ private suspend fun groupSearch(
         if (i % 256 == 0) context.ensureActive()
         val album = song.album ?: defaultAlbum
         if (albums.size < albumLimit && album.contains(term, true)) {
-            albums.getOrPut(album) { SearchLink(album, song.thumb) }
+            val prev = albums[album]
+            if (prev == null || (prev.cover == null && song.thumb != null)) {
+                albums[album] = SearchLink(album, song.thumb)
+            }
         }
         if (artists.size < artistLimit && (song.artists ?: defaultArtistsName).contains(term, true)) {
             for (artist in song.artistsList ?: defaultArtists) {
-                if (artist.contains(term, true)) artists.getOrPut(artist) { SearchLink(artist, song.thumb) }
+                if (artist.contains(term, true)) {
+                    val prev = artists[artist]
+                    val resolvedThumb = canonicalArtists?.get(artist) ?: song.thumb
+                    if (prev == null || (prev.cover == null && resolvedThumb != null)) {
+                        artists[artist] = SearchLink(artist, resolvedThumb)
+                    }
+                }
             }
         }
     }
@@ -202,7 +212,8 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
             }
             results = withContext(Dispatchers.Default) {
                 val rows = if (section == SearchSection.Playlists) emptyList() else session.filter(term)
-                groupSearch(rows, playlists.source, term, favorites, section)
+                val canonicalArtists = yos.music.player.data.libraries.LibraryIndexCache.peekArtistCovers(songs.source)
+                groupSearch(rows, playlists.source, term, favorites, section, canonicalArtists)
             }
         }
     }

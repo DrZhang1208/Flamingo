@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +61,7 @@ import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.ServerType
 import yos.music.player.ui.UI
+import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.YosDialogTextField
 import yos.music.player.ui.pages.settings.audio.exoPlayer.ExoPlayerSettings
@@ -78,6 +80,7 @@ import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun Settings(
     navController: NavController,
@@ -114,6 +117,148 @@ fun Settings(
         }
         BackHandler(enabled = landscape && paneStack.size > 1, onBack = popPane)
 
+        val scan = rememberLibraryScan()
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var webDavBackupMode by remember { mutableStateOf<Boolean?>(null) } // true=export, false=restore
+        var webDavPath by remember { mutableStateOf("/flamingo_backup.json") }
+        var selectedWebDavId by remember { mutableStateOf<String?>(null) }
+
+        val exportBackupLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = FlamingoBackupManager.createBackupJson()
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                            it.write(json)
+                        } ?: error("无法打开目标文件")
+                    }.isSuccess
+                }
+                Toast.makeText(context, if (ok) "备份已导出" else "备份导出失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val importBackupLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val summary = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        } ?: error("无法读取备份文件")
+                        FlamingoBackupManager.restoreFromJson(json)
+                    }
+                }
+                summary.onSuccess { res ->
+                    Toast.makeText(
+                        context,
+                        "已恢复：歌单 ${res.playlistsMerged}、喜爱 ${res.favoritesAdded}、服务器 ${res.serversAdded}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "恢复失败：${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        val webDavMode = webDavBackupMode
+        if (webDavMode != null) {
+            val webDavServers = remember(webDavMode) {
+                RemoteServerManager.getAllServers().filter { it.type == ServerType.WEBDAV }
+            }
+            val activeServerId = selectedWebDavId?.takeIf { id -> webDavServers.any { it.id == id } }
+                ?: webDavServers.firstOrNull()?.id
+            OptionDialog(
+                icon = { Spacer(Modifier.size(0.dp)) },
+                title = if (webDavMode) "备份到 WebDAV" else "从 WebDAV 恢复",
+                content = {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (webDavServers.size > 1) {
+                            webDavServers.forEach { server ->
+                                val picked = server.id == activeServerId
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { selectedWebDavId = server.id }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = (if (picked) "● " else "○ ") + server.label,
+                                        fontSize = 14.sp,
+                                        color = if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        } else {
+                            webDavServers.firstOrNull()?.let { server ->
+                                Text("服务器：${server.label}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                        YosDialogTextField(
+                            value = webDavPath,
+                            onValueChange = { webDavPath = it },
+                            label = "远端路径",
+                            hint = "/flamingo_backup.json"
+                        )
+                    }
+                },
+                positiveContent = if (webDavMode) "上传" else "恢复",
+                negativeContent = "取消",
+                onPositive = {
+                    val targetId = activeServerId ?: return@OptionDialog
+                    val path = webDavPath.trim().ifEmpty { "/flamingo_backup.json" }
+                    webDavBackupMode = null
+                    Toast.makeText(context, if (webDavMode) "正在上传备份…" else "正在读取备份…", Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (webDavMode) {
+                                    FlamingoBackupManager.exportToWebDav(targetId, path, context.cacheDir)
+                                    "已备份到 WebDAV：$path"
+                                } else {
+                                    val res = FlamingoBackupManager.restoreFromWebDav(targetId, path)
+                                    "已恢复：歌单 ${res.playlistsMerged}、喜爱 ${res.favoritesAdded}、服务器 ${res.serversAdded}"
+                                }
+                            }
+                        }
+                        result.onSuccess { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "操作失败：${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                onNegative = { webDavBackupMode = null },
+                onDismissRequest = { webDavBackupMode = null }
+            )
+        }
+
+        val onExportLocal: () -> Unit = {
+            runCatching {
+                exportBackupLauncher.launch("flamingo_backup.json")
+            }.onFailure {
+                Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val onImportLocal: () -> Unit = {
+            runCatching {
+                importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+            }.onFailure {
+                Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val onOpenWebDavBackup: (Boolean) -> Unit = { export ->
+            val hasWebDav = RemoteServerManager.getAllServers().any { it.type == ServerType.WEBDAV }
+            if (!hasWebDav) Toast.makeText(context, "请先在「网络音乐源」中添加 WebDAV 服务器", Toast.LENGTH_SHORT).show()
+            else webDavBackupMode = export
+        }
+
         if (landscape) {
             // 分栏：左栏与右栏都用原版 Title 顶栏样式（大标题随滚动收起、
             // 上滑出现顶栏并在顶栏显示标题），各栏独立滚动；竖线全高
@@ -128,14 +273,14 @@ fun Settings(
                         // 横屏从侧栏进入，顶栏不再放返回键；竖屏保留
                         onBack = null
                     ) {
-                        item("settings_menu") {
-                            Column(Modifier.fillMaxWidth()) {
-                                SettingsMenu(
-                                    open = { openPane(it) },
-                                    selectedPage = selectedPage
-                                )
-                            }
-                        }
+                        settingsMenuItems(
+                            open = { openPane(it) },
+                            selectedPage = selectedPage,
+                            scan = scan,
+                            onExportLocal = onExportLocal,
+                            onImportLocal = onImportLocal,
+                            onOpenWebDavBackup = onOpenWebDavBackup
+                        )
                     }
                 }
                 PaneDivider()
@@ -251,302 +396,184 @@ fun Settings(
         } else {
             Title(title = stringResource(id = R.string.page_settings_title),
                 onBack = {
-                    navController.popBackStack()
+                    navController.safePopBackStack()
                 },
                 content = {
-                    item("settings") {
-                        Column(Modifier.fillMaxSize()) {
-                            SettingsMenu(open = { navController.toUI(it) })
-                        }
-                    }
+                    settingsMenuItems(
+                        open = { navController.toUI(it) },
+                        selectedPage = null,
+                        scan = scan,
+                        onExportLocal = onExportLocal,
+                        onImportLocal = onImportLocal,
+                        onOpenWebDavBackup = onOpenWebDavBackup
+                    )
                 })
         }
     }
 
 /**
- * 设置首页的分组列表，竖屏单列直排；横屏作为分栏左列。
- * open：打开子页（竖屏 push 路由 / 横屏置右栏）。
+ * 设置首页的分组列表项，竖屏单列直排；横屏作为分栏左列。
+ * 拆分为独立 lazy item，避免首帧一次性组合全部屏幕外分组。
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsMenu(open: (String) -> Unit, selectedPage: String? = null) {
-    val scan = rememberLibraryScan()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var webDavBackupMode by remember { mutableStateOf<Boolean?>(null) } // true=export, false=restore
-    var webDavPath by remember { mutableStateOf("/flamingo_backup.json") }
-    var selectedWebDavId by remember { mutableStateOf<String?>(null) }
+private fun LazyListScope.settingsMenuItems(
+    open: (String) -> Unit,
+    selectedPage: String?,
+    scan: LibraryScanAction,
+    onExportLocal: () -> Unit,
+    onImportLocal: () -> Unit,
+    onOpenWebDavBackup: (Boolean) -> Unit
+) {
+    item("settings_library") {
+        ListHeader(stringResource(id = R.string.page_library_title))
+        RoundColumn {
+            SwitchItem(
+                title = stringResource(id = R.string.settings_library_refresh_everytime),
+                onClick = {
+                    SettingsLibrary.RefreshEveryTime =
+                        !SettingsLibrary.RefreshEveryTime
+                },
+                checkedLambda = { SettingsLibrary.RefreshEveryTime }
+            )
 
-    val exportBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = FlamingoBackupManager.createBackupJson()
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
-                        it.write(json)
-                    } ?: error("无法打开目标文件")
-                }.isSuccess
-            }
-            Toast.makeText(context, if (ok) "备份已导出" else "备份导出失败", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val importBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val summary = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                        it.readText()
-                    } ?: error("无法读取备份文件")
-                    FlamingoBackupManager.restoreFromJson(json)
-                }
-            }
-            summary.onSuccess { res ->
-                Toast.makeText(
-                    context,
-                    "已恢复：歌单 ${res.playlistsMerged}、喜爱 ${res.favoritesAdded}、服务器 ${res.serversAdded}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }.onFailure { err ->
-                Toast.makeText(context, "恢复失败：${err.message}", Toast.LENGTH_LONG).show()
+            Divider()
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_library_overview),
+                selected = selectedPage == UI.Settings.LibraryOverview
+            ) {
+                open(UI.Settings.LibraryOverview)
             }
         }
     }
 
-    val webDavMode = webDavBackupMode
-    if (webDavMode != null) {
-        val webDavServers = remember(webDavMode) {
-            RemoteServerManager.getAllServers().filter { it.type == ServerType.WEBDAV }
-        }
-        val activeServerId = selectedWebDavId?.takeIf { id -> webDavServers.any { it.id == id } }
-            ?: webDavServers.firstOrNull()?.id
-        OptionDialog(
-            icon = { Spacer(Modifier.size(0.dp)) },
-            title = if (webDavMode) "备份到 WebDAV" else "从 WebDAV 恢复",
-            content = {
-                Column(Modifier.fillMaxWidth()) {
-                    if (webDavServers.size > 1) {
-                        webDavServers.forEach { server ->
-                            val picked = server.id == activeServerId
-                            Row(
-                                Modifier.fillMaxWidth().clickable { selectedWebDavId = server.id }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = (if (picked) "● " else "○ ") + server.label,
-                                    fontSize = 14.sp,
-                                    color = if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                    } else {
-                        webDavServers.firstOrNull()?.let { server ->
-                            Text("服务器：${server.label}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(8.dp))
-                        }
-                    }
-                    YosDialogTextField(
-                        value = webDavPath,
-                        onValueChange = { webDavPath = it },
-                        label = "远端路径",
-                        hint = "/flamingo_backup.json"
-                    )
-                }
-            },
-            positiveContent = if (webDavMode) "上传" else "恢复",
-            negativeContent = "取消",
-            onPositive = {
-                val targetId = activeServerId ?: return@OptionDialog
-                val path = webDavPath.trim().ifEmpty { "/flamingo_backup.json" }
-                webDavBackupMode = null
-                Toast.makeText(context, if (webDavMode) "正在上传备份…" else "正在读取备份…", Toast.LENGTH_SHORT).show()
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            if (webDavMode) {
-                                FlamingoBackupManager.exportToWebDav(targetId, path, context.cacheDir)
-                                "已备份到 WebDAV：$path"
-                            } else {
-                                val res = FlamingoBackupManager.restoreFromWebDav(targetId, path)
-                                "已恢复：歌单 ${res.playlistsMerged}、喜爱 ${res.favoritesAdded}、服务器 ${res.serversAdded}"
-                            }
-                        }
-                    }
-                    result.onSuccess { msg ->
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }.onFailure { err ->
-                        Toast.makeText(context, "操作失败：${err.message}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            },
-            onNegative = { webDavBackupMode = null },
-            onDismissRequest = { webDavBackupMode = null }
-        )
-    }
-
-    ListHeader(stringResource(id = R.string.page_library_title))
-    RoundColumn {
-        SwitchItem(
-            title = stringResource(id = R.string.settings_library_refresh_everytime),
-            onClick = {
-                SettingsLibrary.RefreshEveryTime =
-                    !SettingsLibrary.RefreshEveryTime
-            },
-            checkedLambda = { SettingsLibrary.RefreshEveryTime }
-        )
-
-        Divider()
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_library_overview),
-            selected = selectedPage == UI.Settings.LibraryOverview
-        ) {
-            open(UI.Settings.LibraryOverview)
+    item("settings_library_refresh") {
+        GroupSpacerMedium()
+        RoundColumn {
+            LabelItem(
+                enabled = !scan.running,
+                title = stringResource(if (scan.running) R.string.tip_scanning else R.string.settings_library_refresh_now),
+                superLink = true,
+                onClick = scan.run
+            )
         }
     }
 
-    GroupSpacerMedium()
-    RoundColumn {
-        LabelItem(
-            enabled = !scan.running,
-            title = stringResource(if (scan.running) R.string.tip_scanning else R.string.settings_library_refresh_now),
-            superLink = true,
-            onClick = scan.run
-        )
-    }
-
-    GroupSpacer()
-    ListHeader(stringResource(id = R.string.settings_remote_title))
-    RoundColumn {
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_remote_server_management),
-            selected = selectedPage == UI.Settings.RemoteServerManagement
-        ) {
-            open(UI.Settings.RemoteServerManagement)
-        }
-        Divider()
-        SettingsMenuRow(
-            title = stringResource(id = R.string.mine_download_cache),
-            selected = selectedPage == UI.Settings.DownloadAndCache
-        ) {
-            open(UI.Settings.DownloadAndCache)
-        }
-    }
-
-    GroupSpacer()
-    ListHeader(stringResource(id = R.string.settings_performance))
-    RoundColumn {
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_performance_lyric_title),
-            selected = selectedPage == UI.Settings.LyricSetting
-        ) {
-            open(UI.Settings.LyricSetting)
-        }
-        Divider()
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_performance_ui_title),
-            selected = selectedPage == UI.Settings.UserInterfaceSetting
-        ) {
-            open(UI.Settings.UserInterfaceSetting)
-        }
-        Divider()
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_performance_notification_title),
-            selected = selectedPage == UI.Settings.NotificationSetting
-        ) {
-            open(UI.Settings.NotificationSetting)
-        }
-    }
-
-    GroupSpacer()
-    ListHeader(stringResource(id = R.string.settings_audio))
-    RoundColumn {
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_audio_exoplayer),
-            selected = selectedPage == UI.Settings.ExoplayerSetting
-        ) {
-            open(UI.Settings.ExoplayerSetting)
-        }
-        Divider()
-        SwitchItem(
-            title = stringResource(id = R.string.settings_audio_fade_in_out),
-            // desc = stringResource(id = R.string.settings_audio_fade_in_out_desc),
-            onClick = { SettingsLibrary.FadePlay = !SettingsLibrary.FadePlay },
-            checkedLambda = { SettingsLibrary.FadePlay }
-        )
-    }
-    ListHint(content = stringResource(id = R.string.settings_audio_fade_in_out_desc))
-
-    GroupSpacer()
-    ListHeader(stringResource(id = R.string.settings_play))
-    RoundColumn {
-        SwitchItem(
-            title = stringResource(id = R.string.settings_play_history),
-            // desc = stringResource(id = R.string.settings_play_history_desc),
-            onClick = { SettingsLibrary.ListenHistory = !SettingsLibrary.ListenHistory },
-            checkedLambda = { SettingsLibrary.ListenHistory }
-        )
-    }
-    ListHint(content = stringResource(id = R.string.settings_play_history_desc))
-
-    GroupSpacer()
-    ListHeader(stringResource(id = R.string.settings_extend))
-    RoundColumn {
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_extend_statusbarlyric),
-            selected = selectedPage == UI.Settings.LyricGetter
-        ) {
-            open(UI.Settings.LyricGetter)
-        }
-    }
-
-    GroupSpacer()
-    ListHeader("备份与恢复")
-    RoundColumn {
-        LabelItem(title = "导出本地备份", desc = "歌单、喜爱、统计与服务器列表（不含密码）") {
-            runCatching {
-                exportBackupLauncher.launch("flamingo_backup.json")
-            }.onFailure {
-                Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+    item("settings_remote") {
+        GroupSpacer()
+        ListHeader(stringResource(id = R.string.settings_remote_title))
+        RoundColumn {
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_remote_server_management),
+                selected = selectedPage == UI.Settings.RemoteServerManagement
+            ) {
+                open(UI.Settings.RemoteServerManagement)
+            }
+            Divider()
+            SettingsMenuRow(
+                title = stringResource(id = R.string.mine_download_cache),
+                selected = selectedPage == UI.Settings.DownloadAndCache
+            ) {
+                open(UI.Settings.DownloadAndCache)
             }
         }
-        Divider()
-        LabelItem(title = "从本地备份恢复") {
-            runCatching {
-                importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
-            }.onFailure {
-                Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+    }
+
+    item("settings_performance") {
+        GroupSpacer()
+        ListHeader(stringResource(id = R.string.settings_performance))
+        RoundColumn {
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_performance_lyric_title),
+                selected = selectedPage == UI.Settings.LyricSetting
+            ) {
+                open(UI.Settings.LyricSetting)
             }
-        }
-        Divider()
-        LabelItem(title = "备份到 WebDAV") {
-            val hasWebDav = RemoteServerManager.getAllServers().any { it.type == ServerType.WEBDAV }
-            if (!hasWebDav) Toast.makeText(context, "请先在「网络音乐源」中添加 WebDAV 服务器", Toast.LENGTH_SHORT).show()
-            else webDavBackupMode = true
-        }
-        Divider()
-        LabelItem(title = "从 WebDAV 恢复") {
-            val hasWebDav = RemoteServerManager.getAllServers().any { it.type == ServerType.WEBDAV }
-            if (!hasWebDav) Toast.makeText(context, "请先在「网络音乐源」中添加 WebDAV 服务器", Toast.LENGTH_SHORT).show()
-            else webDavBackupMode = false
+            Divider()
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_performance_ui_title),
+                selected = selectedPage == UI.Settings.UserInterfaceSetting
+            ) {
+                open(UI.Settings.UserInterfaceSetting)
+            }
+            Divider()
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_performance_notification_title),
+                selected = selectedPage == UI.Settings.NotificationSetting
+            ) {
+                open(UI.Settings.NotificationSetting)
+            }
         }
     }
 
-    GroupSpacer()
-    ListHeader(stringResource(id = R.string.settings_others))
-    RoundColumn {
-        SettingsMenuRow(
-            title = stringResource(id = R.string.settings_others_about),
-            selected = selectedPage == UI.Settings.About
-        ) {
-            open(UI.Settings.About)
+    item("settings_audio") {
+        GroupSpacer()
+        ListHeader(stringResource(id = R.string.settings_audio))
+        RoundColumn {
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_audio_exoplayer),
+                selected = selectedPage == UI.Settings.ExoplayerSetting
+            ) {
+                open(UI.Settings.ExoplayerSetting)
+            }
+            Divider()
+            SwitchItem(
+                title = stringResource(id = R.string.settings_audio_fade_in_out),
+                onClick = { SettingsLibrary.FadePlay = !SettingsLibrary.FadePlay },
+                checkedLambda = { SettingsLibrary.FadePlay }
+            )
+        }
+        ListHint(content = stringResource(id = R.string.settings_audio_fade_in_out_desc))
+    }
+
+    item("settings_play") {
+        GroupSpacer()
+        ListHeader(stringResource(id = R.string.settings_play))
+        RoundColumn {
+            SwitchItem(
+                title = stringResource(id = R.string.settings_play_history),
+                onClick = { SettingsLibrary.ListenHistory = !SettingsLibrary.ListenHistory },
+                checkedLambda = { SettingsLibrary.ListenHistory }
+            )
+        }
+        ListHint(content = stringResource(id = R.string.settings_play_history_desc))
+    }
+
+    item("settings_extend") {
+        GroupSpacer()
+        ListHeader(stringResource(id = R.string.settings_extend))
+        RoundColumn {
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_extend_statusbarlyric),
+                selected = selectedPage == UI.Settings.LyricGetter
+            ) {
+                open(UI.Settings.LyricGetter)
+            }
+        }
+    }
+
+    item("settings_backup") {
+        GroupSpacer()
+        ListHeader("备份与恢复")
+        RoundColumn {
+            LabelItem(title = "导出本地备份", desc = "歌单、喜爱、统计与服务器列表（不含密码）", onClick = onExportLocal)
+            Divider()
+            LabelItem(title = "从本地备份恢复", onClick = onImportLocal)
+            Divider()
+            LabelItem(title = "备份到 WebDAV") { onOpenWebDavBackup(true) }
+            Divider()
+            LabelItem(title = "从 WebDAV 恢复") { onOpenWebDavBackup(false) }
+        }
+    }
+
+    item("settings_others") {
+        GroupSpacer()
+        ListHeader(stringResource(id = R.string.settings_others))
+        RoundColumn {
+            SettingsMenuRow(
+                title = stringResource(id = R.string.settings_others_about),
+                selected = selectedPage == UI.Settings.About
+            ) {
+                open(UI.Settings.About)
+            }
         }
     }
 }

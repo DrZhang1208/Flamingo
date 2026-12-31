@@ -61,6 +61,21 @@ fun YosRoundedCornerShape(
     mSize = mSize
 )
 
+private val StandardRoundedShapeCache = HashMap<Float, YosRoundedCornerShape>()
+
+internal fun cachedRoundedCornerShape(roundSize: Dp): YosRoundedCornerShape =
+    StandardRoundedShapeCache.getOrPut(roundSize.value) { YosRoundedCornerShape(roundSize) }
+
+private class CachedOutlineSlot(
+    var size: Size = Size.Unspecified,
+    var topStart: Float = Float.NaN,
+    var topEnd: Float = Float.NaN,
+    var bottomEnd: Float = Float.NaN,
+    var bottomStart: Float = Float.NaN,
+    var layoutDirection: LayoutDirection? = null,
+    var outline: Outline? = null
+)
+
 @Stable
 class YosRoundedCornerShape(
     topStart: CornerSize,
@@ -76,13 +91,8 @@ class YosRoundedCornerShape(
     bottomStart = bottomStart,
     bottomEnd = bottomEnd
 ) {
-    private var cachedSize: Size = Size.Unspecified
-    private var cachedTopStart: Float = Float.NaN
-    private var cachedTopEnd: Float = Float.NaN
-    private var cachedBottomEnd: Float = Float.NaN
-    private var cachedBottomStart: Float = Float.NaN
-    private var cachedLayoutDirection: LayoutDirection? = null
-    private var cachedOutline: Outline? = null
+    private val outlineSlots = Array(4) { CachedOutlineSlot() }
+    private var nextSlot = 0
 
     override fun createOutline(
         size: Size,
@@ -98,16 +108,19 @@ class YosRoundedCornerShape(
         if (topStart + topEnd + bottomEnd + bottomStart <= 0.001f || width <= 0f || height <= 0f) {
             return Outline.Rectangle(targetRect)
         }
-        val existing = cachedOutline
-        if (existing != null &&
-            cachedSize == size &&
-            cachedTopStart == topStart &&
-            cachedTopEnd == topEnd &&
-            cachedBottomEnd == bottomEnd &&
-            cachedBottomStart == bottomStart &&
-            cachedLayoutDirection == layoutDirection
-        ) {
-            return existing
+        for (i in outlineSlots.indices) {
+            val slot = outlineSlots[i]
+            val existing = slot.outline
+            if (existing != null &&
+                slot.size == size &&
+                slot.topStart == topStart &&
+                slot.topEnd == topEnd &&
+                slot.bottomEnd == bottomEnd &&
+                slot.bottomStart == bottomStart &&
+                slot.layoutDirection == layoutDirection
+            ) {
+                return existing
+            }
         }
         val tl = if (layoutDirection == LayoutDirection.Ltr) topStart else topEnd
         val tr = if (layoutDirection == LayoutDirection.Ltr) topEnd else topStart
@@ -124,13 +137,15 @@ class YosRoundedCornerShape(
                 )
             }
         )
-        cachedSize = size
-        cachedTopStart = topStart
-        cachedTopEnd = topEnd
-        cachedBottomEnd = bottomEnd
-        cachedBottomStart = bottomStart
-        cachedLayoutDirection = layoutDirection
-        cachedOutline = built
+        val slot = outlineSlots[nextSlot]
+        nextSlot = (nextSlot + 1) and 3
+        slot.size = size
+        slot.topStart = topStart
+        slot.topEnd = topEnd
+        slot.bottomEnd = bottomEnd
+        slot.bottomStart = bottomStart
+        slot.layoutDirection = layoutDirection
+        slot.outline = built
         return built
     }
 

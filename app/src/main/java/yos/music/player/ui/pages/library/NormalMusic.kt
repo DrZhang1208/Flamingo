@@ -1,22 +1,21 @@
 package yos.music.player.ui.pages.library
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContentScope
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,11 +34,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
@@ -69,21 +72,27 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.cormor.overscroll.core.OverscrollController
@@ -96,9 +105,12 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.liquidglass.LiquidGlassBackdropState
+import yos.music.liquidglass.LiquidGlassBox
 import yos.music.liquidglass.LiquidGlassIconButton
 import yos.music.liquidglass.LiquidGlassRenderMode
+import yos.music.liquidglass.LiquidGlassShadow
 import yos.music.liquidglass.LiquidGlassStyle
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.liquidglass.liquidGlassProgressiveBlur
 import yos.music.liquidglass.liquidGlassSource
 import yos.music.liquidglass.rememberLiquidGlassBackdropState
@@ -122,6 +134,7 @@ import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.AlbumBarColors
 import yos.music.player.rememberAlbumBarColors
 import yos.music.player.ui.LocalTransitionWork
+import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.albums.AlbumActions
 import yos.music.player.ui.pages.library.albums.AlbumBackdrop
@@ -145,6 +158,7 @@ import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.isLandscape
+import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.AlphabetIndexBar
 import yos.music.player.ui.widgets.basic.FavoriteTrackStar
@@ -152,14 +166,15 @@ import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
-import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.TitleSearchConfig
 import yos.music.player.ui.widgets.basic.buildAlphabetIndexMap
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail
+import yos.music.player.ui.widgets.basic.rememberAlphabetIndexMap
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
 /** 各列表来源对应的独立排序偏好：互不共享，改一个不影响其它入口 */
@@ -170,6 +185,9 @@ private fun sortPrefOf(kind: LibraryListKind): Pair<Int, Boolean> = when (kind) 
     LibraryListKind.RECENT_ADDED -> SettingsLibrary.RecentAddedSongSort to SettingsLibrary.RecentAddedSongDescending
     LibraryListKind.RECENT_PLAYED -> SettingsLibrary.RecentPlayedSongSort to SettingsLibrary.RecentPlayedSongDescending
     LibraryListKind.DOWNLOADS -> SettingsLibrary.DownloadsSongSort to SettingsLibrary.DownloadsSongDescending
+    LibraryListKind.UNPLAYED -> SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal to true
+    LibraryListKind.REPLAY_TOP -> SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to false
+    LibraryListKind.CATEGORY -> SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to false
 }
 
 private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean) {
@@ -198,6 +216,7 @@ private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean)
             SettingsLibrary.DownloadsSongSort = sort
             SettingsLibrary.DownloadsSongDescending = descending
         }
+        LibraryListKind.UNPLAYED, LibraryListKind.REPLAY_TOP, LibraryListKind.CATEGORY -> Unit
     }
 }
 
@@ -251,15 +270,7 @@ fun NormalMusic(
         }
         Title(
             title = pageTitle,
-            onBack = onBack,
-            rightBarIcon = if (listKind == LibraryListKind.DOWNLOADS) {
-                {
-                    TitleBarIcon(
-                        icon = Icons.Rounded.CloudDownload,
-                        onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
-                    )
-                }
-            } else null
+            onBack = onBack
         ) {
             item("tip_no_song") {
                 Column(
@@ -272,7 +283,14 @@ fun NormalMusic(
             }
         }
     } else {
-        val (sortValue, sortDescending) = sortPrefOf(listKind)
+        val isTransientSort = listKind == LibraryListKind.UNPLAYED ||
+            listKind == LibraryListKind.REPLAY_TOP ||
+            listKind == LibraryListKind.CATEGORY
+        val defaultSort = sortPrefOf(listKind)
+        val transientSortValue = rememberSaveable(listKind) { mutableStateOf(defaultSort.first) }
+        val transientSortDescending = rememberSaveable(listKind) { mutableStateOf(defaultSort.second) }
+        val sortValue = if (isTransientSort) transientSortValue.value else defaultSort.first
+        val sortDescending = if (isTransientSort) transientSortDescending.value else defaultSort.second
         val displayedSongs = rememberDisplayedSongs(currentList, sortValue, sortDescending, searchText)
         val scope = rememberCoroutineScope()
         val showSortDialog = remember { mutableStateOf(false) }
@@ -287,6 +305,8 @@ fun NormalMusic(
                     add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "最近播放时间")
                 } else if (listKind == LibraryListKind.DOWNLOADS) {
                     add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "下载时间")
+                } else if (listKind == LibraryListKind.REPLAY_TOP) {
+                    add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "榜单顺序")
                 }
                 add(SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题")
                 add(SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑")
@@ -304,31 +324,29 @@ fun NormalMusic(
             (sortValue == SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal ||
                 sortValue == SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal ||
                 sortValue == SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal)
-        val indexSections = remember(LibraryRef(displayedSongs), sortValue, showIndexBar) {
-            if (!showIndexBar) emptyMap()
-            else buildAlphabetIndexMap(displayedSongs) { song ->
-                when (sortValue) {
-                    SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> song.artists
-                    SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> song.album
-                    else -> song.title
-                }
+        val indexSections = rememberAlphabetIndexMap(
+            items = displayedSongs,
+            enabled = showIndexBar,
+            keySalt = sortValue
+        ) { song ->
+            when (sortValue) {
+                SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> song.artists
+                SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> song.album
+                else -> song.title
             }
         }
+        val songSearchPlaceholder = stringResource(id = R.string.page_library_search_songs)
         Title(
             state = listState,
             showLargeTitle = true,
             overscrollController = overscrollController,
             title = pageTitle, onBack = onBack,
+            searchConfig = TitleSearchConfig(
+                query = searchText.value,
+                onQueryChange = { searchText.value = it },
+                placeholder = songSearchPlaceholder
+            ),
             rightBarIcon = {
-                if (listKind == LibraryListKind.DOWNLOADS) {
-                    TitleBarIcon(
-                        icon = Icons.Rounded.CloudDownload,
-                        onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
-                    )
-                    Spacer(Modifier.width(8.dp))
-                } else {
-                    LibraryDownloadButton(displayedSongs, completedUris, addSpacing = true)
-                }
                 TitleBarIcon(
                     modifier = Modifier.floatingPopupMenuTrigger(
                         controller = sortMenuController,
@@ -342,22 +360,6 @@ fun NormalMusic(
                 )
             }
         ) {
-            item("SearchField") {
-                val keyboardController = LocalSoftwareKeyboardController.current
-                SearchTextField(
-                    text = searchText.value,
-                    placeholder = stringResource(id = R.string.page_library_search_songs),
-                    onValueChange = { searchText.value = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 5.dp)
-                        .padding(end = LocalLandscapeEndInset.current),
-                    onSearch = {
-                        if (searchText.value.isNotEmpty()) keyboardController?.hide()
-                    }
-                )
-            }
             item("Options") {
                 LibraryPlaybackActions(
                     enabled = displayedSongs.isNotEmpty() || (searchText.value.isEmpty() && currentList.isNotEmpty()),
@@ -399,7 +401,7 @@ fun NormalMusic(
             AlphabetIndexBar(
                 sections = indexSections,
                 listState = listState,
-                headerItemCount = 3
+                headerItemCount = if (isLandscape()) 1 else 2
             )
         }
 
@@ -411,7 +413,13 @@ fun NormalMusic(
                 anchorBounds = sortAnchor.value,
                 controller = sortMenuController,
                 onSelect = { index, descending ->
-                    setSortPrefOf(listKind, sortOptions[index].first, descending)
+                    val selectedSort = sortOptions[index].first
+                    if (isTransientSort) {
+                        transientSortValue.value = selectedSort
+                        transientSortDescending.value = descending
+                    } else {
+                        setSortPrefOf(listKind, selectedSort, descending)
+                    }
                 },
                 onDismiss = { showSortDialog.value = false }
             )
@@ -644,11 +652,13 @@ private fun ImmersivePlaylistScreen(
 
     val topHeight = statusInset + 68.dp
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val backdrop = rememberLiquidGlassBackdropState()
+    val backdrop = rememberLiquidGlassBackdropState(
+        compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+    )
     val commands = rememberAlbumCommands(displayedSongs, downloadTitle = "下载歌单")
     val totalMinutes = remember(totalSongs) { totalSongs.sumOf { it.duration } / 60000 }
     val dividerColor = ink.copy(alpha = if (darkSurface) 0.14f else 0.10f)
-    val resolvedBack: () -> Unit = onBack ?: { navController.popBackStack() }
+    val resolvedBack: () -> Unit = onBack ?: { navController.safePopBackStack() }
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     var showSearch by rememberSaveable { mutableStateOf(false) }
@@ -658,14 +668,21 @@ private fun ImmersivePlaylistScreen(
         (sortValue == SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal ||
             sortValue == SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal ||
             sortValue == SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal)
-    val indexSections = remember(LibraryRef(displayedSongs), sortValue, showIndexBar) {
-        if (!showIndexBar) emptyMap()
-        else buildAlphabetIndexMap(displayedSongs) { song ->
-            when (sortValue) {
-                SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> song.artists
-                SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> song.album
-                else -> song.title
-            }
+    val indexSections = rememberAlphabetIndexMap(
+        items = displayedSongs,
+        enabled = showIndexBar,
+        keySalt = sortValue
+    ) { song ->
+        when (sortValue) {
+            SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> song.artists
+            SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> song.album
+            else -> song.title
+        }
+    }
+    val hasTopArtworkBackdrop = hasCoverBackdrop || (isFavorite && !wide)
+    val needsLiveTopBackdrop by remember(listState, glass, blur, hasTopArtworkBackdrop) {
+        derivedStateOf {
+            (glass || blur) && (hasTopArtworkBackdrop || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
         }
     }
 
@@ -677,7 +694,11 @@ private fun ImmersivePlaylistScreen(
         ) {
             Box(
                 Modifier.fillMaxSize().clipToBounds().then(
-                    if (glass || blur) Modifier.liquidGlassSource(backdrop) else Modifier
+                    if (glass || blur) Modifier.liquidGlassSource(
+                        backdrop,
+                        enabled = needsLiveTopBackdrop,
+                        maxCaptureHeight = topHeight + 48.dp
+                    ) else Modifier
                 ).background(surface)
             ) {
                 if (hasCoverBackdrop) {
@@ -769,34 +790,14 @@ private fun ImmersivePlaylistScreen(
                     }
 
                     item("playlistActions") {
-                        Column(Modifier.fillMaxWidth()) {
-                            AlbumActions(
-                                commands = commands,
-                                foreground = ink,
-                                surface = surface,
-                                modifier = Modifier.padding(top = 18.dp, bottom = if (showSearch) 8.dp else 20.dp),
-                                precomputedQueue = precomputedQueue,
-                                precomputedQueueMatch = precomputedQueueMatch
-                            )
-                            AnimatedVisibility(
-                                visible = showSearch,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
-                            ) {
-                                SearchTextField(
-                                    text = searchText.value,
-                                    placeholder = stringResource(id = R.string.page_library_search_songs),
-                                    onValueChange = { searchText.value = it },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp)
-                                        .padding(bottom = 12.dp),
-                                    onSearch = {
-                                        if (searchText.value.isNotEmpty()) keyboardController?.hide()
-                                    }
-                                )
-                            }
-                        }
+                        AlbumActions(
+                            commands = commands,
+                            foreground = ink,
+                            surface = surface,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 20.dp),
+                            precomputedQueue = precomputedQueue,
+                            precomputedQueueMatch = precomputedQueueMatch
+                        )
                     }
 
                     itemsIndexed(
@@ -941,16 +942,16 @@ private fun ImmersivePlaylistScreen(
             PlaylistTopBar(
                 dark = darkSurface,
                 ink = ink,
-                backdrop = backdrop.takeIf { glass },
+                backdrop = backdrop.takeIf { glass && needsLiveTopBackdrop },
                 showSearch = showSearch,
-                onToggleSearch = {
-                    if (showSearch) {
-                        showSearch = false
-                        searchText.value = ""
-                        keyboardController?.hide()
-                    } else {
-                        showSearch = true
-                    }
+                query = searchText.value,
+                placeholder = stringResource(id = R.string.page_library_search_songs),
+                onQueryChange = { searchText.value = it },
+                onOpenSearch = { showSearch = true },
+                onCloseSearch = {
+                    showSearch = false
+                    searchText.value = ""
+                    keyboardController?.hide()
                 },
                 sortAnchor = sortAnchor,
                 sortMenuController = sortMenuController,
@@ -968,46 +969,205 @@ private fun PlaylistTopBar(
     ink: Color,
     backdrop: LiquidGlassBackdropState?,
     showSearch: Boolean,
-    onToggleSearch: () -> Unit,
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
     sortAnchor: MutableState<Rect>,
     sortMenuController: yos.music.player.ui.widgets.basic.FloatingPopupMenuController,
     isSortOpen: () -> Boolean,
     onOpenSort: () -> Unit,
     onBack: () -> Unit
 ) {
-    Row(
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    BackHandler(enabled = showSearch, onBack = onCloseSearch)
+
+    val expandProgress by animateFloatAsState(
+        targetValue = if (showSearch) 1f else 0f,
+        animationSpec = if (showSearch) {
+            tween(durationMillis = 300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+        } else {
+            tween(durationMillis = 230, easing = FastOutSlowInEasing)
+        },
+        label = "PlaylistSearchExpand"
+    )
+    val searchActive = showSearch || expandProgress > 0.001f
+    val normalAlpha = (1f - expandProgress * 2.4f).coerceIn(0f, 1f)
+    val style = LiquidGlassStyle.regular(dark, if (dark) Color(0xFF28282B) else Color.White)
+    TrackTransition { expandProgress > 0.001f && expandProgress < 0.999f }
+
+    Box(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).height(56.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        contentAlignment = Alignment.Center
     ) {
-        val style = LiquidGlassStyle.regular(dark, if (dark) Color(0xFF28282B) else Color.White)
-        LiquidGlassIconButton(onBack, backdrop, dark, size = 46.dp, styleOverride = style) {
-            Icon(Icons.Rounded.ArrowBackIosNew, "返回", Modifier.size(23.dp), tint = ink)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LiquidGlassIconButton(onToggleSearch, backdrop, dark, size = 46.dp, styleOverride = style) {
-                Icon(
-                    if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
-                    if (showSearch) "关闭搜索" else "搜索",
-                    Modifier.size(22.dp),
-                    tint = ink
-                )
-            }
-            LiquidGlassIconButton(
-                onClick = onOpenSort,
-                backdrop = backdrop,
-                isDark = dark,
-                modifier = Modifier.floatingPopupMenuTrigger(
-                    controller = sortMenuController,
-                    isOpen = isSortOpen,
-                    onAnchorBounds = { sortAnchor.value = it },
-                    onOpen = onOpenSort,
-                    useInitialPass = true
-                ),
-                size = 46.dp,
-                styleOverride = style
+        if (!searchActive) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Sort, "排序", Modifier.size(23.dp), tint = ink)
+                LiquidGlassIconButton(
+                    onClick = onBack,
+                    backdrop = backdrop,
+                    isDark = dark,
+                    size = 46.dp,
+                    styleOverride = style
+                ) {
+                    Icon(Icons.Rounded.ArrowBackIosNew, "返回", Modifier.size(23.dp), tint = ink)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LiquidGlassIconButton(onOpenSearch, backdrop, dark, size = 46.dp, styleOverride = style) {
+                        Icon(Icons.Rounded.Search, "搜索", Modifier.size(22.dp), tint = ink)
+                    }
+                    LiquidGlassIconButton(
+                        onClick = onOpenSort,
+                        backdrop = backdrop,
+                        isDark = dark,
+                        modifier = Modifier.floatingPopupMenuTrigger(
+                            controller = sortMenuController,
+                            isOpen = isSortOpen,
+                            onAnchorBounds = { sortAnchor.value = it },
+                            onOpen = onOpenSort,
+                            useInitialPass = true
+                        ),
+                        size = 46.dp,
+                        styleOverride = style
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Sort, "排序", Modifier.size(23.dp), tint = ink)
+                    }
+                }
+            }
+        } else if (normalAlpha > 0.01f) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                LiquidGlassIconButton(
+                    onClick = onBack,
+                    backdrop = backdrop,
+                    isDark = dark,
+                    enabled = false,
+                    shadowsOverride = emptyList(),
+                    size = 46.dp,
+                    styleOverride = style,
+                    modifier = Modifier.graphicsLayer {
+                        val s = 0.72f + 0.28f * normalAlpha
+                        scaleX = s
+                        scaleY = s
+                    }
+                ) {
+                    Icon(
+                        Icons.Rounded.ArrowBackIosNew,
+                        "返回",
+                        Modifier.size(23.dp).graphicsLayer { alpha = normalAlpha },
+                        tint = ink
+                    )
+                }
+            }
+        }
+
+        if (searchActive) {
+            LaunchedEffect(showSearch) {
+                if (showSearch) {
+                    withFrameNanos { }
+                    runCatching { focusRequester.requestFocus() }
+                    keyboardController?.show()
+                }
+            }
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                val p = expandProgress.coerceIn(0f, 1f)
+                val closeSlot = 56.dp
+                val maxPillWidth = (maxWidth - closeSlot).coerceAtLeast(46.dp)
+                val pillWidth = lerp(46.dp, maxPillWidth, p)
+                val fieldAlpha = ((p - 0.14f) / 0.66f).coerceIn(0f, 1f)
+                val iconStartPad = lerp(13.dp, 14.dp, p)
+                val closeIconP = ((p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                LiquidGlassBox(
+                    backdrop = backdrop,
+                    style = style,
+                    shape = SmoothPillShape,
+                    shadows = LiquidGlassShadow.barButtonShadows(dark),
+                    pressGlow = false,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = closeSlot)
+                        .width(pillWidth)
+                        .height(46.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(start = iconStartPad, end = if (p > 0.25f) 14.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = ink.copy(alpha = 0.72f + 0.28f * (1f - p)),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        if (fieldAlpha > 0.01f) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier.weight(1f).graphicsLayer { alpha = fieldAlpha },
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = placeholder,
+                                        fontSize = 15.sp,
+                                        color = ink.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = onQueryChange,
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = ink, fontSize = 15.sp),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                                )
+                            }
+                            if (query.isNotEmpty() && fieldAlpha > 0.2f) {
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Cancel,
+                                    contentDescription = "清除",
+                                    tint = ink.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onQueryChange("") }
+                                )
+                            }
+                        }
+                    }
+                }
+                LiquidGlassIconButton(
+                    onClick = onCloseSearch,
+                    backdrop = backdrop,
+                    isDark = dark,
+                    size = 46.dp,
+                    styleOverride = style,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭搜索",
+                        tint = ink,
+                        modifier = Modifier.size(22.dp).graphicsLayer {
+                            alpha = closeIconP
+                            val s = 0.65f + 0.35f * closeIconP
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = (1f - closeIconP) * -90f
+                        }
+                    )
+                }
             }
         }
     }

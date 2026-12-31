@@ -2,6 +2,7 @@ package yos.music.player.ui.pages.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -9,6 +10,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,30 +21,45 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.libraries.MusicLibrary
+import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.defaultAlbum
 import yos.music.player.data.download.OfflineDownloadManager
@@ -65,20 +82,26 @@ import yos.music.player.ui.widgets.basic.LocalPageContainerColor
 import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.TitleBarIcon
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import java.lang.ref.WeakReference
 
 /** 横屏右栏导航栈的层级：分类列表在栈底，详情页压栈、右栏内切换 */
 /** 横屏从整页路由进入分栏时的初始分栏（用于路由→分栏形态映射） */
-enum class LibrarySectionPane { Playlists, Artists, Albums, Songs, Downloads }
+enum class LibrarySectionPane { Playlists, Artists, Albums, Songs, Genres, Decades, Folders, Composers, Downloads }
 
 private sealed interface LibraryPane {
     data object Playlists : LibraryPane
     data object Artists : LibraryPane
     data object Albums : LibraryPane
     data object Songs : LibraryPane
+    data object Genres : LibraryPane
+    data object Decades : LibraryPane
+    data object Folders : LibraryPane
+    data object Composers : LibraryPane
     data object Downloads : LibraryPane
     data class PlaylistSongs(val title: String, val id: String?) : LibraryPane
+    data class CategorySongs(val title: String) : LibraryPane
     data class Artist(val name: String) : LibraryPane
     data class Album(val name: String) : LibraryPane
 }
@@ -99,6 +122,10 @@ fun Library(
                 LibrarySectionPane.Artists -> LibraryPane.Artists
                 LibrarySectionPane.Albums -> LibraryPane.Albums
                 LibrarySectionPane.Songs -> LibraryPane.Songs
+                LibrarySectionPane.Genres -> LibraryPane.Genres
+                LibrarySectionPane.Decades -> LibraryPane.Decades
+                LibrarySectionPane.Folders -> LibraryPane.Folders
+                LibrarySectionPane.Composers -> LibraryPane.Composers
                 LibrarySectionPane.Downloads -> LibraryPane.Downloads
             }
         ).also { st ->
@@ -106,15 +133,69 @@ fun Library(
                 LibrarySectionPane.Artists -> initialDetail?.let { st.add(LibraryPane.Artist(it)) }
                 LibrarySectionPane.Albums -> initialDetail?.let { st.add(LibraryPane.Album(it)) }
                 LibrarySectionPane.Playlists -> initialDetail?.let { st.add(LibraryPane.PlaylistSongs(it, LibraryObject.getTargetPlaylistId())) }
-                LibrarySectionPane.Songs, LibrarySectionPane.Downloads -> {}
+                else -> {}
             }
         }
     }
 
+    var isEditingCategories by rememberSaveable { mutableStateOf(false) }
+    val editorDraft = remember {
+        mutableStateListOf<LibraryCategoryItem>().apply {
+            addAll(resolveLibraryCategories(SettingsLibrary.LibraryCategoryOrder, SettingsLibrary.LibraryCategoryHidden))
+        }
+    }
+
+    fun startEditing() {
+        editorDraft.clear()
+        editorDraft.addAll(resolveLibraryCategories(SettingsLibrary.LibraryCategoryOrder, SettingsLibrary.LibraryCategoryHidden))
+        isEditingCategories = true
+    }
+
+    fun commitDraft() {
+        SettingsLibrary.LibraryCategoryOrder = serializeCategoryOrder(editorDraft)
+        SettingsLibrary.LibraryCategoryHidden = serializeHiddenCategories(editorDraft)
+    }
+
+    fun resetDraft() {
+        val defaults = LibraryCategory.entries.map { LibraryCategoryItem(it, !it.defaultHidden) }
+        editorDraft.clear()
+        editorDraft.addAll(defaults)
+        commitDraft()
+    }
+
+    BackHandler(enabled = isEditingCategories) {
+        commitDraft()
+        isEditingCategories = false
+    }
+
     if (isLandscape()) {
-        LibraryLandscape(navController, stack, isActive)
+        LibraryLandscape(
+            navController = navController,
+            stack = stack,
+            isActive = isActive,
+            isEditing = isEditingCategories,
+            editorDraft = editorDraft,
+            onStartEditing = ::startEditing,
+            onCommit = ::commitDraft,
+            onReset = ::resetDraft,
+            onDone = {
+                commitDraft()
+                isEditingCategories = false
+            }
+        )
     } else {
-        LibraryPortrait(navController)
+        LibraryPortrait(
+            navController = navController,
+            isEditing = isEditingCategories,
+            editorDraft = editorDraft,
+            onStartEditing = ::startEditing,
+            onCommit = ::commitDraft,
+            onReset = ::resetDraft,
+            onDone = {
+                commitDraft()
+                isEditingCategories = false
+            }
+        )
     }
 }
 
@@ -157,55 +238,140 @@ internal suspend fun recentLibraryAlbums(library: List<YosMediaItem>): List<YosM
 }
 
 @Composable
-private fun LibraryPortrait(navController: NavController) {
+private fun LibraryEditActions(
+    isEditing: Boolean,
+    onStartEditing: () -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit
+) {
+    if (!isEditing) {
+        TitleBarIcon(icon = Icons.Rounded.Tune, onBack = onStartEditing)
+    } else {
+        TitleBarIcon(icon = Icons.Rounded.RestartAlt, onBack = onReset)
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .padding(end = 4.dp)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .clickable(onClick = onDone),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "完成",
+                tint = Color.White,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryPortrait(
+    navController: NavController,
+    isEditing: Boolean,
+    editorDraft: SnapshotStateList<LibraryCategoryItem>,
+    onStartEditing: () -> Unit,
+    onCommit: () -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit
+) {
     val library = songs
+    val scope = rememberCoroutineScope()
     val cached = recentPreview?.takeIf { it.source.get() === library }?.rows
     val recent by produceState(cached.orEmpty(), LibraryRef(library)) {
         value = cached ?: withContext(Dispatchers.Default) { recentLibraryAlbums(library) }
             .also { recentPreview = RecentPreview(library, it) }
     }
-    Title(title = stringResource(R.string.page_library_title)) {
-        item("Library") {
-            Column(Modifier.fillMaxWidth()) {
-                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_playlists),
-                    stringResource(R.string.page_library_playlists)) { navController.toUI(UI.PlayLists) }
-                LibraryDivider(start = 66.dp)
-                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_artists),
-                    stringResource(R.string.page_library_artists)) { navController.toUI(UI.LocalArtists) }
-                LibraryDivider(start = 66.dp)
-                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_album),
-                    stringResource(R.string.page_library_albums)) { navController.toUI(UI.LocalAlbums) }
-                LibraryDivider(start = 66.dp)
-                val songsLabel = stringResource(R.string.page_library_songs)
-                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_songs), songsLabel) {
-                    LibraryObject.setTargetListWithTitle(songsLabel, library, LibraryListKind.SONGS)
-                    navController.toUI(UI.NormalMusic)
-                }
-                LibraryDivider(start = 66.dp)
-                val summary by OfflineDownloadManager.summary.collectAsState()
-                SmallLabelItem(painterResource(R.drawable.ic_library_link_icon_downloads),
-                    stringResource(R.string.page_library_downloads),
-                    trailingText = if (summary.activeCount > 0) "${summary.activeCount} 首下载中" else null
-                ) { navController.toUI(UI.Downloads) }
+    val orderCsv = SettingsLibrary.LibraryCategoryOrder
+    val hiddenCsv = SettingsLibrary.LibraryCategoryHidden
+    LaunchedEffect(orderCsv, hiddenCsv, isEditing) {
+        if (!isEditing) {
+            val latest = resolveLibraryCategories(orderCsv, hiddenCsv)
+            if (editorDraft.toList() != latest) {
+                editorDraft.clear()
+                editorDraft.addAll(latest)
             }
         }
-        if (recent.isNotEmpty() && library.isNotEmpty()) {
-            item("recent_heading") {
-                LibraryDivider(start = 20.dp)
-                MusicSectionTitle(stringResource(R.string.home_quick_recent_added))
-            }
-            items((recent.size + 1) / 2, key = { "recent_row_$it" }, contentType = { "recent_albums" }) { row ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    repeat(2) { column ->
-                        val track = recent.getOrNull(row * 2 + column)
-                        if (track != null) {
-                            val name = track.album ?: defaultAlbum
-                            LibraryAlbumTile(name, track, Modifier.weight(1f)) {
-                                LibraryObject.setTargetAlbumName(name)
-                                navController.toUI(UI.AlbumInfo)
+    }
+    val summary by OfflineDownloadManager.summary.collectAsState()
+    val songsLabel = stringResource(R.string.page_library_songs)
+    val favLabel = stringResource(R.string.page_library_playlists_fav_title)
+    val recentAddedLabel = stringResource(R.string.home_quick_recent_added)
+    val downloadsBadge = if (summary.activeCount > 0) "${summary.activeCount} 首下载中" else null
+
+    Title(
+        title = stringResource(R.string.page_library_title),
+        rightBarIcon = {
+            LibraryEditActions(isEditing, onStartEditing, onReset, onDone)
+        }
+    ) {
+        item("Library") {
+            UnifiedLibraryCategoryList(
+                compact = false,
+                isEditing = isEditing,
+                items = editorDraft,
+                downloadsBadge = downloadsBadge,
+                onCategoryClick = { category ->
+                    when (category) {
+                        LibraryCategory.PLAYLISTS -> navController.toUI(UI.PlayLists)
+                        LibraryCategory.ARTISTS -> navController.toUI(UI.LocalArtists)
+                        LibraryCategory.ALBUMS -> navController.toUI(UI.LocalAlbums)
+                        LibraryCategory.SONGS -> {
+                            LibraryObject.setTargetListWithTitle(songsLabel, library, LibraryListKind.SONGS)
+                            navController.toUI(UI.NormalMusic)
+                        }
+                        LibraryCategory.GENRES -> navController.toUI(UI.LocalGenres)
+                        LibraryCategory.DECADES -> navController.toUI(UI.LocalDecades)
+                        LibraryCategory.FOLDERS -> navController.toUI(UI.LocalFolders)
+                        LibraryCategory.COMPOSERS -> navController.toUI(UI.LocalComposers)
+                        LibraryCategory.DOWNLOADS -> navController.toUI(UI.Downloads)
+                        LibraryCategory.FAVORITES -> {
+                            LibraryObject.setTargetListWithTitle(favLabel, emptyList(), LibraryListKind.PLAYLIST)
+                            navController.toUI(UI.NormalMusic)
+                        }
+                        LibraryCategory.RECENT_ADDED -> scope.launch {
+                            val tracks = withContext(Dispatchers.Default) {
+                                MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
                             }
-                        } else Spacer(Modifier.weight(1f))
+                            LibraryObject.setTargetListWithTitle(recentAddedLabel, tracks, LibraryListKind.RECENT_ADDED)
+                            navController.toUI(UI.NormalMusic)
+                        }
+                    }
+                },
+                onCommit = onCommit
+            )
+        }
+        if (recent.isNotEmpty() && library.isNotEmpty()) {
+            item("recent_albums_section") {
+                AnimatedVisibility(
+                    visible = !isEditing,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(140))
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        LibraryDivider(start = 20.dp)
+                        MusicSectionTitle(stringResource(R.string.home_quick_recent_added))
+                        val rows = (recent.size + 1) / 2
+                        for (row in 0 until rows) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                repeat(2) { column ->
+                                    val track = recent.getOrNull(row * 2 + column)
+                                    if (track != null) {
+                                        val name = track.album ?: defaultAlbum
+                                        LibraryAlbumTile(name, track, Modifier.weight(1f)) {
+                                            LibraryObject.setTargetAlbumName(name)
+                                            navController.toUI(UI.AlbumInfo)
+                                        }
+                                    } else Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -220,9 +386,30 @@ private fun LibraryPortrait(navController: NavController) {
 private fun LibraryLandscape(
     navController: NavController,
     stack: SnapshotStateList<LibraryPane>,
-    isActive: Boolean
+    isActive: Boolean,
+    isEditing: Boolean,
+    editorDraft: SnapshotStateList<LibraryCategoryItem>,
+    onStartEditing: () -> Unit,
+    onCommit: () -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit
 ) {
-    val downloadsTitle = stringResource(id = R.string.page_library_downloads)
+    val scope = rememberCoroutineScope()
+    val favLabel = stringResource(R.string.page_library_playlists_fav_title)
+    val recentAddedLabel = stringResource(R.string.home_quick_recent_added)
+    val orderCsv = SettingsLibrary.LibraryCategoryOrder
+    val hiddenCsv = SettingsLibrary.LibraryCategoryHidden
+    LaunchedEffect(orderCsv, hiddenCsv, isEditing) {
+        if (!isEditing) {
+            val latest = resolveLibraryCategories(orderCsv, hiddenCsv)
+            if (editorDraft.toList() != latest) {
+                editorDraft.clear()
+                editorDraft.addAll(latest)
+            }
+        }
+    }
+    val downloadSummary by OfflineDownloadManager.summary.collectAsState()
+    val downloadsBadge = if (downloadSummary.activeCount > 0) "${downloadSummary.activeCount} 首下载中" else null
 
     // 其他入口可能在分栏隐藏时切换全局歌单，不把新歌单挂到旧的详情下。
     val detail = stack.last()
@@ -269,55 +456,62 @@ private fun LibraryLandscape(
                 .fillMaxHeight()
         ) {
             Title(
-                title = stringResource(id = R.string.page_library_title)
+                title = stringResource(id = R.string.page_library_title),
+                rightBarIcon = {
+                    LibraryEditActions(isEditing, onStartEditing, onReset, onDone)
+                }
             ) {
                 item("library_menu") {
                     Column(Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(6.dp))
                         // 与设置左列同款：圆角矩形分组卡内的菜单行（默认白底容器）
                         RoundColumn {
-                            SmallLabelItem(
-                                icon = painterResource(id = R.drawable.ic_library_link_icon_playlists),
-                                label = stringResource(id = R.string.page_library_playlists),
-                                selected = detail.matches(LibraryPane.Playlists)
-                            ) { select(LibraryPane.Playlists) }
-
-                            MenuRowDivider()
-
-                            SmallLabelItem(
-                                icon = painterResource(id = R.drawable.ic_library_link_icon_artists),
-                                label = stringResource(id = R.string.page_library_artists),
-                                selected = detail.matches(LibraryPane.Artists)
-                            ) { select(LibraryPane.Artists) }
-
-                            MenuRowDivider()
-
-                            SmallLabelItem(
-                                icon = painterResource(id = R.drawable.ic_library_link_icon_album),
-                                label = stringResource(id = R.string.page_library_albums),
-                                selected = detail.matches(LibraryPane.Albums)
-                            ) { select(LibraryPane.Albums) }
-
-                            MenuRowDivider()
-
-                            SmallLabelItem(
-                                icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
-                                label = stringResource(id = R.string.page_library_songs),
-                                selected = detail.matches(LibraryPane.Songs)
-                            ) { select(LibraryPane.Songs) }
-
-                            MenuRowDivider()
-
-                            val downloadSummary by OfflineDownloadManager.summary.collectAsState()
-                            val badgeText = if (downloadSummary.activeCount > 0) {
-                                "${downloadSummary.activeCount} 首下载中"
-                            } else null
-                            SmallLabelItem(
-                                icon = painterResource(id = R.drawable.ic_library_link_icon_downloads),
-                                label = downloadsTitle,
-                                selected = detail.matches(LibraryPane.Downloads),
-                                trailingText = badgeText
-                            ) { select(LibraryPane.Downloads) }
+                            val selectedCategory = when {
+                                detail.matches(LibraryPane.Playlists) && !(detail is LibraryPane.PlaylistSongs && detail.id == null) -> LibraryCategory.PLAYLISTS
+                                detail.matches(LibraryPane.Artists) -> LibraryCategory.ARTISTS
+                                detail.matches(LibraryPane.Albums) -> LibraryCategory.ALBUMS
+                                detail.matches(LibraryPane.Songs) -> LibraryCategory.SONGS
+                                detail.matches(LibraryPane.Genres) -> LibraryCategory.GENRES
+                                detail.matches(LibraryPane.Decades) -> LibraryCategory.DECADES
+                                detail.matches(LibraryPane.Folders) -> LibraryCategory.FOLDERS
+                                detail.matches(LibraryPane.Composers) -> LibraryCategory.COMPOSERS
+                                detail.matches(LibraryPane.Downloads) -> LibraryCategory.DOWNLOADS
+                                detail is LibraryPane.PlaylistSongs && detail.id == null -> LibraryCategory.FAVORITES
+                                detail is LibraryPane.CategorySongs && detail.title == recentAddedLabel -> LibraryCategory.RECENT_ADDED
+                                else -> null
+                            }
+                            UnifiedLibraryCategoryList(
+                                compact = true,
+                                isEditing = isEditing,
+                                items = editorDraft,
+                                selectedCategory = selectedCategory,
+                                downloadsBadge = downloadsBadge,
+                                onCategoryClick = { category ->
+                                    when (category) {
+                                        LibraryCategory.PLAYLISTS -> select(LibraryPane.Playlists)
+                                        LibraryCategory.ARTISTS -> select(LibraryPane.Artists)
+                                        LibraryCategory.ALBUMS -> select(LibraryPane.Albums)
+                                        LibraryCategory.SONGS -> select(LibraryPane.Songs)
+                                        LibraryCategory.GENRES -> select(LibraryPane.Genres)
+                                        LibraryCategory.DECADES -> select(LibraryPane.Decades)
+                                        LibraryCategory.FOLDERS -> select(LibraryPane.Folders)
+                                        LibraryCategory.COMPOSERS -> select(LibraryPane.Composers)
+                                        LibraryCategory.DOWNLOADS -> select(LibraryPane.Downloads)
+                                        LibraryCategory.FAVORITES -> {
+                                            LibraryObject.setTargetListWithTitle(favLabel, emptyList(), LibraryListKind.PLAYLIST)
+                                            select(LibraryPane.PlaylistSongs(favLabel, null))
+                                        }
+                                        LibraryCategory.RECENT_ADDED -> scope.launch {
+                                            val tracks = withContext(Dispatchers.Default) {
+                                                MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
+                                            }
+                                            LibraryObject.setTargetListWithTitle(recentAddedLabel, tracks, LibraryListKind.RECENT_ADDED)
+                                            select(LibraryPane.CategorySongs(recentAddedLabel))
+                                        }
+                                    }
+                                },
+                                onCommit = onCommit
+                            )
                         }
                     }
                 }
@@ -362,10 +556,32 @@ private fun LibraryLandscape(
                         }
                     )
                     LibraryPane.Songs -> NormalMusic(navController, allSongs = true)
+                    LibraryPane.Genres -> LocalGenres(
+                        navController,
+                        onOpenCategorySongs = { name -> pushDetail(LibraryPane.CategorySongs(name)) }
+                    )
+                    LibraryPane.Decades -> LocalDecades(
+                        navController,
+                        onOpenCategorySongs = { name -> pushDetail(LibraryPane.CategorySongs(name)) }
+                    )
+                    LibraryPane.Folders -> LocalFolders(
+                        navController,
+                        onOpenFolder = { name -> pushDetail(LibraryPane.CategorySongs(name)) }
+                    )
+                    LibraryPane.Composers -> LocalComposers(
+                        navController,
+                        onOpenCategorySongs = { name -> pushDetail(LibraryPane.CategorySongs(name)) }
+                    )
                     LibraryPane.Downloads -> DownloadsPage(navController)
                     is LibraryPane.PlaylistSongs -> NormalMusic(
                         navController,
                         onBack = popWithDirection,
+                        animatedContentScope = this,
+                        isActive = isActive
+                    )
+                    is LibraryPane.CategorySongs -> NormalMusic(
+                        navController,
+                        onBack = if (stack.size > 1) popWithDirection else null,
                         animatedContentScope = this,
                         isActive = isActive
                     )
@@ -414,6 +630,10 @@ private fun LibraryPane.matches(section: LibraryPane): Boolean = when (section) 
     LibraryPane.Artists -> this is LibraryPane.Artists || this is LibraryPane.Artist
     LibraryPane.Albums -> this is LibraryPane.Albums || this is LibraryPane.Album
     LibraryPane.Songs -> this is LibraryPane.Songs
+    LibraryPane.Genres -> this is LibraryPane.Genres
+    LibraryPane.Decades -> this is LibraryPane.Decades
+    LibraryPane.Folders -> this is LibraryPane.Folders
+    LibraryPane.Composers -> this is LibraryPane.Composers
     LibraryPane.Downloads -> this is LibraryPane.Downloads
     else -> false
 }

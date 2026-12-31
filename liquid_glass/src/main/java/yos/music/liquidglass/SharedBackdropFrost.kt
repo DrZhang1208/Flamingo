@@ -41,7 +41,7 @@ internal class SharedBackdropFrost(
         val full = source.sourceSize
         // Keep a stable bottom band during expansion, including the filter halo.
         // Use a local capture above it, e.g. in landscape or during a long drag.
-        val origin = (full.height - (265f * scope.density).toInt()).coerceAtLeast(0) / div * div
+        val origin = (full.height - (380f * scope.density).toInt()).coerceAtLeast(0) / div * div
         if (origin > 0 && -transform.offsetY / transform.invScaleY < origin + 3f * px) return null
         if (version == source.sourceDrawVersion && blurPx == px && bakedOpacity == opacity && size == full) return this
 

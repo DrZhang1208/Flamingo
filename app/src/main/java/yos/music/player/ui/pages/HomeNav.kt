@@ -29,18 +29,18 @@ import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.TabTransitionMode
 import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.UI
+import yos.music.player.ui.toUI
 import yos.music.player.ui.pages.library.Library
-import yos.music.player.ui.pages.library.playlists.PlayLists
 import yos.music.player.ui.widgets.basic.YosWrapper
 import kotlin.math.roundToInt
 
 /**
  * Single source of truth for top-level tab ordering and route-to-tab highlighting:
- * 0 = 主页, 1 = 歌单, 2 = 资料库, 3 = 我的.
+ * 0 = 主页, 1 = 广播, 2 = 资料库, 3 = 我的.
  */
 internal object MainTabIndex {
     const val HOME = 0
-    const val PLAYLISTS = 1
+    const val RADIO = 1
     const val LIBRARY = 2
     const val MINE = 3
     const val COUNT = 4
@@ -155,12 +155,12 @@ internal object MainTabIndex {
     fun pageIndexForLabel(
         label: String,
         homeLabel: String,
-        playlistsLabel: String,
+        radioLabel: String,
         libraryLabel: String,
         mineLabel: String
     ): Int = when (label) {
         homeLabel -> HOME
-        playlistsLabel -> PLAYLISTS
+        radioLabel -> RADIO
         libraryLabel -> LIBRARY
         mineLabel -> MINE
         else -> HOME
@@ -169,11 +169,11 @@ internal object MainTabIndex {
     fun labelForPageIndex(
         pageIndex: Int,
         homeLabel: String,
-        playlistsLabel: String,
+        radioLabel: String,
         libraryLabel: String,
         mineLabel: String
     ): String = when (pageIndex) {
-        PLAYLISTS -> playlistsLabel
+        RADIO -> radioLabel
         LIBRARY -> libraryLabel
         MINE -> mineLabel
         else -> homeLabel
@@ -184,16 +184,16 @@ internal object MainTabIndex {
         pagerTargetPage: Int,
         settingsRoutes: Set<String>,
         homeLabel: String,
-        playlistsLabel: String,
+        radioLabel: String,
         libraryLabel: String,
         mineLabel: String
     ): String = when {
         route in settingsRoutes || route.startsWith("RemoteFolderPicker") -> mineLabel
-        route == UI.PlayLists -> playlistsLabel
+        route == UI.PlayLists -> libraryLabel
         else -> labelForPageIndex(
             pageIndex = pagerTargetPage,
             homeLabel = homeLabel,
-            playlistsLabel = playlistsLabel,
+            radioLabel = radioLabel,
             libraryLabel = libraryLabel,
             mineLabel = mineLabel
         )
@@ -252,7 +252,7 @@ fun HomeNav(
     YosWrapper {
         val context = LocalContext.current
         val home = context.getString(R.string.page_home_title)
-        val playlists = context.getString(R.string.page_playlists_tab_title)
+        val radio = context.getString(R.string.page_radio_title)
         val library = context.getString(R.string.page_library_title)
         val mine = context.getString(R.string.page_mine_title)
 
@@ -285,7 +285,7 @@ fun HomeNav(
                     MainTabIndex.labelForPageIndex(
                         pageIndex = tabState.currentPage,
                         homeLabel = home,
-                        playlistsLabel = playlists,
+                        radioLabel = radio,
                         libraryLabel = library,
                         mineLabel = mine
                     )
@@ -343,17 +343,14 @@ fun HomeNav(
                         ) {
                             when (page) {
                                 MainTabIndex.HOME -> Home(navController)
-                                MainTabIndex.PLAYLISTS -> PlayLists(
-                                    navController = navController,
-                                    title = stringResource(id = R.string.page_playlists_tab_title)
-                                )
+                                MainTabIndex.RADIO -> RadioPage(navController)
                                 MainTabIndex.LIBRARY -> Library(
                                     navController, isActive = tabState.currentPage == MainTabIndex.LIBRARY
                                 )
                                 MainTabIndex.MINE -> Mine(
                                     navController = navController,
                                     onOpenPlaylistsTab = {
-                                        tabState.animateTo(MainTabIndex.PLAYLISTS)
+                                        navController.toUI(UI.PlayLists)
                                     }
                                 )
                             }

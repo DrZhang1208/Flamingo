@@ -1,8 +1,12 @@
 package yos.music.player.ui.widgets.basic
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseInCirc
 import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -38,42 +44,67 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import yos.music.player.ui.rememberTransitionGridState
 import yos.music.player.ui.rememberTransitionListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import yos.music.player.dockEase
+import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.cormor.overscroll.core.OverscrollController
 import com.cormor.overscroll.core.overScrollVertical
@@ -85,8 +116,12 @@ import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 import yos.music.liquidglass.LiquidGlassBackdropState
+import yos.music.liquidglass.LiquidGlassBox
 import yos.music.liquidglass.LiquidGlassIconButton
 import yos.music.liquidglass.LiquidGlassRenderMode
+import yos.music.liquidglass.LiquidGlassShadow
+import yos.music.liquidglass.LiquidGlassStyle
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.liquidglass.liquidGlassProgressiveBlur
 import yos.music.liquidglass.liquidGlassSource
 import yos.music.liquidglass.rememberLiquidGlassBackdropState
@@ -107,6 +142,18 @@ val LocalPageContainerColor = compositionLocalOf { Color.Unspecified }
 
 private val LocalTitleGlassBackdrop = compositionLocalOf<LiquidGlassBackdropState?> { null }
 
+@Stable
+data class TitleSearchConfig(
+    val query: String,
+    val onQueryChange: (String) -> Unit,
+    val placeholder: String = "搜索"
+)
+
+private class TitleSearchAnchors(
+    var barRightPx: Float = 0f,
+    var searchBtnRightPx: Float = 0f
+)
+
 @Composable
 fun Title(
     title: String,
@@ -115,6 +162,7 @@ fun Title(
     rightIcon: ImageVector? = null,
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
+    searchConfig: TitleSearchConfig? = null,
     bottomPadding: Dp = 134.dp,
     showLargeTitle: Boolean = true,
     state: LazyListState = rememberTransitionListState(),
@@ -128,6 +176,7 @@ fun Title(
         rightIcon = rightIcon,
         onRightIcon = onRightIcon,
         rightBarIcon = rightBarIcon,
+        searchConfig = searchConfig,
         state = state,
         overscrollController = overscrollController ?: rememberOverscrollController(),
         bottomPadding = bottomPadding,
@@ -143,6 +192,7 @@ fun TitleWithLazyVerticalGrid(
     rightIcon: ImageVector? = null,
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
+    searchConfig: TitleSearchConfig? = null,
     columns: () -> Int = { 2 },
     state: LazyGridState = rememberTransitionGridState(),
     content: LazyGridScope.() -> Unit
@@ -154,6 +204,7 @@ fun TitleWithLazyVerticalGrid(
         rightIcon = rightIcon,
         onRightIcon = onRightIcon,
         rightBarIcon = rightBarIcon,
+        searchConfig = searchConfig,
         columns = columns,
         state = state,
         showLargeTitle = !isLandscape(),
@@ -168,6 +219,7 @@ private fun BaseTitleGrid(
     rightIcon: ImageVector? = null,
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
+    searchConfig: TitleSearchConfig? = null,
     columns: () -> Int = { 2 },
     state: LazyGridState,
     showLargeTitle: Boolean = true,
@@ -195,6 +247,16 @@ private fun BaseTitleGrid(
     }
 
     val glassMode = SettingsLibrary.liquidGlassRenderMode
+    // At scroll=0, nothing sits under the top bar buttons (only solid pageContainerColor).
+    // Skipping the nested offscreen liquidGlassSource capture and per-button AGSL shaders
+    // until scrolled avoids double-drawing the entire LazyVerticalGrid and running 3-4
+    // multi-pass blur/refraction pipelines on every frame of the route slide transition.
+    val needsLiveTopGlass by remember(state, glassMode) {
+        derivedStateOf {
+            glassMode.isLiquidGlass &&
+                (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0)
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -202,15 +264,17 @@ private fun BaseTitleGrid(
             .clipToBounds()
     ) {
         val hazeState = remember(title) { HazeState() }
-        val contentBackdropState = rememberLiquidGlassBackdropState()
-        val barBackdropState = rememberLiquidGlassBackdropState()
+        val contentBackdropState = rememberLiquidGlassBackdropState(
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        )
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val topCaptureHeight = statusBarTop + 128.dp
         val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
         val overscrollController = rememberOverscrollController()
         TitleBackdropStage(
             isLiquidGlass = glassMode.isLiquidGlass,
             contentBackdropState = contentBackdropState,
-            barBackdropState = barBackdropState,
             blurProgress = blurProgress,
             pageContainerColor = pageContainerColor
         ) {
@@ -220,7 +284,13 @@ private fun BaseTitleGrid(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
-                        .titleContentSource(glassMode.isLiquidGlass, contentBackdropState, pageContainerColor)
+                        .titleContentSource(
+                            glass = glassMode.isLiquidGlass,
+                            captureEnabled = needsLiveTopGlass,
+                            state = contentBackdropState,
+                            color = pageContainerColor,
+                            maxCaptureHeight = topCaptureHeight
+                        )
                         // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
                         // 非详情页不加，避免影响横向滚动区块的全宽）
                         .then(
@@ -237,7 +307,7 @@ private fun BaseTitleGrid(
                     contentPadding = PaddingValues(
                         start = 20.dp,
                         end = 20.dp + LocalLandscapeEndInset.current,
-                        top = titleTopInset(showLargeTitle, onBack != null || rightIcon != null || rightBarIcon != null)
+                        top = titleTopInset(showLargeTitle, onBack != null || rightIcon != null || rightBarIcon != null || searchConfig != null)
                     )
                 ) {
                     if (showLargeTitle) {
@@ -263,17 +333,19 @@ private fun BaseTitleGrid(
             }
         }
 
-        CompositionLocalProvider(LocalTitleGlassBackdrop provides barBackdropState) {
+        val activeBarBackdrop = if (needsLiveTopGlass) contentBackdropState else null
+        CompositionLocalProvider(LocalTitleGlassBackdrop provides activeBarBackdrop) {
             TitleBar(
                 title = title,
                 onBack = if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
                     yos.music.player.ui.theme.LocalSettingsPaneBack.current else onBack,
                 largeTitleAlpha = alpha,
                 hazeState = hazeState,
-                glassBackdropState = barBackdropState,
+                glassBackdropState = activeBarBackdrop,
                 rightBarIcon = rightBarIcon,
                 rightIcon = rightIcon,
-                onRightIcon = onRightIcon
+                onRightIcon = onRightIcon,
+                searchConfig = searchConfig
             )
         }
     }
@@ -287,6 +359,7 @@ private fun BaseTitleList(
     rightIcon: ImageVector? = null,
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
+    searchConfig: TitleSearchConfig? = null,
     bottomPadding: Dp = 134.dp,
     showLargeTitle: Boolean = true,
     state: LazyListState,
@@ -315,6 +388,12 @@ private fun BaseTitleList(
     }
 
     val glassMode = SettingsLibrary.liquidGlassRenderMode
+    val needsLiveTopGlass by remember(state, glassMode) {
+        derivedStateOf {
+            glassMode.isLiquidGlass &&
+                (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0)
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -322,14 +401,16 @@ private fun BaseTitleList(
             .clipToBounds()
     ) {
         val hazeState = remember(title) { HazeState() }
-        val contentBackdropState = rememberLiquidGlassBackdropState()
-        val barBackdropState = rememberLiquidGlassBackdropState()
+        val contentBackdropState = rememberLiquidGlassBackdropState(
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        )
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val topCaptureHeight = statusBarTop + 128.dp
         val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
         TitleBackdropStage(
             isLiquidGlass = glassMode.isLiquidGlass,
             contentBackdropState = contentBackdropState,
-            barBackdropState = barBackdropState,
             blurProgress = blurProgress,
             pageContainerColor = pageContainerColor
         ) {
@@ -339,7 +420,13 @@ private fun BaseTitleList(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
-                        .titleContentSource(glassMode.isLiquidGlass, contentBackdropState, pageContainerColor)
+                        .titleContentSource(
+                            glass = glassMode.isLiquidGlass,
+                            captureEnabled = needsLiveTopGlass,
+                            state = contentBackdropState,
+                            color = pageContainerColor,
+                            maxCaptureHeight = topCaptureHeight
+                        )
                         // 设置右栏详情页：列表整体右边距（顶栏背景仍全宽；
                         // 非详情页不加，避免影响横向滚动区块的全宽）
                         .then(
@@ -350,7 +437,7 @@ private fun BaseTitleList(
                         .then(if (useLegacyHaze) Modifier.haze(hazeState) else Modifier)
                         .overScrollVertical(controller = overscrollController),
                     flingBehavior = rememberOverscrollFlingBehavior(controller = overscrollController) { state },
-                    contentPadding = PaddingValues(top = titleTopInset(showLargeTitle, onBack != null || rightIcon != null || rightBarIcon != null))
+                    contentPadding = PaddingValues(top = titleTopInset(showLargeTitle, onBack != null || rightIcon != null || rightBarIcon != null || searchConfig != null))
                 ) {
                     if (showLargeTitle) {
                         item("title") {
@@ -375,17 +462,19 @@ private fun BaseTitleList(
             }
         }
 
-        CompositionLocalProvider(LocalTitleGlassBackdrop provides barBackdropState) {
+        val activeBarBackdrop = if (needsLiveTopGlass) contentBackdropState else null
+        CompositionLocalProvider(LocalTitleGlassBackdrop provides activeBarBackdrop) {
             TitleBar(
                 title = title,
                 onBack = if (yos.music.player.ui.theme.LocalSettingsDetailPane.current)
                     yos.music.player.ui.theme.LocalSettingsPaneBack.current else onBack,
                 largeTitleAlpha = alpha,
                 hazeState = hazeState,
-                glassBackdropState = barBackdropState,
+                glassBackdropState = activeBarBackdrop,
                 rightBarIcon = rightBarIcon,
                 rightIcon = rightIcon,
-                onRightIcon = onRightIcon
+                onRightIcon = onRightIcon,
+                searchConfig = searchConfig
             )
         }
     }
@@ -507,12 +596,14 @@ private fun Modifier.titlePageBackground(glass: Boolean, color: Color): Modifier
 
 private fun Modifier.titleContentSource(
     glass: Boolean,
+    captureEnabled: Boolean,
     state: LiquidGlassBackdropState,
-    color: Color
+    color: Color,
+    maxCaptureHeight: Dp = Dp.Unspecified
 ): Modifier = when {
     !glass -> this
-    color.alpha == 1f -> liquidGlassSource(state).background(color)
-    else -> liquidGlassSource(state, backgroundColor = color)
+    color.alpha == 1f -> liquidGlassSource(state, enabled = captureEnabled, maxCaptureHeight = maxCaptureHeight).background(color)
+    else -> liquidGlassSource(state, enabled = captureEnabled, backgroundColor = color, maxCaptureHeight = maxCaptureHeight)
 }
 
 // Soft, continuous progressive blur tuning for the floating top bar:
@@ -535,7 +626,6 @@ private const val TitleProgressiveBlurVeilAlphaDark = 0.48f
 private fun TitleBackdropStage(
     isLiquidGlass: Boolean,
     contentBackdropState: LiquidGlassBackdropState,
-    barBackdropState: LiquidGlassBackdropState,
     blurProgress: State<Float>,
     pageContainerColor: Color,
     content: @Composable () -> Unit
@@ -546,14 +636,7 @@ private fun TitleBackdropStage(
     }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val isDark = isFlamingoInDarkMode()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .liquidGlassSource(
-                state = barBackdropState,
-                backgroundColor = if (pageContainerColor.alpha == 1f) Color.Unspecified else pageContainerColor
-            )
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         content()
         TitleProgressiveBlurOverlay(
             blurProgress = blurProgress,
@@ -585,14 +668,18 @@ private fun TitleProgressiveBlurOverlay(
         modifier = modifier
             .fillMaxWidth()
             .height(statusBarTop + TitleProgressiveBlurExtraHeight)
-            .clipToBounds()
+            .graphicsLayer {
+                clip = true
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                alpha = blurProgress.value
+            }
             .liquidGlassProgressiveBlur(
                 backdrop = glassBackdropState,
                 veilColor = pageContainerColor,
                 maxBlurDp = TitleProgressiveBlurMaxDp,
                 veilMaxAlpha = if (isDark) TitleProgressiveBlurVeilAlphaDark else TitleProgressiveBlurVeilAlphaLight,
                 curveExponent = TitleProgressiveBlurCurveExponent,
-                progressProvider = { blurProgress.value }
+                progress = 1f
             )
     )
 }
@@ -605,6 +692,7 @@ private fun TitleBar(
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     rightIcon: ImageVector? = null,
     onRightIcon: (() -> Unit)? = null,
+    searchConfig: TitleSearchConfig? = null,
     largeTitleAlpha: State<Float>,
     hazeState: HazeState,
     glassBackdropState: LiquidGlassBackdropState? = null
@@ -618,6 +706,37 @@ private fun TitleBar(
     val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
     val buttonGlyphTint = Color(0xFF141416) withNight Color.White
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    val density = LocalDensity.current
+    var searchExpanded by rememberSaveable(title) { mutableStateOf(false) }
+    val searchAnchors = remember { TitleSearchAnchors() }
+
+    LaunchedEffect(searchConfig?.query) {
+        if (searchConfig != null && searchConfig.query.isNotEmpty() && !searchExpanded) {
+            searchExpanded = true
+        }
+    }
+
+    val closeSearch: () -> Unit = {
+        searchConfig?.onQueryChange?.invoke("")
+        keyboardController?.hide()
+        searchExpanded = false
+    }
+    BackHandler(enabled = searchConfig != null && searchExpanded, onBack = closeSearch)
+
+    val expandProgress by animateFloatAsState(
+        targetValue = if (searchConfig != null && searchExpanded) 1f else 0f,
+        animationSpec = if (searchExpanded) {
+            tween(durationMillis = 300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+        } else {
+            tween(durationMillis = 230, easing = FastOutSlowInEasing)
+        },
+        label = "TitleSearchExpand"
+    )
+    val searchActive = searchConfig != null && (searchExpanded || expandProgress > 0.001f)
+    val normalAlpha = (1f - expandProgress * 2.4f).coerceIn(0f, 1f)
+    TrackTransition { expandProgress > 0.001f && expandProgress < 0.999f }
 
     Box(
         modifier = Modifier.fillMaxWidth()
@@ -652,65 +771,285 @@ private fun TitleBar(
         Column(
             Modifier.fillMaxWidth()
         ) {
-            Layout(
-                modifier = Modifier.fillMaxWidth().padding(
-                    start = 16.dp, top = statusBarTop + 5.dp, end = 12.dp + LocalLandscapeEndInset.current
-                ).height(48.dp),
-                content = {
-                    Box {
-                        if (onBack != null) {
-                            val back = stringResource(R.string.navigation_back)
-                            if (glassMode.isLiquidGlass) {
-                                LiquidGlassIconButton(
-                                    onClick = onBack, backdrop = glassBackdropState, isDark = isDark,
-                                    size = 44.dp, surfaceContainer = surfaceContainer
-                                ) {
-                                    Icon(painterResource(R.drawable.ic_back), back, Modifier.size(18.dp), tint = buttonGlyphTint)
-                                }
-                            } else {
-                                Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack),
-                                    contentAlignment = Alignment.Center) {
-                                    Icon(painterResource(R.drawable.ic_back), back, Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.primary)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = statusBarTop + 5.dp, end = 12.dp + LocalLandscapeEndInset.current)
+                    .height(48.dp)
+                    .then(
+                        if (searchConfig != null) {
+                            Modifier.onGloballyPositioned { coords ->
+                                searchAnchors.barRightPx = coords.positionInRoot().x + coords.size.width
+                            }
+                        } else Modifier
+                    )
+            ) {
+                Layout(
+                    modifier = Modifier.fillMaxSize(),
+                    content = {
+                        Box {
+                            if (onBack != null && normalAlpha > 0.01f) {
+                                val back = stringResource(R.string.navigation_back)
+                                if (glassMode.isLiquidGlass) {
+                                    LiquidGlassIconButton(
+                                        onClick = onBack,
+                                        backdrop = glassBackdropState,
+                                        isDark = isDark,
+                                        size = 44.dp,
+                                        surfaceContainer = surfaceContainer,
+                                        enabled = !searchExpanded,
+                                        shadowsOverride = if (searchActive) emptyList() else null,
+                                        modifier = Modifier.graphicsLayer {
+                                            val s = 0.72f + 0.28f * normalAlpha
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_back),
+                                            back,
+                                            Modifier.size(18.dp).graphicsLayer { alpha = normalAlpha },
+                                            tint = buttonGlyphTint
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        Modifier.size(44.dp).clip(CircleShape)
+                                            .graphicsLayer {
+                                                val s = 0.72f + 0.28f * normalAlpha
+                                                scaleX = s
+                                                scaleY = s
+                                                alpha = normalAlpha
+                                            }
+                                            .clickable(enabled = !searchExpanded, onClick = onBack),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_back), back, Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                             }
                         }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (rightBarIcon != null) rightBarIcon()
-                        else if (rightIcon != null && (glassMode.isLiquidGlass || showSmallTitle)) {
-                            TitleBarIcon(icon = rightIcon, onBack = onRightIcon)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!searchActive) {
+                                if (searchConfig != null) {
+                                    TitleBarIcon(
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            searchAnchors.searchBtnRightPx = coords.positionInRoot().x + coords.size.width
+                                        },
+                                        icon = Icons.Rounded.Search
+                                    ) {
+                                        if (!searchExpanded) searchExpanded = true
+                                    }
+                                    if (rightBarIcon != null || rightIcon != null) {
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                }
+                                if (rightBarIcon != null) rightBarIcon()
+                                else if (rightIcon != null && (glassMode.isLiquidGlass || showSmallTitle)) {
+                                    TitleBarIcon(icon = rightIcon, onBack = onRightIcon)
+                                }
+                            }
+                        }
+                        Box {
+                            if (showSmallTitle) Text(
+                                text = title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { heading() }.graphicsLayer {
+                                    val fraction = dockEase(1f - largeTitleAlpha.value * 2f)
+                                    alpha = fraction * normalAlpha
+                                    translationY = (1f - fraction) * 7.dp.toPx()
+                                }
+                            )
                         }
                     }
-                    Box {
-                        if (showSmallTitle) Text(
-                            text = title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() }.graphicsLayer {
-                                val fraction = dockEase(1f - largeTitleAlpha.value * 2f)
-                                alpha = fraction
-                                translationY = (1f - fraction) * 7.dp.toPx()
-                            }
-                        )
+                ) { children, constraints ->
+                    // Centre when possible, then shift only as far as needed to clear
+                    // the measured controls. Long names never scroll under a button.
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val back = children[0].measure(loose)
+                    val actions = children[1].measure(loose.copy(maxWidth = (loose.maxWidth - back.width).coerceAtLeast(0)))
+                    val start = back.width + 8.dp.roundToPx()
+                    val end = loose.maxWidth - actions.width - 8.dp.roundToPx()
+                    val titleView = children[2].measure(loose.copy(maxWidth = (end - start).coerceAtLeast(0)))
+                    val width = constraints.maxWidth
+                    val height = constraints.maxHeight
+                    layout(width, height) {
+                        val centerX = (width - titleView.width) / 2 - 2.dp.roundToPx()
+                        val x = centerX.coerceIn(start, maxOf(start, end - titleView.width))
+                        back.placeRelative(0, (height - back.height) / 2)
+                        actions.placeRelative(width - actions.width, (height - actions.height) / 2)
+                        titleView.placeRelative(x, (height - titleView.height) / 2)
                     }
                 }
-            ) { children, constraints ->
-                // Centre when possible, then shift only as far as needed to clear
-                // the measured controls. Long names never scroll under a button.
-                val loose = constraints.copy(minWidth = 0, minHeight = 0)
-                val back = children[0].measure(loose)
-                val actions = children[1].measure(loose.copy(maxWidth = (loose.maxWidth - back.width).coerceAtLeast(0)))
-                val start = back.width + 8.dp.roundToPx()
-                val end = loose.maxWidth - actions.width - 8.dp.roundToPx()
-                val titleView = children[2].measure(loose.copy(maxWidth = (end - start).coerceAtLeast(0)))
-                val width = constraints.maxWidth
-                val height = constraints.maxHeight
-                layout(width, height) {
-                    val centerX = (width - titleView.width) / 2 - 2.dp.roundToPx()
-                    val x = centerX.coerceIn(start, maxOf(start, end - titleView.width))
-                    back.placeRelative(0, (height - back.height) / 2)
-                    actions.placeRelative(width - actions.width, (height - actions.height) / 2)
-                    titleView.placeRelative(x, (height - titleView.height) / 2)
+
+                if (searchActive) {
+                    LaunchedEffect(searchExpanded) {
+                        if (searchExpanded) {
+                            withFrameNanos { }
+                            runCatching { focusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
+                    }
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        val p = expandProgress.coerceIn(0f, 1f)
+                        val closeSlot = 54.dp
+                        val fallbackStartEndPad = if (rightBarIcon != null || rightIcon != null) 54.dp else 4.dp
+                        val maxEndPad = (maxWidth - 44.dp).coerceAtLeast(4.dp)
+                        val measuredEndPad = if (searchAnchors.barRightPx > 0f && searchAnchors.searchBtnRightPx > 0f) {
+                            with(density) { (searchAnchors.barRightPx - searchAnchors.searchBtnRightPx).toDp() }.coerceIn(4.dp, maxEndPad)
+                        } else fallbackStartEndPad
+                        val pillEndPad = lerp(measuredEndPad, closeSlot, p).coerceAtLeast(0.dp)
+                        val maxPillWidth = (maxWidth - closeSlot).coerceAtLeast(44.dp)
+                        val pillWidth = lerp(44.dp, maxPillWidth, p)
+                        val fieldAlpha = ((p - 0.14f) / 0.66f).coerceIn(0f, 1f)
+                        val iconStartPad = lerp(12.dp, 14.dp, p)
+                        val closeIconP = ((p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                        val pillContent: @Composable () -> Unit = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = iconStartPad, end = if (p > 0.25f) 14.dp else 0.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = buttonGlyphTint.copy(alpha = 0.72f + 0.28f * (1f - p)),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (fieldAlpha > 0.01f) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .graphicsLayer { alpha = fieldAlpha },
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (searchConfig.query.isEmpty()) {
+                                            Text(
+                                                text = searchConfig.placeholder,
+                                                fontSize = 15.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = searchConfig.query,
+                                            onValueChange = searchConfig.onQueryChange,
+                                            singleLine = true,
+                                            textStyle = TextStyle(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 15.sp
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(focusRequester)
+                                        )
+                                    }
+                                    if (searchConfig.query.isNotEmpty() && fieldAlpha > 0.2f) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Cancel,
+                                            contentDescription = "清除",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .clickable { searchConfig.onQueryChange("") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (glassMode.isLiquidGlass) {
+                            LiquidGlassBox(
+                                backdrop = glassBackdropState,
+                                style = LiquidGlassStyle.regular(isDark, surfaceContainer),
+                                shape = SmoothPillShape,
+                                shadows = LiquidGlassShadow.barButtonShadows(isDark),
+                                pressGlow = false,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = pillEndPad)
+                                    .width(pillWidth)
+                                    .height(44.dp)
+                            ) {
+                                pillContent()
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = pillEndPad)
+                                    .width(pillWidth)
+                                    .height(44.dp)
+                                    .clip(SmoothPillShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                pillContent()
+                            }
+                        }
+
+                        if (glassMode.isLiquidGlass) {
+                            LiquidGlassIconButton(
+                                onClick = closeSearch,
+                                backdrop = glassBackdropState,
+                                isDark = isDark,
+                                size = 44.dp,
+                                surfaceContainer = surfaceContainer,
+                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭搜索",
+                                    tint = buttonGlyphTint,
+                                    modifier = Modifier.size(20.dp).graphicsLayer {
+                                        alpha = closeIconP
+                                        val s = 0.65f + 0.35f * closeIconP
+                                        scaleX = s
+                                        scaleY = s
+                                        rotationZ = (1f - closeIconP) * -90f
+                                    }
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 4.dp)
+                                    .size(44.dp)
+                                    .background((Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f), shape = CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = closeSearch
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭搜索",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp).graphicsLayer {
+                                        alpha = closeIconP
+                                        val s = 0.65f + 0.35f * closeIconP
+                                        scaleX = s
+                                        scaleY = s
+                                        rotationZ = (1f - closeIconP) * -90f
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

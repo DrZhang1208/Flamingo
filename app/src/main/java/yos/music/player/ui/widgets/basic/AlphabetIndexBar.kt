@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -35,7 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.promeg.pinyinhelper.Pinyin
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
@@ -60,6 +63,67 @@ internal fun <T> buildAlphabetIndexMap(
         if (letter !in map) map[letter] = index
     }
     return map
+}
+
+private data class AlphabetIndexCacheKey(
+    val listIdentity: Int,
+    val size: Int,
+    val salt: Any?
+)
+
+private object AlphabetIndexMapCache {
+    private val lock = Any()
+    private val lru = LinkedHashMap<AlphabetIndexCacheKey, Map<Char, Int>>(8, 0.75f, true)
+
+    fun get(key: AlphabetIndexCacheKey): Map<Char, Int>? = synchronized(lock) { lru[key] }
+
+    fun put(key: AlphabetIndexCacheKey, value: Map<Char, Int>) = synchronized(lock) {
+        lru[key] = value
+        while (lru.size > 8) {
+            val eldest = lru.entries.iterator()
+            if (eldest.hasNext()) {
+                eldest.next()
+                eldest.remove()
+            } else break
+        }
+    }
+}
+
+internal fun <T> prewarmAlphabetIndexMap(
+    items: List<T>,
+    keySalt: Any? = null,
+    labelOf: (T) -> String?
+) {
+    if (items.size < 24) return
+    val key = AlphabetIndexCacheKey(System.identityHashCode(items), items.size, keySalt)
+    if (AlphabetIndexMapCache.get(key) != null) return
+    AlphabetIndexMapCache.put(key, buildAlphabetIndexMap(items, labelOf))
+}
+
+@Composable
+internal fun <T> rememberAlphabetIndexMap(
+    items: List<T>,
+    enabled: Boolean,
+    keySalt: Any? = null,
+    labelOf: (T) -> String?
+): Map<Char, Int> {
+    if (!enabled || items.isEmpty()) return emptyMap()
+    val key = remember(System.identityHashCode(items), items.size, keySalt) {
+        AlphabetIndexCacheKey(System.identityHashCode(items), items.size, keySalt)
+    }
+    val cached = AlphabetIndexMapCache.get(key)
+    val result by produceState(initialValue = cached.orEmpty(), key1 = key) {
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val computed = withContext(Dispatchers.Default) {
+            buildAlphabetIndexMap(items, labelOf)
+        }
+        AlphabetIndexMapCache.put(key, computed)
+        value = computed
+    }
+    return result
 }
 
 @Composable

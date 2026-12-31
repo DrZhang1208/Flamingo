@@ -93,6 +93,7 @@ fun LiquidGlassBox(
     rim: LiquidGlassRim? = null,
     shadows: List<LiquidGlassShadow> = emptyList(),
     pressGlow: Boolean = true,
+    fastTransition: Boolean = false,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -158,7 +159,8 @@ fun LiquidGlassBox(
                 shape = shape,
                 rim = rim,
                 glow = glow,
-                shadows = shadows
+                shadows = shadows,
+                fastTransition = fastTransition
             ),
         contentAlignment = contentAlignment,
         content = content
@@ -418,6 +420,7 @@ fun LiquidGlassDock(
     cornerRadius: Dp = Dp.Unspecified,
     surfaceContainer: Color = Color(0xFF18181A),
     activeColor: Color = if (isDark) Color(0xFFE64366) else Color(0xFFF54047),
+    fastTransition: Boolean = false,
     itemContent: @Composable BoxScope.(index: Int, selected: Boolean) -> Unit
 ) {
     if (itemCount <= 0) return
@@ -592,7 +595,11 @@ fun LiquidGlassDock(
                     translationX = stretchPx
                     transformOrigin = TransformOrigin.Center
                 }
-                .liquidGlassOutsideShadows(shape = dockShape, shadows = dockShadows)
+                .liquidGlassOutsideShadows(
+                    shape = dockShape,
+                    shadows = dockShadows,
+                    allowScaleReuse = fastTransition
+                )
         ) {
             val barWidthPx = with(density) { maxWidth.toPx() }
             val barHeightPx = with(density) { maxHeight.toPx() }
@@ -669,7 +676,8 @@ fun LiquidGlassDock(
                         isDark = isDark,
                         dockCornerRadius = outerCornerDp,
                         lensCornerRadius = innerCornerDp,
-                        baseInnerHeight = baseInnerHeightDp
+                        baseInnerHeight = baseInnerHeightDp,
+                        fastCollapse = fastTransition
                     )
             )
 

@@ -30,7 +30,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import yos.music.player.R
-import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.theme.cachedRoundedCornerShape
 import yos.music.player.ui.widgets.effects.ShadowType
 import yos.music.player.ui.widgets.effects.dropShadow
 
@@ -59,7 +59,7 @@ fun ShadowImage(
     imageQuality: ImageQuality
 ) = YosWrapper {
     val context = LocalContext.current
-    val shape = remember(cornerRadius) { YosRoundedCornerShape(cornerRadius) }
+    val shape = remember(cornerRadius) { cachedRoundedCornerShape(cornerRadius) }
     val url = dataLambda()
     val request = remember(context, url, imageQuality) {
         val cacheKey = url.toString()
@@ -112,12 +112,21 @@ fun ShadowImage(
     )
 }
 
-private fun artworkCacheKey(data: Any?, quality: ImageQuality) = "${data}_${quality.name}"
+internal fun artworkCacheKey(data: Any?, quality: ImageQuality) = "${data}_${quality.name}"
+
+internal fun cachedArtworkThumbnail(
+    context: android.content.Context,
+    uri: Uri,
+    quality: ImageQuality
+): android.graphics.Bitmap? {
+    if (quality == ImageQuality.RAW) return null
+    return context.imageLoader.memoryCache?.get(MemoryCache.Key(artworkCacheKey(uri, quality)))
+        ?.bitmap?.takeUnless { it.isRecycled }
+}
 
 /** Only reuse the exact tile bitmap. A cache miss must not start another image request. */
 internal fun cachedAlbumThumbnail(context: android.content.Context, uri: Uri) =
-    context.imageLoader.memoryCache?.get(MemoryCache.Key(artworkCacheKey(uri, ImageQuality.HIGH)))
-        ?.bitmap?.takeUnless { it.isRecycled }
+    cachedArtworkThumbnail(context, uri, ImageQuality.HIGH)
 
 /** Warm just the requested thumbnail size. Never fetch network or full-size artwork here. */
 internal suspend fun prefetchLibraryThumbnail(context: android.content.Context, uri: Uri, quality: ImageQuality) {
@@ -151,15 +160,13 @@ fun ShadowImageWithCache(
     imageQuality: ImageQuality
 ) = YosWrapper {
     val context = LocalContext.current
-    val shape = remember(cornerRadius) { YosRoundedCornerShape(cornerRadius) }
+    val shape = remember(cornerRadius) { cachedRoundedCornerShape(cornerRadius) }
     val url = dataLambda()
     val cacheKey = remember(url, imageQuality) { artworkCacheKey(url, imageQuality) }
-    // Local thumbnails are prefetched with this exact size and key. A warm row
-    // can paint the bitmap immediately, without a new request or crossfade.
+    // Synchronous memory cache lookup avoids a Coil request and crossfade on warm rows
+    // (including remote covers already decoded once in this session).
     val thumbnail = remember(context, url, imageQuality) {
-        if (imageQuality != ImageQuality.RAW && url is Uri &&
-            (url.scheme == "file" || url.scheme == "content")
-        ) {
+        if (imageQuality != ImageQuality.RAW && url != null) {
             context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap
                 ?.takeUnless { it.isRecycled }
         } else null
@@ -234,7 +241,7 @@ fun ShadowImageWithCache(
                 .placeholderMemoryCacheKey(cacheKey)
                 .memoryCacheKey(cacheKey)
                 .allowHardware(true)
-                .crossfade(true)
+                .crossfade(false)
                 .apply {
                     if (imageQuality != ImageQuality.RAW) {
                         val size = getSizeFromQuality(imageQuality)

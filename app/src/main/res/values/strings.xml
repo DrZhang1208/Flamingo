@@ -9,6 +9,7 @@
     <string name="page_settings_title">Settings</string>
     <string name="page_library_title">Library</string>
     <string name="page_playlists_tab_title">Playlists</string>
+    <string name="page_radio_title">Radio</string>
     <string name="page_mine_title">Mine</string>
     <string name="mine_add_source">Add Source</string>
     <string name="mine_download_cache">Downloads &amp; Cache</string>
@@ -192,7 +193,7 @@
     <string name="playback_output_empty">No audio output devices are available</string>
     <string name="playback_output_unavailable">This device is no longer available</string>
     <string name="playback_output_selected">Current output</string>
-    <string name="listen_stats_title">Listening Stats</string>
+    <string name="listen_stats_title">Replay</string>
     <string name="listen_stats_total">Total Listening Time</string>
     <string name="listen_stats_week">This Week</string>
     <string name="listen_stats_all">All Time</string>
@@ -238,6 +239,7 @@
     <string name="play_count_empty_search">No matching songs.</string>
     <string name="play_count_history_disabled_hint">Listening history is off in Settings; showing saved counts only.</string>
     <string name="mine_stats_title">Stats</string>
+    <string name="home_for_you_title">Made for You</string>
     <string name="home_quick_shuffle">Wander</string>
     <string name="home_quick_favorites">Favorites</string>
     <string name="home_quick_recent_added">Recently Added</string>

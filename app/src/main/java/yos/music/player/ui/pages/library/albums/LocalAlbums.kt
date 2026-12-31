@@ -46,10 +46,10 @@ import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail
-import yos.music.player.ui.widgets.basic.SearchTextField
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.TitleSearchConfig
 import yos.music.player.ui.widgets.basic.TitleWithLazyVerticalGrid
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
@@ -124,6 +124,11 @@ fun LocalAlbums(
                 title = stringResource(id = R.string.page_library_albums), onBack = onBack,
                 columns = { albumColumns },
                 state = listState,
+                searchConfig = TitleSearchConfig(
+                    query = searchText.value,
+                    onQueryChange = { searchText.value = it },
+                    placeholder = stringResource(id = R.string.page_library_search_album)
+                ),
                 rightBarIcon = {
                     TitleBarIcon(
                         modifier = Modifier.floatingPopupMenuTrigger(
@@ -138,29 +143,14 @@ fun LocalAlbums(
                     )
                 }
             ) {
-                item("SearchField", span = { GridItemSpan(maxLineSpan) }) {
-                    val keyboardController = LocalSoftwareKeyboardController.current
-
-                    SearchTextField(
-                        text = searchText.value,
-                        placeholder = stringResource(id = R.string.page_library_search_album),
-                        onValueChange = {
-                            searchText.value = it
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        onSearch = {
-                            if (searchText.value.isNotEmpty()) {
-                                keyboardController?.hide()
-                            }
-                        })
-                }
                 itemsIndexed(
                     list,
                     key = { _, album -> "album_${album.name}" },
                     contentType = { _, _ -> "album" }
                 ) { _, album ->
                     LibraryAlbumTile(
-                        title = album.name, track = album.songs.firstOrNull(),
+                        title = album.name,
+                        track = album.songs.firstOrNull { it.thumb != null } ?: album.songs.firstOrNull(),
                         modifier = Modifier.fillMaxWidth(), count = album.songs.size
                     ) {
                         if (onOpenAlbum != null) {
@@ -202,7 +192,7 @@ private fun PrefetchAlbumRow(state: LazyGridState, albums: List<AlbumLibraryEntr
         }.collectLatest { nextRow ->
             if (nextRow == null) return@collectLatest
             for (index in nextRow) {
-                val uri = albums.getOrNull(index)?.songs?.firstOrNull()?.thumb ?: continue
+                val uri = albums.getOrNull(index)?.songs?.firstNotNullOfOrNull { it.thumb } ?: continue
                 prefetchLibraryThumbnail(context, uri, ImageQuality.HIGH)
             }
         }

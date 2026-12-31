@@ -75,6 +75,7 @@ import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.settings.SettingsChevron
 import yos.music.player.ui.pages.settings.rememberLibraryScan
 import yos.music.player.ui.pages.settings.computeTotalFlamingoCacheBytes
@@ -124,6 +125,13 @@ fun Mine(navController: NavController, onOpenPlaylistsTab: (() -> Unit)? = null)
     val landscape = isLandscape()
     val inset = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current)
     val stats = rememberListenStatsUiData()
+    val songs = MusicLibrary.songs
+    val favorites = FavPlayListLibrary.favPlayList
+    LaunchedEffect(stats, LibraryRef(songs), LibraryRef(favorites)) {
+        val s = stats ?: return@LaunchedEffect
+        delay(400L)
+        prewarmDefaultReplayPeriodStats(s, songs, favorites)
+    }
     val scan = rememberLibraryScan()
     val context = LocalContext.current
     val refresh = {

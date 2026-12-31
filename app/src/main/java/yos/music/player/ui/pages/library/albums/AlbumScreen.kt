@@ -116,7 +116,9 @@ internal fun AlbumScreen(
     val topHeight = statusInset + 68.dp
     val commands = rememberAlbumCommands(songs)
     val overscroll = rememberOverscrollController()
-    val backdrop = rememberLiquidGlassBackdropState()
+    val backdrop = rememberLiquidGlassBackdropState(
+        compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+    )
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     CompositionLocalProvider(LocalContentColor provides ink) {
         Box(Modifier.fillMaxSize()
@@ -124,7 +126,7 @@ internal fun AlbumScreen(
             .padding(end = safeEnd)) {
             Box(
                 Modifier.fillMaxSize().clipToBounds().then(
-                    if (glass || blur) Modifier.liquidGlassSource(backdrop)
+                    if (glass || blur) Modifier.liquidGlassSource(backdrop, maxCaptureHeight = topHeight + 48.dp)
                     else Modifier
                 ).background(surface)
             ) {

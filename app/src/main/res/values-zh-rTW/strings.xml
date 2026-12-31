@@ -9,6 +9,7 @@
     <string name="page_settings_title">設定</string>
     <string name="page_library_title">資料庫</string>
     <string name="page_playlists_tab_title">歌單</string>
+    <string name="page_radio_title">廣播</string>
     <string name="page_mine_title">我的</string>
     <string name="mine_add_source">新增來源</string>
     <string name="mine_download_cache">下載與快取</string>
@@ -151,7 +152,7 @@
     <string name="playback_output_empty">暫無可用的音訊輸出裝置</string>
     <string name="playback_output_unavailable">此裝置目前無法使用</string>
     <string name="playback_output_selected">目前輸出</string>
-    <string name="listen_stats_title">聽歌統計</string>
+    <string name="listen_stats_title">音樂回憶</string>
     <string name="listen_stats_total">累計聆聽</string>
     <string name="listen_stats_week">本週</string>
     <string name="listen_stats_all">全部</string>
@@ -197,6 +198,7 @@
     <string name="play_count_empty_search">找不到相符的歌曲。</string>
     <string name="play_count_history_disabled_hint">聆聽歷史已在設定中關閉，目前僅顯示已有播放紀錄。</string>
     <string name="mine_stats_title">統計</string>
+    <string name="home_for_you_title">為你精選</string>
     <string name="home_quick_shuffle">漫遊</string>
     <string name="home_quick_favorites">收藏</string>
     <string name="home_quick_recent_added">最近加入</string>

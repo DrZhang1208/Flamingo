@@ -3,6 +3,8 @@
 
 package yos.music.player
 
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
@@ -65,6 +67,7 @@ import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.ui.NavigationTransitions
 import yos.music.player.ui.UI
 import yos.music.player.ui.UI.Settings.Companion.ExoplayerSetting
+import yos.music.player.ui.canTransitionNavigate
 import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.pages.HomeNav
 import yos.music.player.ui.pages.ListenStatsPage
@@ -75,6 +78,10 @@ import yos.music.player.ui.pages.library.DownloadQueuePage
 import yos.music.player.ui.pages.library.DownloadsPage
 import yos.music.player.ui.pages.library.Library
 import yos.music.player.ui.pages.library.LibrarySectionPane
+import yos.music.player.ui.pages.library.LocalComposers
+import yos.music.player.ui.pages.library.LocalDecades
+import yos.music.player.ui.pages.library.LocalFolders
+import yos.music.player.ui.pages.library.LocalGenres
 import yos.music.player.ui.pages.library.NormalMusic
 import yos.music.player.ui.pages.library.albums.AlbumInfo
 import yos.music.player.ui.pages.library.albums.LocalAlbums
@@ -98,6 +105,30 @@ import yos.music.player.ui.widgets.basic.PaneDivider
 import yos.music.player.ui.widgets.basic.SideNavigator
 import yos.music.player.ui.widgets.basic.SideNavigatorWidth
 import yos.music.player.ui.widgets.basic.YosWrapper
+
+@Composable
+private fun AnimatedContentScope.TransitionCachedRoute(
+    sharedTransitionActive: () -> Boolean,
+    cacheOnEnter: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val sliding = transition.currentState != transition.targetState
+                val shouldCache = sliding && !sharedTransitionActive() &&
+                    (transition.targetState == EnterExitState.PostExit || cacheOnEnter)
+                compositingStrategy = if (shouldCache) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+            }
+    ) {
+        content()
+    }
+}
 
 @Composable
 internal fun SharedTransitionScope.AppNavHost(
@@ -157,11 +188,13 @@ internal fun SharedTransitionScope.AppNavHost(
             popExitTransition = NavigationTransitions.popExit
         ) {
             composable(UI.HomePage) {
-                HomeNav(
-                    navController,
-                    tabState
-                ) {
-                    onLabelChange(it)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }, cacheOnEnter = true) {
+                    HomeNav(
+                        navController,
+                        tabState
+                    ) {
+                        onLabelChange(it)
+                    }
                 }
             }
             composable(UI.Search, enterTransition = { fadeIn(tween(210)) }, popExitTransition = { fadeOut(tween(155)) }) {
@@ -175,77 +208,127 @@ internal fun SharedTransitionScope.AppNavHost(
             // 横屏下这些整页路由统一渲染为资料库分栏（带初始分栏映射），
             // 竖屏时保持原整页行为
             composable(UI.PlayLists) {
-                if (isLandscapeNow) Library(
-                    navController,
-                    initialPane = LibrarySectionPane.Playlists
-                ) else PlayLists(navController, onBack = safeBack)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Playlists
+                    ) else PlayLists(navController, onBack = safeBack)
+                }
             }
             composable(UI.Downloads) {
-                if (isLandscapeNow) Library(
-                    navController,
-                    initialPane = LibrarySectionPane.Downloads
-                ) else DownloadsPage(
-                    navController = navController,
-                    onBack = safeBack
-                )
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Downloads
+                    ) else DownloadsPage(
+                        navController = navController,
+                        onBack = safeBack
+                    )
+                }
             }
             composable(UI.DownloadQueue) {
-                DownloadQueuePage(onBack = safeBack)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    DownloadQueuePage(onBack = safeBack)
+                }
             }
 
             composable(UI.NormalMusic) {
-                if (isLandscapeNow) {
-                    // 歌曲页=歌曲分栏；已下载=已下载分栏；歌单详情=播放列表分栏压歌单
-                    when (LibraryObject.getTargetListKind()) {
-                        LibraryListKind.DOWNLOADS -> Library(navController, initialPane = LibrarySectionPane.Downloads)
-                        LibraryListKind.SONGS -> Library(navController)
-                        else -> Library(
-                            navController,
-                            initialPane = LibrarySectionPane.Playlists,
-                            initialDetail = LibraryObject.getTargetListWithTitle().first
-                        )
-                    }
-                } else NormalMusic(
-                    navController,
-                    onBack = safeBack,
-                    animatedContentScope = this@composable
-                )
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) {
+                        // 歌曲页=歌曲分栏；已下载=已下载分栏；歌单详情=播放列表分栏压歌单
+                        when (LibraryObject.getTargetListKind()) {
+                            LibraryListKind.DOWNLOADS -> Library(navController, initialPane = LibrarySectionPane.Downloads)
+                            LibraryListKind.SONGS -> Library(navController)
+                            else -> Library(
+                                navController,
+                                initialPane = LibrarySectionPane.Playlists,
+                                initialDetail = LibraryObject.getTargetListWithTitle().first
+                            )
+                        }
+                    } else NormalMusic(
+                        navController,
+                        onBack = safeBack,
+                        animatedContentScope = this@composable
+                    )
+                }
             }
             composable(UI.LocalAlbums) {
-                if (isLandscapeNow) Library(
-                    navController,
-                    initialPane = LibrarySectionPane.Albums
-                ) else LocalAlbums(
-                    navController,
-                    this@AppNavHost,
-                    this@composable,
-                    onBack = safeBack
-                )
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Albums
+                    ) else LocalAlbums(
+                        navController,
+                        this@AppNavHost,
+                        this@composable,
+                        onBack = safeBack
+                    )
+                }
             }
             composable(UI.LocalArtists) {
-                if (isLandscapeNow) Library(
-                    navController,
-                    initialPane = LibrarySectionPane.Artists
-                ) else LocalArtists(navController, onBack = safeBack)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Artists
+                    ) else LocalArtists(navController, onBack = safeBack)
+                }
+            }
+            composable(UI.LocalGenres) {
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Genres
+                    ) else LocalGenres(navController, onBack = safeBack)
+                }
+            }
+            composable(UI.LocalDecades) {
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Decades
+                    ) else LocalDecades(navController, onBack = safeBack)
+                }
+            }
+            composable(UI.LocalFolders) {
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Folders
+                    ) else LocalFolders(navController, onBack = safeBack)
+                }
+            }
+            composable(UI.LocalComposers) {
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Composers
+                    ) else LocalComposers(navController, onBack = safeBack)
+                }
             }
             composable(UI.ArtistInfo) {
-                if (isLandscapeNow) Library(
-                    navController,
-                    initialPane = LibrarySectionPane.Artists,
-                    initialDetail = LibraryObject.getTargetArtistName()
-                ) else ArtistInfo(
-                    navController,
-                    animatedContentScope = this@composable,
-                    onBack = safeBack
-                )
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Library(
+                        navController,
+                        initialPane = LibrarySectionPane.Artists,
+                        initialDetail = LibraryObject.getTargetArtistName()
+                    ) else ArtistInfo(
+                        navController,
+                        animatedContentScope = this@composable,
+                        onBack = safeBack
+                    )
+                }
             }
 
             composable(UI.ListenStats) {
-                ListenStatsPage(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    ListenStatsPage(navController)
+                }
             }
 
             composable(UI.PlayCountStats) {
-                PlayCountStatsPage(navController, onBack = safeBack)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    PlayCountStatsPage(navController, onBack = safeBack)
+                }
             }
 
             composable(UI.EditMetadata) {
@@ -266,54 +349,78 @@ internal fun SharedTransitionScope.AppNavHost(
             }
 
             composable(UI.Settings.Main) {
-                Settings(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    Settings(navController)
+                }
             }
             composable(UI.Settings.LibraryOverview) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.LibraryOverview)
-                else LibraryOverview(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.LibraryOverview)
+                    else LibraryOverview(navController)
+                }
             }
             composable(UI.Settings.LyricGetter) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.LyricGetter)
-                else LyricGetter(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.LyricGetter)
+                    else LyricGetter(navController)
+                }
             }
             composable(ExoplayerSetting) {
-                ExoPlayerSettings(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    ExoPlayerSettings(navController)
+                }
             }
             composable(UI.Settings.About) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.About)
-                else About(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.About)
+                    else About(navController)
+                }
             }
             composable(UI.Settings.MediaCodec) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.MediaCodec)
-                else MediaCodec(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.MediaCodec)
+                    else MediaCodec(navController)
+                }
             }
 
             composable(UI.Settings.LyricSetting) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.LyricSetting)
-                else LyricSetting(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.LyricSetting)
+                    else LyricSetting(navController)
+                }
             }
             composable(UI.Settings.UserInterfaceSetting) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.UserInterfaceSetting)
-                else UserInterfaceSetting(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.UserInterfaceSetting)
+                    else UserInterfaceSetting(navController)
+                }
             }
             composable(UI.Settings.NotificationSetting) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.NotificationSetting)
-                else NotificationSetting(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.NotificationSetting)
+                    else NotificationSetting(navController)
+                }
             }
             composable(UI.Settings.RemoteServerManagement) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.RemoteServerManagement)
-                else yos.music.player.ui.pages.settings.remote.RemoteServerManagement(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.RemoteServerManagement)
+                    else yos.music.player.ui.pages.settings.remote.RemoteServerManagement(navController)
+                }
             }
             composable(UI.Settings.DownloadAndCache) {
-                if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.DownloadAndCache)
-                else DownloadAndCache(navController)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    if (isLandscapeNow) Settings(navController, initialPage = UI.Settings.DownloadAndCache)
+                    else DownloadAndCache(navController)
+                }
             }
             composable(
                 UI.Settings.RemoteFolderPicker,
                 arguments = listOf(navArgument("serverId") { type = NavType.StringType })
             ) {
                 val serverId = it.arguments?.getString("serverId")
-                yos.music.player.ui.pages.settings.remote.RemoteFolderPicker(navController, serverId)
+                TransitionCachedRoute({ this@AppNavHost.isTransitionActive }) {
+                    yos.music.player.ui.pages.settings.remote.RemoteFolderPicker(navController, serverId)
+                }
             }
         }
     }
@@ -359,13 +466,13 @@ internal fun MainNavigationChrome(
             contentAlignment = Alignment.BottomCenter
         ) {
             val homeLabel = stringResource(id = R.string.page_home_title)
-            val playlistsLabel = stringResource(id = R.string.page_playlists_tab_title)
+            val radioLabel = stringResource(id = R.string.page_radio_title)
             val libraryLabel = stringResource(id = R.string.page_library_title)
             val mineLabel = stringResource(id = R.string.page_mine_title)
-            val navItems = remember(homeLabel, playlistsLabel, libraryLabel, mineLabel) {
+            val navItems = remember(homeLabel, radioLabel, libraryLabel, mineLabel) {
                 listOf(
                     NavItem(homeLabel, R.drawable.flamingo_icon),
-                    NavItem(playlistsLabel, R.drawable.ic_tab_playlists),
+                    NavItem(radioLabel, R.drawable.ic_tab_radio),
                     NavItem(libraryLabel, R.drawable.ic_uitabbar_library),
                     NavItem(mineLabel, R.drawable.ic_tab_mine)
                 )
@@ -376,7 +483,7 @@ internal fun MainNavigationChrome(
             val openSearch = remember(navController) { { navController.toUI(UI.Search) } }
             val onTabSelected: (String) -> Unit = remember(
                 homeLabel,
-                playlistsLabel,
+                radioLabel,
                 libraryLabel,
                 mineLabel,
                 navController,
@@ -389,13 +496,13 @@ internal fun MainNavigationChrome(
                     val targetPage = MainTabIndex.pageIndexForLabel(
                         label = selected,
                         homeLabel = homeLabel,
-                        playlistsLabel = playlistsLabel,
+                        radioLabel = radioLabel,
                         libraryLabel = libraryLabel,
                         mineLabel = mineLabel
                     )
                     if (route.value == UI.HomePage) {
                         tabState.animateTo(targetPage)
-                    } else {
+                    } else if (navController.canTransitionNavigate()) {
                         tabState.snapTo(targetPage)
                         navController.popBackStack(
                             UI.HomePage,
@@ -423,14 +530,14 @@ internal fun MainNavigationChrome(
                     UI.PlayCountStats
                 )
             }
-            LaunchedEffect(route.value, tabState.currentPage, homeLabel, playlistsLabel, libraryLabel, mineLabel) {
+            LaunchedEffect(route.value, tabState.currentPage, homeLabel, radioLabel, libraryLabel, mineLabel) {
                 if (route.value == UI.Search) return@LaunchedEffect
                 nowLabel.value = MainTabIndex.resolveHighlightedLabel(
                     route = route.value,
                     pagerTargetPage = tabState.currentPage,
                     settingsRoutes = settingsRoutes,
                     homeLabel = homeLabel,
-                    playlistsLabel = playlistsLabel,
+                    radioLabel = radioLabel,
                     libraryLabel = libraryLabel,
                     mineLabel = mineLabel
                 )
@@ -555,7 +662,7 @@ internal fun MainNavigationChrome(
                     bottom = navBarBottom,
                     onHeight = onBottomBarHeightChanged,
                     onSearch = openSearch,
-                    onBack = { if (navController.currentDestination?.route == UI.Search) navController.popBackStack() }
+                    onBack = { if (navController.currentDestination?.route == UI.Search) navController.safePopBackStack() }
                 )
             }
         }

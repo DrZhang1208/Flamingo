@@ -134,7 +134,7 @@ internal fun rememberMusicDock(route: State<String>, tabs: MainTabState, landsca
         snapshotFlow { route.value to tabs.currentPage }.collect { travel.reset() }
     }
     // Leave enough travel time for the label, icon and cover to move together.
-    val spec = spring<Float>(dampingRatio = 0.9f, stiffness = 170f, visibilityThreshold = 0.001f)
+    val spec = spring<Float>(dampingRatio = 0.92f, stiffness = 260f, visibilityThreshold = 0.004f)
     val inline = animateFloatAsState(if (canFold && folded && !searching) 1f else 0f, spec, label = "InlinePlayer")
     val search = animateFloatAsState(if (searching) 1f else 0f, spec, label = "SearchTab")
     val ime = WindowInsets.ime
@@ -237,8 +237,13 @@ internal fun MusicTabBar(
             ), onExpand = if (dock.searching) close else dock.expand
         )
 
-        LiquidGlassBox(backdrop, style, Modifier.align(Alignment.CenterEnd)
-            .width(side + travel * field).height(side), shadows = shadows) {
+        LiquidGlassBox(
+            backdrop = backdrop,
+            style = style,
+            modifier = Modifier.align(Alignment.CenterEnd)
+                .width(side + travel * field).height(side),
+            shadows = shadows
+        ) {
             Row(
                 Modifier.fillMaxSize().clip(SmoothPillShape)
                     .then(if (!dock.searching) Modifier.clickable(role = Role.Tab, onClick = onSearch) else Modifier),

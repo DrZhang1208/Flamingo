@@ -3,7 +3,6 @@ package yos.music.player
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -72,12 +71,11 @@ internal class NavigationColors {
     fun detach(album: AlbumBarColors) { albums.remove(album) }
 }
 
-// Follow the page spring to rest. An interrupted transition reverses from
+// Follow the page slide curve cleanly. An interrupted transition reverses from
 // its current value, including when the predictive back gesture is cancelled.
-internal val albumVisibilitySpec = spring<Float>(
-    dampingRatio = NavigationTransitions.SlideSpec.dampingRatio,
-    stiffness = NavigationTransitions.SlideSpec.stiffness,
-    visibilityThreshold = 0.001f
+internal val albumVisibilitySpec = tween<Float>(
+    durationMillis = NavigationTransitions.SLIDE_DURATION_MS,
+    easing = NavigationTransitions.SlideEasing
 )
 
 @Composable

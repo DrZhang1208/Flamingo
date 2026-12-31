@@ -90,6 +90,7 @@ import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import yos.music.player.ui.widgets.basic.OptionDialog
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.TitleSearchConfig
 import yos.music.player.ui.widgets.basic.YosDialogTextField
 
 private val PlayListCoverShape = YosRoundedCornerShape(12.dp)
@@ -112,9 +113,16 @@ fun PlayLists(
     val allSongs = songs
     val catalog = remember(LibraryRef(allSongs)) { PlaylistCatalog(allSongs) }
     val countVersion = MusicLibrary.playCountVersion
-    val sorted = remember { mutableStateOf(emptyList<PlayList>(), referentialEqualityPolicy()) }
-    LaunchedEffect(snapshot) {
-        sorted.value = withContext(Dispatchers.Default) { snapshot.source.sortedBy { it.name } }
+    val initialSorted = remember(snapshot) {
+        if (snapshot.source.size <= 200) snapshot.source.sortedBy { it.name } else emptyList()
+    }
+    val sorted = remember(snapshot) {
+        mutableStateOf(initialSorted, referentialEqualityPolicy())
+    }
+    if (snapshot.source.size > 200) {
+        LaunchedEffect(snapshot) {
+            sorted.value = withContext(Dispatchers.Default) { snapshot.source.sortedBy { it.name } }
+        }
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -204,9 +212,22 @@ fun PlayLists(
         )
     }
 
+    var searchQuery by remember { mutableStateOf("") }
+    val favTitle = stringResource(R.string.page_library_playlists_fav_title)
+    val showFavorites = searchQuery.isBlank() || favTitle.contains(searchQuery.trim(), ignoreCase = true)
+    val filteredPlayLists = remember(playLists, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) playLists else playLists.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
     Title(
         title = title,
         onBack = onBack,
+        searchConfig = TitleSearchConfig(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "搜索播放列表"
+        ),
         rightBarIcon = {
             TitleBarIcon(
                 icon = Icons.Rounded.FileOpen,
@@ -225,18 +246,18 @@ fun PlayLists(
             )
         },
         content = {
-            item("FavList") {
-                FavoritePlayListItem(
-                    title = context.getString(R.string.page_library_playlists_fav_title)
-                ) {
-                    openPlaylist(context.getString(R.string.page_library_playlists_fav_title), null)
-                }
-                if (playLists.isNotEmpty()) {
-                    LibraryDivider(start = 98.dp)
+            if (showFavorites) {
+                item("FavList") {
+                    FavoritePlayListItem(title = favTitle) {
+                        openPlaylist(favTitle, null)
+                    }
+                    if (filteredPlayLists.isNotEmpty()) {
+                        LibraryDivider(start = 98.dp)
+                    }
                 }
             }
 
-            itemsIndexed(playLists, key = { _, pl -> pl.listID }, contentType = { _, _ -> "playlist" }) { index, pl ->
+            itemsIndexed(filteredPlayLists, key = { _, pl -> pl.listID }, contentType = { _, _ -> "playlist" }) { index, pl ->
                 PlayListItem(
                     playlist = pl,
                     catalog = catalog,
@@ -253,7 +274,7 @@ fun PlayLists(
                 ) { cover ->
                     openPlaylist(pl.name, pl.listID, cover)
                 }
-                if (index < playLists.lastIndex) LibraryDivider(start = 98.dp)
+                if (index < filteredPlayLists.lastIndex) LibraryDivider(start = 98.dp)
             }
         }
     )

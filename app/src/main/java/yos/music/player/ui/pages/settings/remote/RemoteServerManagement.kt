@@ -44,11 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.code.YosPlaybackService
+import yos.music.player.ui.toUI
 import yos.music.player.data.remote.RemoteMetadataScanner
 import yos.music.player.data.remote.RemoteConnectionState
 import yos.music.player.data.remote.RemoteServerManager
@@ -88,15 +90,20 @@ fun RemoteServerManagement(
     var confirmClearTagCache by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            val saved = MusicLibrary.loadRemoteServers()
-            if (!saved.isNullOrBlank()) {
-                RemoteServerManager.loadConfigs(saved)
+        if (RemoteServerManager.getAllServers().isEmpty()) {
+            withContext(Dispatchers.IO) {
+                val saved = MusicLibrary.loadRemoteServers()
+                if (!saved.isNullOrBlank()) {
+                    RemoteServerManager.loadConfigs(saved)
+                }
             }
+            // 加载完必须触发一次刷新，否则 remember(refreshKey) 无法读取到刚加载好的服务器列表
+            refreshKey++
+        }
+        delay(380L)
+        withContext(Dispatchers.IO) {
             RemoteServerManager.refreshAllConnectionStates()
         }
-        // 加载完必须触发一次刷新，否则 remember(refreshKey) 无法读取到刚加载好的服务器列表
-        refreshKey++
     }
 
     val servers = remember(refreshKey) { RemoteServerManager.getAllServers() }
@@ -125,7 +132,7 @@ fun RemoteServerManagement(
                                         val ok = if (connected) true else RemoteServerManager.connect(sid)
                                         withContext(Dispatchers.Main) {
                                             if (ok) {
-                                                if (onOpenFolderPicker != null) onOpenFolderPicker(sid) else navController.navigate("RemoteFolderPicker/$sid")
+                                                if (onOpenFolderPicker != null) onOpenFolderPicker(sid) else navController.toUI("RemoteFolderPicker", sid)
                                             } else {
                                                 val msg = RemoteServerManager.getConnectionError(sid) ?: "连接失败"
                                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()

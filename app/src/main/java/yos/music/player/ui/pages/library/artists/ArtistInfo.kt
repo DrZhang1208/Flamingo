@@ -129,6 +129,7 @@ import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.isLandscape
+import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.FloatingMenuItem
 import yos.music.player.ui.widgets.basic.FloatingPopupMenu
@@ -279,12 +280,14 @@ fun ArtistInfo(
     val topHeight = statusInset + 68.dp
     val commands = rememberAlbumCommands(topSongs)
     val overscroll = rememberOverscrollController()
-    val backdrop = rememberLiquidGlassBackdropState()
+    val backdrop = rememberLiquidGlassBackdropState(
+        compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+    )
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val completedUris by OfflineDownloadManager.completedUris.collectAsState()
     val scope = rememberCoroutineScope()
     val dividerColor = ink.copy(alpha = if (darkSurface) 0.14f else 0.10f)
-    val resolvedBack: () -> Unit = onBack ?: { navController.popBackStack() }
+    val resolvedBack: () -> Unit = onBack ?: { navController.safePopBackStack() }
 
     CompositionLocalProvider(LocalContentColor provides ink) {
         Box(
@@ -294,7 +297,7 @@ fun ArtistInfo(
         ) {
             Box(
                 Modifier.fillMaxSize().clipToBounds().then(
-                    if (glass || blur) Modifier.liquidGlassSource(backdrop) else Modifier
+                    if (glass || blur) Modifier.liquidGlassSource(backdrop, maxCaptureHeight = topHeight + 48.dp) else Modifier
                 ).background(surface)
             ) {
                 if (hasHeroBackdrop) {

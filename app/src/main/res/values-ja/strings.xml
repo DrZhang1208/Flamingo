@@ -9,6 +9,7 @@
     <string name="page_settings_title">設定</string>
     <string name="page_library_title">ライブラリ</string>
     <string name="page_playlists_tab_title">プレイリスト</string>
+    <string name="page_radio_title">ラジオ</string>
     <string name="page_mine_title">マイ</string>
     <string name="mine_add_source">ソースを追加</string>
     <string name="mine_download_cache">ダウンロードとキャッシュ</string>
@@ -180,7 +181,7 @@
     <string name="playback_output_empty">利用可能な音声出力デバイスがありません</string>
     <string name="playback_output_unavailable">このデバイスは現在利用できません</string>
     <string name="playback_output_selected">現在の出力</string>
-    <string name="listen_stats_title">再生統計</string>
+    <string name="listen_stats_title">リプレイ</string>
     <string name="listen_stats_total">累計再生時間</string>
     <string name="listen_stats_week">今週</string>
     <string name="listen_stats_all">全期間</string>
@@ -226,6 +227,7 @@
     <string name="play_count_empty_search">一致する曲が見つかりません。</string>
     <string name="play_count_history_disabled_hint">再生履歴は設定でオフのため、保存済みの回数のみ表示しています。</string>
     <string name="mine_stats_title">統計</string>
+    <string name="home_for_you_title">おすすめ</string>
     <string name="home_quick_shuffle">シャッフル</string>
     <string name="home_quick_favorites">お気に入り</string>
     <string name="home_quick_recent_added">最近追加</string>

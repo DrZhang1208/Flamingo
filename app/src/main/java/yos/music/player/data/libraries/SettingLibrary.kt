@@ -156,6 +156,21 @@ object SettingsLibrary {
 
     var AlbumSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_album_descending", initialValue = false)
 
+    var LibraryCategoryOrder by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_category_order", initialValue = "")
+    var LibraryCategoryHidden by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_category_hidden", initialValue = "composers,favorites,recent_added")
+
+    var GenreSortMode by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_genre_sort", initialValue = 0)
+    var GenreSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_genre_sort_desc", initialValue = false)
+
+    var FolderListSortMode by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_folder_list_sort", initialValue = 0)
+    var FolderListSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_folder_list_sort_desc", initialValue = false)
+
+    var DecadeSortMode by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_decade_sort", initialValue = 0)
+    var DecadeSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_decade_sort_desc", initialValue = true)
+
+    var ComposerSortMode by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_composer_sort", initialValue = 0)
+    var ComposerSortDescending by mutableDataSaverStateOf(dataSaverInterface = SettingsSaver, key = "library_composer_sort_desc", initialValue = false)
+
     /**
      * 启用降序（资料库 - 歌曲列表，即「资料库→歌曲」）
      */

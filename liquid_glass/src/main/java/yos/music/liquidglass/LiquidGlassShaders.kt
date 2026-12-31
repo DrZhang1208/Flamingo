@@ -644,8 +644,8 @@ half4 main(float2 fragCoord) {
         return half4(sampleClamped(fragCoord));
     }
 
-    float radius = min(sigma * 2.20, uSizePx.x * 0.45);
-    float stepPx = radius / 8.0;
+    float radius = min(sigma * 2.00, uSizePx.x * 0.45);
+    float stepPx = radius / 6.0;
     float invTwoSigmaSq = 0.5 / max(sigma * sigma, 1e-3);
     // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
     float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
@@ -654,7 +654,7 @@ half4 main(float2 fragCoord) {
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
-    for (int i = 1; i <= 8; i++) {
+    for (int i = 1; i <= 6; i++) {
         float offset = float(i) * stepPx;
         w *= ratio;
         ratio *= ratioStep;
@@ -702,8 +702,8 @@ half4 main(float2 fragCoord) {
     if (sigma <= 0.35) {
         blurred = sampleClamped(fragCoord);
     } else {
-        float radius = min(sigma * 2.20, h * 0.65);
-        float stepPx = radius / 8.0;
+        float radius = min(sigma * 2.00, h * 0.65);
+        float stepPx = radius / 6.0;
         float invTwoSigmaSq = 0.5 / max(sigma * sigma, 1e-3);
         // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
         float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
@@ -712,7 +712,7 @@ half4 main(float2 fragCoord) {
 
         float4 sum = sampleClamped(fragCoord);
         float total = 1.0;
-        for (int i = 1; i <= 8; i++) {
+        for (int i = 1; i <= 6; i++) {
             float offset = float(i) * stepPx;
             w *= ratio;
             ratio *= ratioStep;

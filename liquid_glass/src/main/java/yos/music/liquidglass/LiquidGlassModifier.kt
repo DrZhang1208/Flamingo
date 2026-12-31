@@ -9,8 +9,10 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -81,7 +83,8 @@ fun Modifier.liquidGlass(
     freezeTransformCapture: Boolean = false,
     fixedCaptureBoundsInRoot: Rect? = null,
     holdBoundsInRoot: Rect? = null,
-    liveBoundsInRootProvider: (() -> Rect)? = null
+    liveBoundsInRootProvider: (() -> Rect)? = null,
+    fastTransition: Boolean = false
 ): Modifier = this then LiquidGlassElement(
     backdrop = backdrop,
     style = style,
@@ -95,7 +98,8 @@ fun Modifier.liquidGlass(
     freezeTransformCapture = freezeTransformCapture,
     fixedCaptureBoundsInRoot = fixedCaptureBoundsInRoot,
     holdBoundsInRoot = holdBoundsInRoot,
-    liveBoundsInRootProvider = liveBoundsInRootProvider
+    liveBoundsInRootProvider = liveBoundsInRootProvider,
+    fastTransition = fastTransition
 )
 
 private data class LiquidGlassElement(
@@ -111,7 +115,8 @@ private data class LiquidGlassElement(
     val freezeTransformCapture: Boolean,
     val fixedCaptureBoundsInRoot: Rect?,
     val holdBoundsInRoot: Rect?,
-    val liveBoundsInRootProvider: (() -> Rect)?
+    val liveBoundsInRootProvider: (() -> Rect)?,
+    val fastTransition: Boolean
 ) : ModifierNodeElement<LiquidGlassNode>() {
 
     override fun create(): LiquidGlassNode = LiquidGlassNode(
@@ -127,7 +132,8 @@ private data class LiquidGlassElement(
         freezeTransformCapture = freezeTransformCapture,
         fixedCaptureBoundsInRoot = fixedCaptureBoundsInRoot,
         holdBoundsInRoot = holdBoundsInRoot,
-        liveBoundsInRootProvider = liveBoundsInRootProvider
+        liveBoundsInRootProvider = liveBoundsInRootProvider,
+        fastTransition = fastTransition
     )
 
     override fun update(node: LiquidGlassNode) {
@@ -144,7 +150,8 @@ private data class LiquidGlassElement(
             freezeTransformCapture = freezeTransformCapture,
             fixedCaptureBoundsInRoot = fixedCaptureBoundsInRoot,
             holdBoundsInRoot = holdBoundsInRoot,
-            liveBoundsInRootProvider = liveBoundsInRootProvider
+            liveBoundsInRootProvider = liveBoundsInRootProvider,
+            fastTransition = fastTransition
         )
     }
 
@@ -170,7 +177,8 @@ private class LiquidGlassNode(
     private var freezeTransformCapture: Boolean,
     private var fixedCaptureBoundsInRoot: Rect?,
     private var holdBoundsInRoot: Rect?,
-    private var liveBoundsInRootProvider: (() -> Rect)?
+    private var liveBoundsInRootProvider: (() -> Rect)?,
+    private var fastTransition: Boolean
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -256,7 +264,8 @@ private class LiquidGlassNode(
         freezeTransformCapture: Boolean,
         fixedCaptureBoundsInRoot: Rect?,
         holdBoundsInRoot: Rect?,
-        liveBoundsInRootProvider: (() -> Rect)?
+        liveBoundsInRootProvider: (() -> Rect)?,
+        fastTransition: Boolean
     ) {
         if (this.backdrop !== backdrop) {
             this.backdrop?.removeListener(onSourceDrawn)
@@ -287,6 +296,7 @@ private class LiquidGlassNode(
             this.fixedCaptureBoundsInRoot != fixedCaptureBoundsInRoot ||
             this.holdBoundsInRoot != holdBoundsInRoot ||
             this.liveBoundsInRootProvider !== liveBoundsInRootProvider ||
+            this.fastTransition != fastTransition ||
             unfreezing
         this.style = style
         this.shape = shape
@@ -300,6 +310,7 @@ private class LiquidGlassNode(
         this.fixedCaptureBoundsInRoot = fixedCaptureBoundsInRoot
         this.holdBoundsInRoot = holdBoundsInRoot
         this.liveBoundsInRootProvider = liveBoundsInRootProvider
+        this.fastTransition = fastTransition
         if (changed && isAttached) {
             invalidateDraw()
         }
@@ -640,7 +651,7 @@ private class LiquidGlassNode(
 
         val shapePath = getOrBuildShapePath(size, layoutDirection, this)
         if (shadows.isNotEmpty()) {
-            with(shadowCache) { draw(ensureGraphicsContext(), shapePath, shadows) }
+            with(shadowCache) { draw(ensureGraphicsContext(), shapePath, shadows, allowScaleReuse = fastTransition) }
         }
 
         val source = backdrop
@@ -652,7 +663,22 @@ private class LiquidGlassNode(
             source.sourceSize.height > 0
 
         if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            drawApi33LiquidGlass(source, shapePath, effectiveStyle, quality)
+            val shared = if (fastTransition) {
+                val sliceTransform = resolvePanePlacement(size, source, bleedPx = 0f).slice
+                val prepared = source.sharedFrost?.prepare(this, source, effectiveStyle, sliceTransform)
+                if (prepared != null) {
+                    clipPath(shapePath) {
+                        prepared.draw(this, sliceTransform)
+                    }
+                    drawFrostFallback(shapePath, effectiveStyle, overCapture = true)
+                }
+                prepared
+            } else {
+                null
+            }
+            if (shared == null) {
+                drawApi33LiquidGlass(source, shapePath, effectiveStyle, quality)
+            }
         } else if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             drawApi31BlurFallback(source, shapePath, effectiveStyle)
         } else {
@@ -697,11 +723,19 @@ private class LiquidGlassNode(
         val hazeDiv = if (useDualHaze) computeBlurDownscaleDivisor(hazePx) else 1
         val useDownscaledBase = blurPx > 0.5f && blurDiv > 1
         val backdropAlreadyBlurred = useDualHaze || useDownscaledBase
+        val crop = if (holdBoundsInRoot == null) {
+            postBlurCropPx(effectiveStyle, bleedPx, density, backdropAlreadyBlurred)
+        } else 0
+        val paneSize = IntSize(
+            (layerWidth - 2 * crop).coerceAtLeast(1),
+            (layerHeight - 2 * crop).coerceAtLeast(1)
+        )
+        val paneBleedPx = bleedPx - crop
 
         val effectKey = EffectCacheKey(
-            layerWidth = layerWidth,
-            layerHeight = layerHeight,
-            bleedPx = bleedPx,
+            layerWidth = paneSize.width,
+            layerHeight = paneSize.height,
+            bleedPx = paneBleedPx,
             paneWidth = size.width,
             paneHeight = size.height,
             density = density,
@@ -716,9 +750,9 @@ private class LiquidGlassNode(
             cachedRenderEffect!!
         } else {
             buildApi33RenderEffect(
-                layerWidth = layerWidth,
-                layerHeight = layerHeight,
-                bleedPx = bleedPx,
+                layerWidth = paneSize.width,
+                layerHeight = paneSize.height,
+                bleedPx = paneBleedPx,
                 paneSize = size,
                 density = density,
                 corners = cornersDp,
@@ -736,9 +770,9 @@ private class LiquidGlassNode(
         val frozenKey = if (freezeTransformCapture) {
             FrozenSliceKey(
                 source = source,
-                layerWidth = layerWidth,
-                layerHeight = layerHeight,
-                bleedPx = bleedPx,
+                layerWidth = paneSize.width,
+                layerHeight = paneSize.height,
+                bleedPx = paneBleedPx,
                 transform = sliceTransform,
                 style = effectiveStyle,
                 quality = quality,
@@ -769,15 +803,17 @@ private class LiquidGlassNode(
         }
         val canReuseRecordedPane = liveSliceKey != null &&
             liveSliceKey.matches(cachedPaneSliceKey) &&
-            layer.size.width == layerWidth &&
-            layer.size.height == layerHeight
+            layer.size == paneSize
 
         if (!canReuseFrozen) {
             if (!canReuseRecordedPane) {
                 val graphicsContext = ensureGraphicsContext()
                 if (backdropAlreadyBlurred) {
+                    val shared = if (holdBoundsInRoot == null) {
+                        source.sharedFrost?.prepare(this, source, effectiveStyle, sliceTransform)
+                    } else null
                     var heldBaseSlot: Rect? = null
-                    if (useDownscaledBase) {
+                    if (useDownscaledBase && shared == null) {
                         heldBaseSlot = ensureHeldBlurredBase(
                             graphicsContext = graphicsContext,
                             source = source,
@@ -802,7 +838,7 @@ private class LiquidGlassNode(
                             baseBlurSlot.applyBlur(bLayer, s, s)
                         }
                     }
-                    if (useDualHaze) {
+                    if (useDualHaze && shared == null) {
                         val hLayer = hazeBlurSlot.recordPyramid(
                             scope = this,
                             ctx = graphicsContext,
@@ -816,28 +852,38 @@ private class LiquidGlassNode(
                         val s = hazePx / hazeBlurSlot.lastDivisor.toFloat()
                         hazeBlurSlot.applyBlur(hLayer, s, s)
                     }
-                    recordLayerSafely(layer, IntSize(layerWidth, layerHeight)) {
-                        if (useDownscaledBase) {
-                            val activeHeld = heldBaseSlot
-                            if (activeHeld != null) {
-                                baseBlurSlot.drawHeldSlotToPane(
-                                    scope = this,
-                                    slotLeftInRoot = activeHeld.left,
-                                    slotTopInRoot = activeHeld.top,
-                                    paneLeftInRoot = placement.paneRootLeft,
-                                    paneTopInRoot = placement.paneRootTop,
-                                    paneScaleX = placement.paneScaleX,
-                                    paneScaleY = placement.paneScaleY,
-                                    bleedPx = bleedPx
-                                )
+                    recordLayerSafely(layer, paneSize) {
+                        translate(left = -crop.toFloat(), top = -crop.toFloat()) {
+                            if (useDownscaledBase) {
+                                if (shared != null) {
+                                    shared.draw(this, sliceTransform)
+                                } else {
+                                    val activeHeld = heldBaseSlot
+                                    if (activeHeld != null) {
+                                        baseBlurSlot.drawHeldSlotToPane(
+                                            scope = this,
+                                            slotLeftInRoot = activeHeld.left,
+                                            slotTopInRoot = activeHeld.top,
+                                            paneLeftInRoot = placement.paneRootLeft,
+                                            paneTopInRoot = placement.paneRootTop,
+                                            paneScaleX = placement.paneScaleX,
+                                            paneScaleY = placement.paneScaleY,
+                                            bleedPx = bleedPx
+                                        )
+                                    } else {
+                                        baseBlurSlot.drawUpscaledTo(this)
+                                    }
+                                }
                             } else {
-                                baseBlurSlot.drawUpscaledTo(this)
+                                drawBackdropSliceDirect(source, sliceTransform)
                             }
-                        } else {
-                            drawBackdropSliceDirect(source, sliceTransform)
-                        }
-                        if (useDualHaze) {
-                            hazeBlurSlot.drawUpscaledTo(this)
+                            if (useDualHaze) {
+                                if (shared != null) {
+                                    shared.draw(this, sliceTransform)
+                                } else {
+                                    hazeBlurSlot.drawUpscaledTo(this)
+                                }
+                            }
                         }
                     }
                 } else {
@@ -852,7 +898,7 @@ private class LiquidGlassNode(
         }
 
         clipPath(shapePath) {
-            translate(left = -bleedPx, top = -bleedPx) {
+            translate(left = -paneBleedPx, top = -paneBleedPx) {
                 drawLayer(layer)
             }
         }
@@ -1536,11 +1582,15 @@ internal class OutsideShadowCache {
     private var shadowLayer: GraphicsLayer? = null
     private val blurLayers = ArrayList<ShadowBlurSlot>(2)
     private var cachedReach: Float = 0f
+    private var cachedSize: Size = Size.Zero
+    private var cachedShadows: List<LiquidGlassShadow>? = null
+    private var cachedDensity: Float = -1f
 
     fun DrawScope.draw(
         ctx: GraphicsContext,
         shapePath: Path,
-        shadows: List<LiquidGlassShadow>
+        shadows: List<LiquidGlassShadow>,
+        allowScaleReuse: Boolean = false
     ) {
         if (shadows.isEmpty()) return
         val key = QuadKey(shapePath, size, shadows, density)
@@ -1550,6 +1600,30 @@ internal class OutsideShadowCache {
                 drawLayer(existing)
             }
             return
+        }
+        if (allowScaleReuse &&
+            existing != null &&
+            cachedShadows == shadows &&
+            cachedDensity == density &&
+            cachedSize.width > 1f &&
+            cachedSize.height > 1f &&
+            existing.size.width > 0 &&
+            existing.size.height > 0
+        ) {
+            val sx = size.width / cachedSize.width
+            val sy = size.height / cachedSize.height
+            // Only scale-reuse under near-uniform scale changes. Non-uniform scaling
+            // crushes pill end-caps into square corners around collapsed circles.
+            if (kotlin.math.abs(sx - sy) <= 0.04f && sx in 0.85f..1.15f && sy in 0.85f..1.15f) {
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    canvas.translate(-cachedReach * sx, -cachedReach * sy)
+                    canvas.scale(sx, sy)
+                    drawLayer(existing)
+                    canvas.restore()
+                }
+                return
+            }
         }
 
         var reach = 0f
@@ -1564,16 +1638,16 @@ internal class OutsideShadowCache {
         if (reach < 1f) return
 
         val reachInt = ceil(reach).toInt()
-        val totalW = (ceil(size.width).toInt() + reachInt * 2).coerceAtLeast(1)
-        val totalH = (ceil(size.height).toInt() + reachInt * 2).coerceAtLeast(1)
+        val totalW = quantizeLayerExtent((ceil(size.width).toInt() + reachInt * 2).coerceAtLeast(1), 32)
+        val totalH = quantizeLayerExtent((ceil(size.height).toInt() + reachInt * 2).coerceAtLeast(1), 32)
         val target = existing ?: ctx.createGraphicsLayer().also { shadowLayer = it }
-        target.compositingStrategy = CompositingStrategy.Offscreen
         target.clip = false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             recordOutsideShadows(ctx, target, blurLayers, shadows, shapePath,
-                IntSize(totalW, totalH), reachInt.toFloat(), reachInt.toFloat())
+                IntSize(totalW, totalH), reachInt.toFloat(), reachInt.toFloat(), clipSingleShadow = true)
         } else {
+            target.compositingStrategy = CompositingStrategy.Offscreen
             val androidPath = shapePath.asAndroidPath()
             recordLayerSafely(target, IntSize(totalW, totalH)) {
                 drawIntoCanvas { canvas ->
@@ -1603,6 +1677,9 @@ internal class OutsideShadowCache {
 
         cachedKey = key
         cachedReach = reachInt.toFloat()
+        cachedSize = size
+        cachedShadows = shadows
+        cachedDensity = density
         translate(left = -cachedReach, top = -cachedReach) {
             drawLayer(target)
         }
@@ -1613,6 +1690,9 @@ internal class OutsideShadowCache {
         shadowLayer = null
         cachedKey = null
         cachedReach = 0f
+        cachedSize = Size.Zero
+        cachedShadows = null
+        cachedDensity = -1f
         if (ctx != null) {
             if (target != null) ctx.releaseGraphicsLayer(target)
             for (slot in blurLayers) {
@@ -2229,9 +2309,8 @@ private class LiquidGlassProgressiveBlurNode(
             shV.setFloatUniform("uVeil", vc.red, vc.green, vc.blue, effectiveVeilAlpha)
 
             val effectH = RenderEffect.createRuntimeShaderEffect(shH, "uContent")
-            // Both prefilters are identity when even their largest possible fineSigma
-            // is below the shader's cutoff. Do not allocate two extra render passes.
-            val passH = if (maxSigmaPx * 2.20f / 8f * 0.90f <= 0.48f) {
+            // Skip prefilter when 4x4 box mipmap already band-limits text or sigma is small.
+            val passH = if (divisor >= 4 || maxSigmaPx <= 12f || maxSigmaPx * 2.20f / 8f * 0.90f <= 0.48f) {
                 effectH
             } else {
                 val shPreH = ((ringPreH as? RuntimeShaderRing)
@@ -2481,26 +2560,32 @@ private data class ProgressiveBlurCacheKey(
  */
 fun Modifier.liquidGlassOutsideShadows(
     shape: Shape,
-    shadows: List<LiquidGlassShadow>
-): Modifier = this then LiquidGlassOutsideShadowsElement(shape, shadows)
+    shadows: List<LiquidGlassShadow>,
+    allowScaleReuse: Boolean = false
+): Modifier = this then LiquidGlassOutsideShadowsElement(shape, shadows, allowScaleReuse)
 
 private data class LiquidGlassOutsideShadowsElement(
     val shape: Shape,
-    val shadows: List<LiquidGlassShadow>
+    val shadows: List<LiquidGlassShadow>,
+    val allowScaleReuse: Boolean
 ) : ModifierNodeElement<LiquidGlassOutsideShadowsNode>() {
-    override fun create(): LiquidGlassOutsideShadowsNode = LiquidGlassOutsideShadowsNode(shape, shadows)
+    override fun create(): LiquidGlassOutsideShadowsNode =
+        LiquidGlassOutsideShadowsNode(shape, shadows, allowScaleReuse)
     override fun update(node: LiquidGlassOutsideShadowsNode) {
-        if (node.shape != shape || node.shadows != shadows) {
-            node.shape = shape
-            node.shadows = shadows
-            if (node.isAttached) node.invalidateDraw()
+        val changed = node.shape != shape || node.shadows != shadows || node.allowScaleReuse != allowScaleReuse
+        node.shape = shape
+        node.shadows = shadows
+        node.allowScaleReuse = allowScaleReuse
+        if (changed && node.isAttached) {
+            node.invalidateDraw()
         }
     }
 }
 
 private class LiquidGlassOutsideShadowsNode(
     var shape: Shape,
-    var shadows: List<LiquidGlassShadow>
+    var shadows: List<LiquidGlassShadow>,
+    var allowScaleReuse: Boolean
 ) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
     private var cachedKey: Any? = null
     private var cachedPath: Path? = null
@@ -2530,7 +2615,7 @@ private class LiquidGlassOutsideShadowsNode(
                     cachedPath = it
                 }
             }
-            with(shadowCache) { draw(ctx, path, shadows) }
+            with(shadowCache) { draw(ctx, path, shadows, allowScaleReuse = allowScaleReuse) }
         }
         drawContent()
     }
@@ -2562,6 +2647,30 @@ private object RuntimeShaderPool {
                 deque.addLast(shader)
             }
         }
+    }
+
+    fun prewarm(source: String, targetCount: Int = 1) {
+        val missing = synchronized(lock) {
+            (targetCount - (pools[source]?.size ?: 0)).coerceAtLeast(0)
+        }
+        repeat(missing) {
+            release(source, RuntimeShader(source))
+        }
+    }
+}
+
+/**
+ * Compiles high-frequency AGSL glass and progressive-blur shaders ahead of the
+ * user's first navigation or scroll so opening a list or swiping does not stall
+ * on cold SkSL compilation.
+ */
+fun prewarmLiquidGlassShaders() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    runCatching {
+        RuntimeShaderPool.prewarm(LIQUID_GLASS_CORE_SHADER, targetCount = 4)
+        RuntimeShaderPool.prewarm(LIQUID_GLASS_PROGRESSIVE_BLUR_H_SHADER, targetCount = 2)
+        RuntimeShaderPool.prewarm(LIQUID_GLASS_PROGRESSIVE_BLUR_V_SHADER, targetCount = 2)
+        RuntimeShaderPool.prewarm(LIQUID_GLASS_PROGRESSIVE_VEIL_SHADER, targetCount = 1)
     }
 }
 
@@ -2743,7 +2852,8 @@ internal fun Modifier.dockGlassRenderer(
     isDark: Boolean,
     dockCornerRadius: Dp = Dp.Unspecified,
     lensCornerRadius: Dp = Dp.Unspecified,
-    baseInnerHeight: Dp
+    baseInnerHeight: Dp,
+    fastCollapse: Boolean = false
 ): Modifier = this then DockGlassRendererElement(
     appBackdrop = appBackdrop,
     restBoundsProvider = restBoundsProvider,
@@ -2755,7 +2865,8 @@ internal fun Modifier.dockGlassRenderer(
     isDark = isDark,
     dockCornerRadius = dockCornerRadius,
     lensCornerRadius = lensCornerRadius,
-    baseInnerHeight = baseInnerHeight
+    baseInnerHeight = baseInnerHeight,
+    fastCollapse = fastCollapse
 )
 
 private data class DockGlassRendererElement(
@@ -2769,7 +2880,8 @@ private data class DockGlassRendererElement(
     val isDark: Boolean,
     val dockCornerRadius: Dp,
     val lensCornerRadius: Dp,
-    val baseInnerHeight: Dp
+    val baseInnerHeight: Dp,
+    val fastCollapse: Boolean
 ) : ModifierNodeElement<DockGlassRendererNode>() {
     override fun create(): DockGlassRendererNode = DockGlassRendererNode(
         appBackdrop = appBackdrop,
@@ -2782,7 +2894,8 @@ private data class DockGlassRendererElement(
         isDark = isDark,
         dockCornerRadius = dockCornerRadius,
         lensCornerRadius = lensCornerRadius,
-        baseInnerHeight = baseInnerHeight
+        baseInnerHeight = baseInnerHeight,
+        fastCollapse = fastCollapse
     )
 
     override fun update(node: DockGlassRendererNode) {
@@ -2797,7 +2910,8 @@ private data class DockGlassRendererElement(
             isDark = isDark,
             dockCornerRadius = dockCornerRadius,
             lensCornerRadius = lensCornerRadius,
-            baseInnerHeight = baseInnerHeight
+            baseInnerHeight = baseInnerHeight,
+            fastCollapse = fastCollapse
         )
     }
 }
@@ -2813,7 +2927,8 @@ private class DockGlassRendererNode(
     private var isDark: Boolean,
     private var dockCornerRadius: Dp,
     private var lensCornerRadius: Dp,
-    private var baseInnerHeight: Dp
+    private var baseInnerHeight: Dp,
+    private var fastCollapse: Boolean
 ) : Modifier.Node(),
     DrawModifierNode,
     CompositionLocalConsumerModifierNode {
@@ -2916,7 +3031,8 @@ private class DockGlassRendererNode(
         isDark: Boolean,
         dockCornerRadius: Dp,
         lensCornerRadius: Dp,
-        baseInnerHeight: Dp
+        baseInnerHeight: Dp,
+        fastCollapse: Boolean
     ) {
         if (this.appBackdrop !== appBackdrop) {
             this.appBackdrop?.removeListener(onAppSourceDrawn)
@@ -2933,7 +3049,8 @@ private class DockGlassRendererNode(
             this.isDark != isDark ||
             this.dockCornerRadius != dockCornerRadius ||
             this.lensCornerRadius != lensCornerRadius ||
-            this.baseInnerHeight != baseInnerHeight
+            this.baseInnerHeight != baseInnerHeight ||
+            this.fastCollapse != fastCollapse
         this.restBoundsProvider = restBoundsProvider
         this.frameProvider = frameProvider
         this.dockStyle = dockStyle
@@ -2944,6 +3061,7 @@ private class DockGlassRendererNode(
         this.dockCornerRadius = dockCornerRadius
         this.lensCornerRadius = lensCornerRadius
         this.baseInnerHeight = baseInnerHeight
+        this.fastCollapse = fastCollapse
         if (changed && isAttached) {
             invalidateDraw()
         }
@@ -3170,6 +3288,26 @@ private class DockGlassRendererNode(
             source.sourceSize.height > 0
 
         if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (fastCollapse && frame.liftSeen <= 0f) {
+                val dockTransform = computeAlignedAppBackdropTransform(
+                    size, source, restBounds, frame.barSwellX, frame.barSwellY, frame.barTranslateX, 0f, 0f
+                )
+                val shared = source.sharedFrost?.prepare(this, source, effectiveDockStyle, dockTransform)
+                if (shared != null) {
+                    clipPath(pillPath) {
+                        shared.draw(this, dockTransform)
+                    }
+                    drawSimpleFrost(pillPath, effectiveDockStyle, frame.glow, overCapture = true)
+                    drawRestingPlatter(
+                        lensRect = frame.lensRectInDock,
+                        liftClamped = frame.liftClamped,
+                        baseInnerHeightPx = baseInnerHeightPx,
+                        baseLensCornerPx = baseLensCornerPx
+                    )
+                    drawContent()
+                    return
+                }
+            }
             drawApi33DockAndLens(
                 source = source,
                 restBounds = restBounds,
@@ -3927,7 +4065,8 @@ fun Modifier.morphingLiquidGlass(
     cornerRadiusPxProvider: Density.(Size) -> Float,
     placementProvider: Density.(Size) -> MorphGlassPlacement,
     glassAlphaProvider: () -> Float,
-    clipContentProvider: () -> Boolean = { true }
+    clipContentProvider: () -> Boolean = { true },
+    fastTransitionProvider: (() -> Boolean)? = null
 ): Modifier = this then MorphingLiquidGlassElement(
     backdrop = backdrop,
     style = style,
@@ -3936,7 +4075,8 @@ fun Modifier.morphingLiquidGlass(
     cornerRadiusPxProvider = cornerRadiusPxProvider,
     placementProvider = placementProvider,
     glassAlphaProvider = glassAlphaProvider,
-    clipContentProvider = clipContentProvider
+    clipContentProvider = clipContentProvider,
+    fastTransitionProvider = fastTransitionProvider
 )
 
 private data class MorphingLiquidGlassElement(
@@ -3947,7 +4087,8 @@ private data class MorphingLiquidGlassElement(
     val cornerRadiusPxProvider: Density.(Size) -> Float,
     val placementProvider: Density.(Size) -> MorphGlassPlacement,
     val glassAlphaProvider: () -> Float,
-    val clipContentProvider: () -> Boolean
+    val clipContentProvider: () -> Boolean,
+    val fastTransitionProvider: (() -> Boolean)?
 ) : ModifierNodeElement<MorphingLiquidGlassNode>() {
     override fun create(): MorphingLiquidGlassNode = MorphingLiquidGlassNode(
         backdrop = backdrop,
@@ -3957,7 +4098,8 @@ private data class MorphingLiquidGlassElement(
         cornerRadiusPxProvider = cornerRadiusPxProvider,
         placementProvider = placementProvider,
         glassAlphaProvider = glassAlphaProvider,
-        clipContentProvider = clipContentProvider
+        clipContentProvider = clipContentProvider,
+        fastTransitionProvider = fastTransitionProvider
     )
 
     override fun update(node: MorphingLiquidGlassNode) {
@@ -3969,7 +4111,8 @@ private data class MorphingLiquidGlassElement(
             cornerRadiusPxProvider = cornerRadiusPxProvider,
             placementProvider = placementProvider,
             glassAlphaProvider = glassAlphaProvider,
-            clipContentProvider = clipContentProvider
+            clipContentProvider = clipContentProvider,
+            fastTransitionProvider = fastTransitionProvider
         )
     }
 }
@@ -3982,7 +4125,8 @@ private class MorphingLiquidGlassNode(
     private var cornerRadiusPxProvider: Density.(Size) -> Float,
     private var placementProvider: Density.(Size) -> MorphGlassPlacement,
     private var glassAlphaProvider: () -> Float,
-    private var clipContentProvider: () -> Boolean
+    private var clipContentProvider: () -> Boolean,
+    private var fastTransitionProvider: (() -> Boolean)?
 ) : Modifier.Node(),
     DrawModifierNode,
     CompositionLocalConsumerModifierNode {
@@ -4001,6 +4145,7 @@ private class MorphingLiquidGlassNode(
 
     private var cachedPathRect: Rect = Rect.Zero
     private var cachedPathRadiusPx: Float = -1f
+    private var cachedPathWasSuperellipse: Boolean = false
     private val reusablePath = Path()
 
     private val onSourceDrawn: () -> Unit = {
@@ -4054,7 +4199,8 @@ private class MorphingLiquidGlassNode(
         cornerRadiusPxProvider: Density.(Size) -> Float,
         placementProvider: Density.(Size) -> MorphGlassPlacement,
         glassAlphaProvider: () -> Float,
-        clipContentProvider: () -> Boolean
+        clipContentProvider: () -> Boolean,
+        fastTransitionProvider: (() -> Boolean)?
     ) {
         if (this.backdrop !== backdrop) {
             this.backdrop?.removeListener(onSourceDrawn)
@@ -4072,6 +4218,7 @@ private class MorphingLiquidGlassNode(
         this.placementProvider = placementProvider
         this.glassAlphaProvider = glassAlphaProvider
         this.clipContentProvider = clipContentProvider
+        this.fastTransitionProvider = fastTransitionProvider
         if (changed && isAttached) {
             invalidateDraw()
         }
@@ -4159,11 +4306,17 @@ private class MorphingLiquidGlassNode(
             return
         }
 
-        if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx) {
+        val needSuperellipse = glassAlpha > 0.002f
+        if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx || cachedPathWasSuperellipse != needSuperellipse) {
             reusablePath.reset()
-            reusablePath.addSuperellipseRoundRect(rect, radiusPx)
+            if (needSuperellipse) {
+                reusablePath.addSuperellipseRoundRect(rect, radiusPx)
+            } else {
+                reusablePath.addRoundRect(RoundRect(rect, CornerRadius(radiusPx, radiusPx)))
+            }
             cachedPathRect = rect
             cachedPathRadiusPx = radiusPx
+            cachedPathWasSuperellipse = needSuperellipse
         }
         val shapePath = reusablePath
 
@@ -4180,14 +4333,35 @@ private class MorphingLiquidGlassNode(
         clipPath(shapePath) {
             if (glassAlpha > 0.002f) {
                 if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    this@draw.drawApi33MorphGlass(
-                        source = source,
-                        rect = rect,
-                        radiusPx = radiusPx,
-                        effectiveStyle = effectiveStyle,
-                        quality = config.quality,
-                        glassAlpha = glassAlpha
-                    )
+                    if (fastTransitionProvider?.invoke() == true) {
+                        val placement = placementProvider(this@draw, size)
+                        val transform = computeTransform(source, placement, bleedPx = 0f)
+                        val shared = source.sharedFrost?.prepare(this@draw, source, effectiveStyle, transform)
+                        if (shared != null) {
+                            translate(left = rect.left, top = rect.top) {
+                                shared.draw(this, transform)
+                            }
+                            drawSimpleFrost(shapePath, effectiveStyle, glassAlpha, overCapture = true)
+                        } else {
+                            this@draw.drawApi33MorphGlass(
+                                source = source,
+                                rect = rect,
+                                radiusPx = radiusPx,
+                                effectiveStyle = effectiveStyle,
+                                quality = config.quality,
+                                glassAlpha = glassAlpha
+                            )
+                        }
+                    } else {
+                        this@draw.drawApi33MorphGlass(
+                            source = source,
+                            rect = rect,
+                            radiusPx = radiusPx,
+                            effectiveStyle = effectiveStyle,
+                            quality = config.quality,
+                            glassAlpha = glassAlpha
+                        )
+                    }
                 } else if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     this@draw.drawApi31MorphGlass(
                         source = source,
@@ -4217,8 +4391,8 @@ private class MorphingLiquidGlassNode(
         val bleedPx = ceil(bleedDp * density).coerceAtLeast(0f)
         val rawW = ceil(rect.width + bleedPx * 2f).toInt().coerceAtLeast(1)
         val rawH = ceil(rect.height + bleedPx * 2f).toInt().coerceAtLeast(1)
-        val quantW = quantizeLayerExtent(rawW, 64)
-        val quantH = quantizeLayerExtent(rawH, 64)
+        val quantW = quantizeLayerExtent(rawW, 128)
+        val quantH = quantizeLayerExtent(rawH, 128)
 
         val gLayer = ensureGlassLayer()
         gLayer.clip = true
@@ -4382,8 +4556,8 @@ private class MorphingLiquidGlassNode(
         val blurDp = if (effectiveStyle.haze > 0f) effectiveStyle.hazeBlur else effectiveStyle.blur
         val blurPx = blurDp * density
         val bleedPx = ceil(min(blurPx * 1.5f, 36f)).coerceAtLeast(0f)
-        val quantW = quantizeLayerExtent(ceil(rect.width + bleedPx * 2f).toInt().coerceAtLeast(1), 64)
-        val quantH = quantizeLayerExtent(ceil(rect.height + bleedPx * 2f).toInt().coerceAtLeast(1), 64)
+        val quantW = quantizeLayerExtent(ceil(rect.width + bleedPx * 2f).toInt().coerceAtLeast(1), 128)
+        val quantH = quantizeLayerExtent(ceil(rect.height + bleedPx * 2f).toInt().coerceAtLeast(1), 128)
 
         val gLayer = ensureGlassLayer()
         val placement = placementProvider(this, size)
@@ -4422,29 +4596,33 @@ fun Modifier.morphingOutsideShadows(
     shadows: List<LiquidGlassShadow>,
     rectProvider: Density.(Size) -> Rect,
     cornerRadiusPxProvider: Density.(Size) -> Float,
-    alphaProvider: () -> Float
+    alphaProvider: () -> Float,
+    fastTransitionProvider: (() -> Boolean)? = null
 ): Modifier = this then MorphingOutsideShadowsElement(
     shadows = shadows,
     rectProvider = rectProvider,
     cornerRadiusPxProvider = cornerRadiusPxProvider,
-    alphaProvider = alphaProvider
+    alphaProvider = alphaProvider,
+    fastTransitionProvider = fastTransitionProvider
 )
 
 private data class MorphingOutsideShadowsElement(
     val shadows: List<LiquidGlassShadow>,
     val rectProvider: Density.(Size) -> Rect,
     val cornerRadiusPxProvider: Density.(Size) -> Float,
-    val alphaProvider: () -> Float
+    val alphaProvider: () -> Float,
+    val fastTransitionProvider: (() -> Boolean)?
 ) : ModifierNodeElement<MorphingOutsideShadowsNode>() {
     override fun create(): MorphingOutsideShadowsNode = MorphingOutsideShadowsNode(
         shadows = shadows,
         rectProvider = rectProvider,
         cornerRadiusPxProvider = cornerRadiusPxProvider,
-        alphaProvider = alphaProvider
+        alphaProvider = alphaProvider,
+        fastTransitionProvider = fastTransitionProvider
     )
 
     override fun update(node: MorphingOutsideShadowsNode) {
-        node.updateParams(shadows, rectProvider, cornerRadiusPxProvider, alphaProvider)
+        node.updateParams(shadows, rectProvider, cornerRadiusPxProvider, alphaProvider, fastTransitionProvider)
     }
 }
 
@@ -4452,7 +4630,8 @@ private class MorphingOutsideShadowsNode(
     private var shadows: List<LiquidGlassShadow>,
     private var rectProvider: Density.(Size) -> Rect,
     private var cornerRadiusPxProvider: Density.(Size) -> Float,
-    private var alphaProvider: () -> Float
+    private var alphaProvider: () -> Float,
+    private var fastTransitionProvider: (() -> Boolean)?
 ) : Modifier.Node(),
     DrawModifierNode,
     CompositionLocalConsumerModifierNode {
@@ -4503,13 +4682,15 @@ private class MorphingOutsideShadowsNode(
         shadows: List<LiquidGlassShadow>,
         rectProvider: Density.(Size) -> Rect,
         cornerRadiusPxProvider: Density.(Size) -> Float,
-        alphaProvider: () -> Float
+        alphaProvider: () -> Float,
+        fastTransitionProvider: (() -> Boolean)?
     ) {
         val changed = this.shadows != shadows
         this.shadows = shadows
         this.rectProvider = rectProvider
         this.cornerRadiusPxProvider = cornerRadiusPxProvider
         this.alphaProvider = alphaProvider
+        this.fastTransitionProvider = fastTransitionProvider
         if (changed && isAttached) {
             cachedShadows = null
             invalidateDraw()
@@ -4525,6 +4706,32 @@ private class MorphingOutsideShadowsNode(
             return
         }
 
+        val existing = shadowLayer
+        if (fastTransitionProvider?.invoke() == true &&
+            existing != null &&
+            cachedShadows == shadows &&
+            cachedDensity == density &&
+            cachedRect.width > 1f &&
+            cachedRect.height > 1f &&
+            existing.size.width > 0 &&
+            existing.size.height > 0
+        ) {
+            val sx = rect.width / cachedRect.width
+            val sy = rect.height / cachedRect.height
+            if (kotlin.math.abs(sx - sy) <= 0.04f && sx in 0.85f..1.15f && sy in 0.85f..1.15f) {
+                existing.alpha = alpha
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    canvas.translate(rect.left - cachedReach * sx, rect.top - cachedReach * sy)
+                    canvas.scale(sx, sy)
+                    drawLayer(existing)
+                    canvas.restore()
+                }
+                drawContent()
+                return
+            }
+        }
+
         if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx) {
             reusablePath.reset()
             reusablePath.addSuperellipseRoundRect(rect, radiusPx)
@@ -4533,7 +4740,6 @@ private class MorphingOutsideShadowsNode(
         }
         val shapePath = reusablePath
 
-        val existing = shadowLayer
         if (existing != null &&
             cachedRect == rect &&
             cachedRadiusPx == radiusPx &&
@@ -4566,8 +4772,8 @@ private class MorphingOutsideShadowsNode(
 
         val ctx = ensureGraphicsContext()
         val reachInt = ceil(reach).toInt()
-        val quantW = quantizeLayerExtent(ceil(rect.width).toInt() + reachInt * 2, 64)
-        val quantH = quantizeLayerExtent(ceil(rect.height).toInt() + reachInt * 2, 64)
+        val quantW = quantizeLayerExtent(ceil(rect.width).toInt() + reachInt * 2, 128)
+        val quantH = quantizeLayerExtent(ceil(rect.height).toInt() + reachInt * 2, 128)
         val target = existing ?: ctx.createGraphicsLayer().also { shadowLayer = it }
         target.clip = false
         val shiftX = reachInt - rect.left

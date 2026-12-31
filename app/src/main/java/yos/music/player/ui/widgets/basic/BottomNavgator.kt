@@ -237,6 +237,7 @@ internal fun LiquidGlassBottomDock(
     collapse: Float,
     palette: DockPalette,
     compactLabel: String,
+    fastTransition: Boolean = false,
     onExpand: () -> Unit
 ) {
     val (isDark, surfaceContainer, activeColor) = palette
@@ -268,6 +269,7 @@ internal fun LiquidGlassBottomDock(
             barPadding = 4.dp,
             surfaceContainer = surfaceContainer,
             activeColor = activeColor,
+            fastTransition = fastTransition,
             modifier = Modifier.fillMaxWidth()
         ) { index, selected ->
             val item = items[index]

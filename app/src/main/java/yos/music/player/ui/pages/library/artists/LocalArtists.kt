@@ -1,5 +1,7 @@
 package yos.music.player.ui.pages.library.artists
 
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,16 +22,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import yos.music.player.ui.pages.library.albums.loadAlbumSample
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import yos.music.player.ui.pages.library.LibraryDivider
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -57,13 +64,16 @@ import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.toUI
-import yos.music.player.ui.widgets.basic.SearchTextField
 import androidx.compose.ui.geometry.Rect
 import yos.music.player.ui.widgets.basic.AlphabetIndexBar
+import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
-import yos.music.player.ui.widgets.basic.buildAlphabetIndexMap
+import yos.music.player.ui.widgets.basic.TitleSearchConfig
+import yos.music.player.ui.widgets.basic.artworkCacheKey
+import yos.music.player.ui.widgets.basic.cachedArtworkThumbnail
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberAlphabetIndexMap
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
 @Composable
@@ -128,17 +138,31 @@ fun LocalArtists(
             val list = rememberLibrarySearch(ordered, searchText) { entry, query ->
                 query.isBlank() || entry.name.contains(query, ignoreCase = true)
             }
+            val artistCovers by produceState(
+                initialValue = LibraryIndexCache.peekArtistCovers(librarySongs).orEmpty(),
+                key1 = LibraryRef(librarySongs),
+                key2 = MusicLibrary.playCountVersion
+            ) {
+                value = withContext(Dispatchers.Default) {
+                    LibraryIndexCache.getOrComputeArtistCovers(librarySongs)
+                }
+            }
 
             val showIndexBar = searchText.value.isBlank() && list.size >= 24 && mode == ArtistSort.NAME
-            val indexSections = remember(LibraryRef(list), showIndexBar) {
-                if (!showIndexBar) emptyMap()
-                else buildAlphabetIndexMap(list) { it.name }
-            }
+            val indexSections = rememberAlphabetIndexMap(
+                items = list,
+                enabled = showIndexBar
+            ) { it.name }
 
             Box(Modifier.fillMaxSize()) {
             Title(
                 title = stringResource(id = R.string.page_library_artists), onBack = onBack,
                 state = listState,
+                searchConfig = TitleSearchConfig(
+                    query = searchText.value,
+                    onQueryChange = { searchText.value = it },
+                    placeholder = stringResource(id = R.string.page_library_search_artists)
+                ),
                 rightBarIcon = {
                     TitleBarIcon(
                         modifier = Modifier.floatingPopupMenuTrigger(
@@ -153,34 +177,14 @@ fun LocalArtists(
                     )
                 }
             ) {
-                item("SearchField") {
-                    val keyboardController = LocalSoftwareKeyboardController.current
-
-                    SearchTextField(
-                        text = searchText.value,
-                        placeholder = stringResource(id = R.string.page_library_search_artists),
-                        onValueChange = {
-                            searchText.value = it
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .padding(top = 5.dp, bottom = 12.dp)
-                            .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
-                        onSearch = {
-                            if (searchText.value.isNotEmpty()) {
-                                keyboardController?.hide()
-                            }
-                        })
-                }
-
                 itemsIndexed(
                     list,
                     key = { _, artist -> "artist_${artist.name}" },
                     contentType = { _, _ -> "artist" }
                 ) { index, artist ->
-                    ArtistItem(entry = artist) {
-                        artist.songs.firstOrNull()?.thumb?.let { uri ->
+                    val cover = artistCovers[artist.name] ?: artist.songs.firstNotNullOfOrNull { it.thumb }
+                    ArtistItem(entry = artist, cover = cover) {
+                        cover?.let { uri ->
                             scope.launch { loadAlbumSample(context, uri) }
                         }
                         if (onOpenArtist != null) {
@@ -198,7 +202,7 @@ fun LocalArtists(
                 AlphabetIndexBar(
                     sections = indexSections,
                     listState = listState,
-                    headerItemCount = 2
+                    headerItemCount = if (yos.music.player.ui.theme.isLandscape()) 0 else 1
                 )
             }
             }
@@ -210,6 +214,7 @@ fun LocalArtists(
 private fun LazyItemScope.ArtistItem(
     modifier: Modifier = Modifier,
     entry: ArtistLibraryEntry,
+    cover: Uri?,
     onClick: () -> Unit
 ) =
     Row(
@@ -225,22 +230,36 @@ private fun LazyItemScope.ArtistItem(
         val songs = entry.songs
         val albumCount = entry.albumCount
         val context = LocalContext.current
-        val thumb = songs.firstOrNull()?.thumb
-        val request = remember(context, thumb) {
-            ImageRequest.Builder(context)
-                .data(thumb)
-                .error(R.drawable.songcredits_monogram_person)
-                .placeholder(R.drawable.songcredits_monogram_person)
-                .fallback(R.drawable.songcredits_monogram_person)
-                .allowHardware(true)
-                .precision(Precision.INEXACT)
-                .size(128)
-                .build()
+        val cached = remember(context, cover) {
+            cover?.let { cachedArtworkThumbnail(context, it, ImageQuality.LOW) }
         }
-        AsyncImage(
-            model = request, contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = Modifier.size(52.dp).clip(CircleShape)
-        )
+        if (cached != null) {
+            Image(
+                bitmap = cached.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(52.dp).clip(CircleShape)
+            )
+        } else {
+            val request = remember(context, cover) {
+                val cacheKey = artworkCacheKey(cover, ImageQuality.LOW)
+                ImageRequest.Builder(context)
+                    .data(cover)
+                    .memoryCacheKey(cacheKey)
+                    .placeholderMemoryCacheKey(cacheKey)
+                    .error(R.drawable.songcredits_monogram_person)
+                    .placeholder(R.drawable.songcredits_monogram_person)
+                    .fallback(R.drawable.songcredits_monogram_person)
+                    .allowHardware(true)
+                    .precision(Precision.INEXACT)
+                    .size(128)
+                    .build()
+            }
+            AsyncImage(
+                model = request, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.size(52.dp).clip(CircleShape)
+            )
+        }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
             Text(

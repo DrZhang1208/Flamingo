@@ -159,6 +159,20 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                 }
                 SettingsLibrary.preload()
                 yos.music.player.data.libraries.ListenStatsLibrary.preload()
+                kotlinx.coroutines.delay(800L)
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        yos.music.player.data.libraries.LibraryIndexCache.prewarmForStartup(
+                            songs = MusicLibrary.songs,
+                            songSort = SettingsLibrary.SongSort,
+                            songDesc = SettingsLibrary.EnableDescending,
+                            albumSort = SettingsLibrary.AlbumSortMode,
+                            albumDesc = SettingsLibrary.AlbumSortDescending,
+                            artistSort = SettingsLibrary.ArtistSortMode,
+                            artistDesc = SettingsLibrary.ArtistSortDescending
+                        )
+                    }
+                }
             }
         } else null
         if (!recoveringFromCrash) yos.music.player.data.download.OfflineDownloadManager.init(this)

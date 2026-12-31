@@ -1,6 +1,7 @@
 package yos.music.player.ui.pages
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +31,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,43 +41,48 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
-import io.github.alexzhirkevich.cupertino.icons.outlined.CalendarBadgePlus
-import io.github.alexzhirkevich.cupertino.icons.outlined.ClockArrowCirclepath
-import io.github.alexzhirkevich.cupertino.icons.outlined.Shuffle
-import io.github.alexzhirkevich.cupertino.icons.outlined.Star
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.code.utils.player.FadeExo.fadePause
+import yos.music.player.code.utils.player.FadeExo.fadePlay
+import yos.music.player.code.utils.player.RadioStation
 import yos.music.player.data.libraries.FavPlayListLibrary
-import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
@@ -80,44 +90,87 @@ import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.data.objects.MediaViewModelObject
+import yos.music.player.ui.LocalTransitionWork
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.settings.SettingsChevron
 import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
-import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 
 private val HomeCardShape = YosRoundedCornerShape(16.dp)
+private val ForYouCardShape = YosRoundedCornerShape(18.dp)
+private val ForYouBottomScrim = Brush.verticalGradient(
+    0.28f to Color.Transparent,
+    0.68f to Color.Black.copy(alpha = 0.56f),
+    1f to Color.Black.copy(alpha = 0.84f)
+)
+private val ForYouFavoriteFallbackBrush = Brush.linearGradient(
+    colors = listOf(Color(0xFFFF2D55), Color(0xFFFF6482)),
+    start = Offset.Zero,
+    end = Offset.Infinite
+)
+private val ForYouDefaultFallbackBrush = Brush.linearGradient(
+    colors = listOf(Color(0xFF3A3F58), Color(0xFF1D2030)),
+    start = Offset.Zero,
+    end = Offset.Infinite
+)
 
-// Let clickable create the interaction source and animation only on first use.
+private val MusicPressLayer = Modifier.graphicsLayer()
+
+// Isolate press zoom into its own RenderNode so releasing a card on a scrolled
+// list never invalidates Title's backdrop source or progressive blur overlay.
 internal fun Modifier.musicPress(onClick: () -> Unit): Modifier =
-    clickable(interactionSource = null, indication = MusicPress, role = Role.Button, onClick = onClick)
+    this.then(MusicPressLayer)
+        .clickable(interactionSource = null, indication = MusicPress, role = Role.Button, onClick = onClick)
 
 private data object MusicPress : IndicationNodeFactory {
-    private val spec = spring<Float>(dampingRatio = 0.78f, stiffness = 610f)
+    private val spec = spring<Float>(dampingRatio = 0.86f, stiffness = 720f)
 
-    override fun create(interactionSource: InteractionSource): Modifier.Node = object : Modifier.Node(), DrawModifierNode {
-        private lateinit var zoom: Animatable<Float, *>
+    override fun create(interactionSource: InteractionSource): Modifier.Node =
+        object : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+            private lateinit var zoom: Animatable<Float, *>
 
-        override fun onAttach() {
-            zoom = Animatable(1f)
-            coroutineScope.launch {
-                interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest {
-                    zoom.animateTo(if (it is PressInteraction.Press) 0.955f else 1f, spec)
+            override fun onAttach() {
+                zoom = Animatable(1f)
+                coroutineScope.launch {
+                    interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest { press ->
+                        if (press is PressInteraction.Press) {
+                            zoom.animateTo(0.955f, spec)
+                        } else {
+                            val transitionWork = currentValueOf(LocalTransitionWork)
+                            if (transitionWork == null) {
+                                zoom.animateTo(1f, spec)
+                            } else if (transitionWork.moving) {
+                                zoom.snapTo(1f)
+                            } else {
+                                coroutineScope {
+                                    val animJob = launch { zoom.animateTo(1f, spec) }
+                                    val watchJob = launch {
+                                        snapshotFlow { transitionWork.moving }.first { it }
+                                        animJob.cancel()
+                                    }
+                                    animJob.join()
+                                    watchJob.cancel()
+                                }
+                                if (zoom.value != 1f) zoom.snapTo(1f)
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        override fun ContentDrawScope.draw() {
-            val factor = zoom.value
-            if (factor == 1f) drawContent()
-            else scale(factor) { this@draw.drawContent() }
+            override fun ContentDrawScope.draw() {
+                val factor = zoom.value
+                if (factor == 1f) drawContent()
+                else scale(factor) { this@draw.drawContent() }
+            }
         }
-    }
 }
 
 @Composable
@@ -173,19 +226,191 @@ internal fun MusicEmptyState(text: String, action: String? = null, onAction: () 
     }
 }
 
-private data class QuickEntryData(
-    val painter: Painter,
+private enum class ForYouKind { WANDER, FAVORITES, UNPLAYED, RECENT_ADDED, SHUFFLE }
+
+private data class ForYouCardModel(
+    val kind: ForYouKind,
+    val eyebrow: String,
     val title: String,
     val subtitle: String,
-    val highlighted: Boolean = false,
-    val onClick: () -> Unit
+    val cover: Uri?
 )
 
+private fun pickDistinctCover(
+    candidates: Iterable<YosMediaItem>,
+    used: MutableSet<Uri>
+): Uri? {
+    var fallback: Uri? = null
+    for (song in candidates) {
+        val thumb = song.thumb ?: continue
+        if (fallback == null) fallback = thumb
+        if (used.add(thumb)) return thumb
+    }
+    return fallback
+}
+
+private class ForYouCacheKey(
+    val songs: List<YosMediaItem>,
+    val favSize: Int,
+    val countVersion: Long,
+    val topSongUri: Uri?
+) {
+    override fun equals(other: Any?): Boolean =
+        other is ForYouCacheKey && songs === other.songs && favSize == other.favSize &&
+            countVersion == other.countVersion && topSongUri == other.topSongUri
+    override fun hashCode(): Int =
+        31 * (31 * (31 * System.identityHashCode(songs) + favSize) + countVersion.hashCode()) + (topSongUri?.hashCode() ?: 0)
+}
+
+@Volatile private var forYouCache: Pair<ForYouCacheKey, List<ForYouCardModel>>? = null
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun HomeQuickEntries(navController: NavController, songs: List<YosMediaItem>, stats: ListenStatsUiData?) {
+internal fun HomeForYouCarousel(
+    navController: NavController,
+    songs: List<YosMediaItem>,
+    stats: ListenStatsUiData?
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val favorites = FavPlayListLibrary.favPlayList.size
+    val favList = FavPlayListLibrary.favPlayList
+    val activeStation = if (MediaController.wanderMode.value) MediaController.activeRadioStation.value else null
+    val isActivelyPlaying = MediaViewModelObject.isPlaying.value
+    val topSongUri = stats?.topSongsAll?.firstOrNull()?.song?.uri
+    val playCountVersion = MusicLibrary.playCountVersion
+    val cacheKey = remember(LibraryRef(songs), favList.size, playCountVersion, topSongUri) {
+        ForYouCacheKey(songs, favList.size, playCountVersion, topSongUri)
+    }
+    val cachedCards = forYouCache?.takeIf { it.first == cacheKey }?.second
+
+    val cards by produceState<List<ForYouCardModel>>(
+        initialValue = cachedCards.orEmpty(),
+        key1 = cacheKey
+    ) {
+        if (cachedCards != null) {
+            value = cachedCards
+            return@produceState
+        }
+        val computed = withContext(Dispatchers.Default) {
+            val playCounts = MusicLibrary.getPlayCountSnapshot()
+            val used = HashSet<Uri>()
+            val result = ArrayList<ForYouCardModel>(5)
+
+            // Single O(N) pass to resolve unplayed cover/presence, newest added cover, and fallback covers.
+            var hasUnplayed = false
+            var newestDate = Long.MIN_VALUE
+            var newestCover: Uri? = null
+            val unplayedCandidates = ArrayList<Uri>(8)
+            var firstCover: Uri? = null
+            var lastCover: Uri? = null
+            for (song in songs) {
+                val thumb = song.thumb
+                val plays = song.uri?.toString()?.let { playCounts[it] } ?: 0
+                if (plays == 0) {
+                    hasUnplayed = true
+                    if (thumb != null && unplayedCandidates.size < 8) unplayedCandidates.add(thumb)
+                }
+                if (thumb != null) {
+                    if (firstCover == null) firstCover = thumb
+                    lastCover = thumb
+                    val date = song.addDate ?: 0L
+                    if (date >= newestDate) {
+                        newestDate = date
+                        newestCover = thumb
+                    }
+                }
+            }
+
+            fun takeDistinct(vararg uris: Uri?): Uri? {
+                var fallback: Uri? = null
+                for (u in uris) {
+                    if (u == null) continue
+                    if (fallback == null) fallback = u
+                    if (used.add(u)) return u
+                }
+                return fallback
+            }
+
+            val topSongCover = stats?.topSongsAll?.firstOrNull { it.song.thumb != null }?.song?.thumb
+            result.add(
+                ForYouCardModel(
+                    kind = ForYouKind.WANDER,
+                    eyebrow = "曲库电台",
+                    title = "私人漫游",
+                    subtitle = "从你的资料库连续播放",
+                    cover = takeDistinct(topSongCover, firstCover)
+                )
+            )
+
+            val favCover = if (favList.isNotEmpty()) pickDistinctCover(favList, used) else null
+            result.add(
+                ForYouCardModel(
+                    kind = ForYouKind.FAVORITES,
+                    eyebrow = "喜爱歌曲",
+                    title = "我的收藏",
+                    subtitle = "${favList.size} 首歌曲",
+                    cover = favCover
+                )
+            )
+
+            if (hasUnplayed) {
+                val unplayedCover = unplayedCandidates.firstOrNull { used.add(it) } ?: unplayedCandidates.firstOrNull()
+                result.add(
+                    ForYouCardModel(
+                        kind = ForYouKind.UNPLAYED,
+                        eyebrow = "新发现",
+                        title = "尚未播放",
+                        subtitle = "听听还没放过的歌",
+                        cover = unplayedCover
+                    )
+                )
+            }
+
+            result.add(
+                ForYouCardModel(
+                    kind = ForYouKind.RECENT_ADDED,
+                    eyebrow = "来自资料库",
+                    title = "最近添加",
+                    subtitle = "新加入的单曲与专辑",
+                    cover = takeDistinct(newestCover, lastCover, firstCover)
+                )
+            )
+
+            val shuffleCover = songs.asReversed().firstNotNullOfOrNull { s ->
+                s.thumb?.takeIf { used.add(it) }
+            } ?: lastCover ?: firstCover
+            result.add(
+                ForYouCardModel(
+                    kind = ForYouKind.SHUFFLE,
+                    eyebrow = "全部曲库",
+                    title = "随机畅听",
+                    subtitle = "${songs.size} 首歌曲",
+                    cover = shuffleCover
+                )
+            )
+            result
+        }
+        forYouCache = cacheKey to computed
+        value = computed
+    }
+
+    fun toggleRadio(station: RadioStation) {
+        if (activeStation?.id == station.id) {
+            val player = MediaController.commandPlayer()
+            if (isActivelyPlaying || MediaViewModelObject.isBuffering.value) player?.fadePause()
+            else player?.fadePlay()
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val started = MediaController.startRadio(station)
+            if (!started) {
+                withContext(Dispatchers.Main) {
+                    val msg = if (station is RadioStation.Favorites) "还没有收藏歌曲" else "暂无可播放的歌曲"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     fun openList(title: String, kind: LibraryListKind, load: () -> List<YosMediaItem>) {
         scope.launch {
@@ -195,125 +420,185 @@ internal fun HomeQuickEntries(navController: NavController, songs: List<YosMedia
         }
     }
 
-    val entries = listOf(
-        QuickEntryData(
-            painter = rememberVectorPainter(CupertinoIcons.Outlined.Shuffle),
-            title = stringResource(R.string.home_quick_shuffle),
-            subtitle = stringResource(R.string.home_quick_shuffle_desc),
-            highlighted = true
-        ) { scope.launch(Dispatchers.IO) { MediaController.startWander() } },
-        QuickEntryData(
-            painter = rememberVectorPainter(CupertinoIcons.Outlined.Star),
-            title = stringResource(R.string.home_quick_favorites),
-            subtitle = stringResource(R.string.home_entry_songs_count, favorites)
-        ) {
-            LibraryObject.setTargetListWithTitle(
-                context.getString(R.string.page_library_playlists_fav_title),
-                emptyList(),
-                LibraryListKind.PLAYLIST
-            )
-            navController.toUI(UI.NormalMusic)
-        },
-        QuickEntryData(
-            painter = rememberVectorPainter(CupertinoIcons.Outlined.ClockArrowCirclepath),
-            title = stringResource(R.string.listen_stats_recent_songs),
-            subtitle = stringResource(R.string.home_entry_songs_count, stats?.recentSongCount ?: 0)
-        ) {
-            openList(context.getString(R.string.listen_stats_recent_songs), LibraryListKind.RECENT_PLAYED) {
-                val recent = ListenStatsLibrary.getRecentUris(200)
-                if (recent.isEmpty()) emptyList() else {
-                    val byUri = MusicLibrary.indexSongs(MusicLibrary.songs)
-                    recent.mapNotNull { byUri[Uri.parse(it)] }
-                }
+    fun handleCardClick(kind: ForYouKind) {
+        when (kind) {
+            ForYouKind.WANDER -> toggleRadio(RadioStation.PersonalWander)
+            ForYouKind.FAVORITES -> {
+                LibraryObject.setTargetListWithTitle(
+                    context.getString(R.string.page_library_playlists_fav_title),
+                    emptyList(),
+                    LibraryListKind.PLAYLIST
+                )
+                navController.toUI(UI.NormalMusic)
             }
-        },
-        QuickEntryData(
-            painter = rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
-            title = stringResource(R.string.home_quick_recent_added),
-            subtitle = stringResource(R.string.home_entry_songs_count, songs.size)
-        ) {
-            openList(context.getString(R.string.home_quick_recent_added), LibraryListKind.RECENT_ADDED) {
+            ForYouKind.UNPLAYED -> openList("尚未播放", LibraryListKind.UNPLAYED) {
+                MusicLibrary.songs.filter { MusicLibrary.getPlayCount(it.uri) == 0 }
+            }
+            ForYouKind.RECENT_ADDED -> openList(
+                context.getString(R.string.home_quick_recent_added),
+                LibraryListKind.RECENT_ADDED
+            ) {
                 MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
             }
-        }
-    )
-
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current, top = 2.dp)
-    ) {
-        if (maxWidth >= 640.dp) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                entries.forEach { entry ->
-                    QuickEntryCard(entry, Modifier.weight(1f))
+            ForYouKind.SHUFFLE -> scope.launch(Dispatchers.IO) {
+                val all = MusicLibrary.songs
+                if (all.isNotEmpty()) {
+                    val shuffled = all.shuffled()
+                    MediaController.prepare(shuffled.first(), shuffled, queueIndex = 0)
                 }
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickEntryCard(entries[0], Modifier.weight(1f))
-                    QuickEntryCard(entries[1], Modifier.weight(1f))
+        }
+    }
+
+    fun handlePlayClick(kind: ForYouKind) {
+        when (kind) {
+            ForYouKind.WANDER -> toggleRadio(RadioStation.PersonalWander)
+            ForYouKind.FAVORITES -> toggleRadio(RadioStation.Favorites)
+            ForYouKind.UNPLAYED -> scope.launch(Dispatchers.IO) {
+                val unplayed = MusicLibrary.songs.filter { MusicLibrary.getPlayCount(it.uri) == 0 }
+                if (unplayed.isNotEmpty()) {
+                    val shuffled = unplayed.shuffled()
+                    MediaController.prepare(shuffled.first(), shuffled, queueIndex = 0)
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickEntryCard(entries[2], Modifier.weight(1f))
-                    QuickEntryCard(entries[3], Modifier.weight(1f))
+            }
+            ForYouKind.RECENT_ADDED -> scope.launch(Dispatchers.IO) {
+                val recentAdded = MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
+                if (recentAdded.isNotEmpty()) {
+                    MediaController.prepare(recentAdded.first(), recentAdded, queueIndex = 0)
                 }
+            }
+            ForYouKind.SHUFFLE -> scope.launch(Dispatchers.IO) {
+                val all = MusicLibrary.songs
+                if (all.isNotEmpty()) {
+                    val shuffled = all.shuffled()
+                    MediaController.prepare(shuffled.first(), shuffled, queueIndex = 0)
+                }
+            }
+        }
+    }
+
+    if (cards.isEmpty()) return
+    val endInset = LocalLandscapeEndInset.current
+    val listState = rememberTransitionListState(nestedCount = 3)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cardSize: Dp = if (maxWidth >= 680.dp) 192.dp else 172.dp
+        LazyRow(
+            state = listState,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            flingBehavior = rememberSnapFlingBehavior(listState, SnapPosition.Start)
+        ) {
+            itemsIndexed(cards, key = { _, card -> card.kind.name }, contentType = { _, _ -> "for_you_card" }) { _, card ->
+                val isStationPlaying = when (card.kind) {
+                    ForYouKind.WANDER -> activeStation?.id == RadioStation.PersonalWander.id && isActivelyPlaying
+                    ForYouKind.FAVORITES -> activeStation?.id == RadioStation.Favorites.id && isActivelyPlaying
+                    else -> false
+                }
+                ForYouCard(
+                    card = card,
+                    size = cardSize,
+                    isPlaying = isStationPlaying,
+                    onCardClick = { handleCardClick(card.kind) },
+                    onPlayClick = { handlePlayClick(card.kind) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun QuickEntryCard(entry: QuickEntryData, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val cardBackground = if (entry.highlighted) {
-        colors.primary.copy(alpha = 0.10f) withNight colors.primary.copy(alpha = 0.18f)
-    } else {
-        colors.surfaceVariant
-    }
-    val badgeBackground = if (entry.highlighted) {
-        colors.primary.copy(alpha = 0.14f) withNight colors.primary.copy(alpha = 0.24f)
-    } else {
-        Color.White withNight Color(0xFF2C2C2E)
-    }
-    Row(
-        modifier
-            .musicPress(entry.onClick)
-            .clip(HomeCardShape)
-            .background(cardBackground)
-            .heightIn(min = 62.dp)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun ForYouCard(
+    card: ForYouCardModel,
+    size: Dp,
+    isPlaying: Boolean,
+    onCardClick: () -> Unit,
+    onPlayClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .musicPress(onCardClick)
+            .clip(ForYouCardShape)
+            .background(
+                if (card.kind == ForYouKind.FAVORITES) ForYouFavoriteFallbackBrush
+                else ForYouDefaultFallbackBrush
+            )
     ) {
-        Box(
-            Modifier.size(34.dp).background(badgeBackground, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = entry.painter,
+        if (card.cover != null) {
+            ShadowImageWithCache(
+                dataLambda = { card.cover },
                 contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 0.dp,
+                shadowAlpha = 0f,
+                imageQuality = ImageQuality.HIGH
             )
+        } else if (card.kind == ForYouKind.FAVORITES) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(bottom = 42.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier.size(62.dp)
+                )
+            }
         }
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(
-                text = entry.title,
-                fontSize = 15.sp,
-                lineHeight = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = colors.onSurface
-            )
-            Text(
-                text = entry.subtitle,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+
+        Box(Modifier.fillMaxSize().background(ForYouBottomScrim))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomStart)
+                .padding(start = 13.dp, end = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = card.eyebrow,
+                    color = Color.White.copy(alpha = 0.82f),
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = card.title,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = card.subtitle,
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .clickable(onClick = onPlayClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "暂停" else "播放",
+                    tint = Color(0xFF1A1A1A),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }

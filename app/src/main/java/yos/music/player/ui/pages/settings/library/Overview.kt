@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -69,6 +70,11 @@ import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.Title
+
+private val FolderSingleShape = YosRoundedCornerShape(16.dp)
+private val FolderFirstShape = YosRoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+private val FolderLastShape = YosRoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+private val FolderIconShape = YosRoundedCornerShape(11.dp)
 
 @Composable
 fun LibraryOverview(
@@ -116,23 +122,24 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
         animationSpec = tween(200),
         label = "rowPressHighlight"
     )
-    val rowShape = YosRoundedCornerShape(
-        topStart = if (isFirst) 16.dp else 0.dp,
-        topEnd = if (isFirst) 16.dp else 0.dp,
-        bottomStart = if (isLast) 16.dp else 0.dp,
-        bottomEnd = if (isLast) 16.dp else 0.dp
-    )
+    val rowShape = when {
+        isFirst && isLast -> FolderSingleShape
+        isFirst -> FolderFirstShape
+        isLast -> FolderLastShape
+        else -> RectangleShape
+    }
 
     // 左滑露出「卸载」操作（iOS 滑动操作，仅远程文件夹）
     val density = LocalDensity.current
     val actionWidth = 78.dp
     val actionWidthPx = with(density) { actionWidth.toPx() }
-    // 行内容横向偏移：0f（闭合）.. -actionWidthPx（完全展开）
-    val revealOffset = remember { Animatable(0f) }
+    // 行内容横向偏移：0f（闭合）.. -actionWidthPx（完全展开），本地文件夹不分配动画对象
+    val revealOffset = if (isRemote) remember { Animatable(0f) } else null
 
     val closeReveal: () -> Unit = {
-        if (revealOffset.value != 0f) {
-            scope.launch { revealOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+        val offset = revealOffset
+        if (offset != null && offset.value != 0f) {
+            scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
         }
     }
 
@@ -143,7 +150,7 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
                 .fillMaxWidth()
                 .clip(rowShape)
                 .then(
-                    if (isRemote) Modifier.pointerInput(actionWidthPx) {
+                    if (isRemote && revealOffset != null) Modifier.pointerInput(actionWidthPx) {
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
@@ -195,14 +202,18 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset { IntOffset(revealOffset.value.roundToInt(), 0) }
+                    .then(
+                        if (revealOffset != null) {
+                            Modifier.offset { IntOffset(revealOffset.value.roundToInt(), 0) }
+                        } else Modifier
+                    )
                     .background(MaterialTheme.colorScheme.onSecondary)
                     .background(highlight, rowShape)
                     .clickable(
                         interactionSource = rowInteraction,
                         indication = null
                     ) {
-                        if (revealOffset.value < -actionWidthPx * 0.5f) {
+                        if (revealOffset != null && revealOffset.value < -actionWidthPx * 0.5f) {
                             // 已展开时点击行 = 先收起，不进入文件夹
                             closeReveal()
                         } else {
@@ -214,8 +225,6 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
                 verticalAlignment = Alignment.CenterVertically
             ) {
 
-            val shape = remember { YosRoundedCornerShape(11.dp) }
-
             // 深色模式跟随应用内主题而非系统设置，需代码切换深色图标
             Image(painter = painterResource(
                 id = if (isFlamingoInDarkMode()) R.drawable.placeholder_folder_dark
@@ -223,7 +232,7 @@ private fun FolderItem(folder: Folder, isFirst: Boolean, isLast: Boolean, itemCl
             ), contentDescription = null,
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(shape))
+                    .clip(FolderIconShape))
 
             Column(
                 Modifier

@@ -29,10 +29,13 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
+import kotlin.math.abs
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -59,7 +62,17 @@ internal class PlayerElementAnchors {
         val parent = owner ?: return
         if (!parent.isAttached || !child.isAttached) return
         val rect = parent.localBoundingBoxOf(child, clipBounds = false)
-        if (rect.width > 0f && rect.height > 0f) bounds[key] = rect
+        if (rect.width > 0f && rect.height > 0f) {
+            val prev = bounds[key]
+            if (prev == null ||
+                abs(prev.left - rect.left) > 0.25f ||
+                abs(prev.top - rect.top) > 0.25f ||
+                abs(prev.right - rect.right) > 0.25f ||
+                abs(prev.bottom - rect.bottom) > 0.25f
+            ) {
+                bounds[key] = rect
+            }
+        }
     }
 }
 
@@ -212,22 +225,29 @@ internal fun PlayerArtworkBridgeOverlay(
                 shadowBitmap?.let { mask ->
                     drawPlayerArtworkShadow(mask, size, progress * 0.5f * shadowOpacity.value)
                 }
-                val outline = outlineCache.getOrBuild(
-                    size = size,
-                    radiusPx = radius.coerceAtMost(size.minDimension / 2f),
-                    smoothness = 1f - 0.5f * progress,
-                    layoutDirection = layoutDirection,
-                    density = this
-                )
-                when (outline) {
-                    is Outline.Generic -> clipPath(outline.path) { with(artwork) { draw(size) } }
-                    is Outline.Rounded -> clipPath(outlineCache.roundedPathFor(outline)) {
+                val clampedRadius = radius.coerceAtMost(size.minDimension / 2f)
+                val isMorphing = progress > 0.001f && progress < 0.999f
+                if (isMorphing) {
+                    clipPath(outlineCache.fastRoundedPath(size, clampedRadius)) {
                         with(artwork) { draw(size) }
                     }
-                    // 矩形分支免 Path 分配，直接 clipRect
-                    is Outline.Rectangle -> clipRect(
-                        outline.rect.left, outline.rect.top, outline.rect.right, outline.rect.bottom
-                    ) { with(artwork) { draw(size) } }
+                } else {
+                    val outline = outlineCache.getOrBuild(
+                        size = size,
+                        radiusPx = clampedRadius,
+                        layoutDirection = layoutDirection,
+                        density = this
+                    )
+                    when (outline) {
+                        is Outline.Generic -> clipPath(outline.path) { with(artwork) { draw(size) } }
+                        is Outline.Rounded -> clipPath(outlineCache.roundedPathFor(outline)) {
+                            with(artwork) { draw(size) }
+                        }
+                        // 矩形分支免 Path 分配，直接 clipRect
+                        is Outline.Rectangle -> clipRect(
+                            outline.rect.left, outline.rect.top, outline.rect.right, outline.rect.bottom
+                        ) { with(artwork) { draw(size) } }
+                    }
                 }
             }
         }
@@ -237,39 +257,49 @@ internal fun PlayerArtworkBridgeOverlay(
 private class ArtworkClipOutlineCache {
     private var cachedSize: Size = Size.Unspecified
     private var cachedRadiusKey: Int = Int.MIN_VALUE
-    private var cachedSmoothKey: Int = Int.MIN_VALUE
     private var cachedDir: LayoutDirection? = null
     private var cachedOutline: Outline? = null
     private var cachedRoundedOutline: Outline.Rounded? = null
     private val reusableRoundedPath = Path()
+    private val reusableFastPath = Path()
+    private var fastPathSize: Size = Size.Unspecified
+    private var fastPathRadiusKey: Int = Int.MIN_VALUE
+
+    fun fastRoundedPath(size: Size, radiusPx: Float): Path {
+        val radiusKey = (radiusPx * 4f).toInt()
+        if (fastPathSize != size || fastPathRadiusKey != radiusKey) {
+            reusableFastPath.reset()
+            reusableFastPath.addRoundRect(
+                RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx, radiusPx))
+            )
+            fastPathSize = size
+            fastPathRadiusKey = radiusKey
+        }
+        return reusableFastPath
+    }
 
     fun getOrBuild(
         size: Size,
         radiusPx: Float,
-        smoothness: Float,
         layoutDirection: LayoutDirection,
         density: androidx.compose.ui.unit.Density
     ): Outline {
         val radiusKey = (radiusPx * 16f).toInt()
-        val smoothKey = (smoothness * 256f).toInt()
         val existing = cachedOutline
         if (existing != null &&
             cachedSize == size &&
             cachedRadiusKey == radiusKey &&
-            cachedSmoothKey == smoothKey &&
             cachedDir == layoutDirection
         ) {
             return existing
         }
         val built = with(density) {
             YosRoundedCornerShape(
-                roundSize = radiusPx.toDp(),
-                n = smoothness
+                roundSize = radiusPx.toDp()
             ).createOutline(size, layoutDirection, this)
         }
         cachedSize = size
         cachedRadiusKey = radiusKey
-        cachedSmoothKey = smoothKey
         cachedDir = layoutDirection
         cachedOutline = built
         return built

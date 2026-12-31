@@ -50,6 +50,7 @@ import yos.music.player.ui.widgets.basic.Title
 import java.io.File
 
 private val weightOptions = listOf("Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black")
+private val LyricPreviewShape = YosRoundedCornerShape(16.dp)
 
 private fun weightName(value: Float): String = weightOptions.getOrElse(value.toInt()) { "ExtraBold" }
 private fun weightValue(name: String): Float = weightOptions.indexOf(name).coerceAtLeast(0).toFloat()
@@ -57,238 +58,242 @@ private fun weightValue(name: String): Float = weightOptions.indexOf(name).coerc
 @Composable
 fun LyricSetting(navController: NavController, onBack: (() -> Unit)? = null) =
     SettingBackground {
+        val weightSlider = remember { mutableFloatStateOf(weightValue(SettingsLibrary.LyricFontWeight)) }
+        val fontScaleSlider = remember {
+            mutableFloatStateOf(SettingsLibrary.LyricFontScale.coerceIn(0.8f, 1.2f))
+        }
+        val mainSizeSlider = remember { mutableFloatStateOf(SettingsLibrary.LyricFontSize.toFloat()) }
+        val transSizeSlider = remember { mutableFloatStateOf(SettingsLibrary.TranslationFontSize.toFloat()) }
+        val timingOffsetSlider = remember {
+            mutableFloatStateOf(SettingsLibrary.LyricTimingOffsetMs.coerceIn(-1_000, 1_000).toFloat())
+        }
+        val context = LocalContext.current
+        val fontScope = androidx.compose.runtime.rememberCoroutineScope()
+        val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            fontScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "lyrics-font"
+                val validExtension = name.endsWith(".ttf", true) || name.endsWith(".otf", true)
+                val length = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                }.getOrNull() ?: -1L
+                if (!validExtension || length > 64L * 1024L * 1024L) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+                val ok = runCatching {
+                    val target = File(context.filesDir, "lyrics/custom.${name.substringAfterLast('.', "ttf").lowercase()}")
+                    target.parentFile?.mkdirs()
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use(input::copyTo)
+                    } ?: error("font stream unavailable")
+                    if (target.length() > 64L * 1024L * 1024L) {
+                        target.delete()
+                        error("font exceeds size limit")
+                    }
+                    target.absolutePath
+                }.getOrNull()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (ok != null) {
+                        SettingsLibrary.LyricCustomFontPath = ok
+                        SettingsLibrary.LyricCustomFontName = name
+                        SettingsLibrary.LyricCustomFontEnabled = true
+                    } else {
+                        Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
         Title(title = stringResource(id = R.string.settings_performance_lyric_title),
             onBack = { navController.backOr(onBack) },
             content = {
-                item("settings") {
-                    Column(Modifier.fillMaxSize()) {
-                        val weightSlider = remember { mutableFloatStateOf(weightValue(SettingsLibrary.LyricFontWeight)) }
-                        val fontScaleSlider = remember {
-                            mutableFloatStateOf(SettingsLibrary.LyricFontScale.coerceIn(0.8f, 1.2f))
-                        }
-                        val mainSizeSlider = remember { mutableFloatStateOf(SettingsLibrary.LyricFontSize.toFloat()) }
-                        val transSizeSlider = remember { mutableFloatStateOf(SettingsLibrary.TranslationFontSize.toFloat()) }
-                        val timingOffsetSlider = remember {
-                            mutableFloatStateOf(SettingsLibrary.LyricTimingOffsetMs.coerceIn(-1_000, 1_000).toFloat())
-                        }
-                        val context = LocalContext.current
-                        val fontScope = androidx.compose.runtime.rememberCoroutineScope()
-                        val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                            if (uri == null) return@rememberLauncherForActivityResult
-                            fontScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "lyrics-font"
-                                val validExtension = name.endsWith(".ttf", true) || name.endsWith(".otf", true)
-                                val length = runCatching {
-                                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-                                }.getOrNull() ?: -1L
-                                if (!validExtension || length > 64L * 1024L * 1024L) {
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                        Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
-                                    }
-                                    return@launch
-                                }
-                                val ok = runCatching {
-                                    val target = File(context.filesDir, "lyrics/custom.${name.substringAfterLast('.', "ttf").lowercase()}")
-                                    target.parentFile?.mkdirs()
-                                    context.contentResolver.openInputStream(uri)?.use { input ->
-                                        target.outputStream().use(input::copyTo)
-                                    } ?: error("font stream unavailable")
-                                    if (target.length() > 64L * 1024L * 1024L) {
-                                        target.delete()
-                                        error("font exceeds size limit")
-                                    }
-                                    target.absolutePath
-                                }.getOrNull()
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    if (ok != null) {
-                                        SettingsLibrary.LyricCustomFontPath = ok
-                                        SettingsLibrary.LyricCustomFontName = name
-                                        SettingsLibrary.LyricCustomFontEnabled = true
-                                    } else {
-                                        Toast.makeText(context, R.string.settings_performance_lyric_custom_font_invalid, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        }
-
-                        ListHeader(content = "预览")
-                        LyricPreview(
-                            mainSize = mainSizeSlider.floatValue * fontScaleSlider.floatValue,
-                            transSize = transSizeSlider.floatValue * fontScaleSlider.floatValue,
-                            weightName = weightName(weightSlider.floatValue)
+                item("lyric_preview") {
+                    ListHeader(content = "预览")
+                    LyricPreview(
+                        mainSize = mainSizeSlider.floatValue * fontScaleSlider.floatValue,
+                        transSize = transSizeSlider.floatValue * fontScaleSlider.floatValue,
+                        weightName = weightName(weightSlider.floatValue)
+                    )
+                    GroupSpacer()
+                }
+                item("lyric_weight") {
+                    ListHeader(content = "字重 — ${weightName(weightSlider.floatValue)}")
+                    RoundColumn {
+                        SliderRow(weightSlider.floatValue, { weightSlider.floatValue = it; SettingsLibrary.LyricFontWeight = weightName(it) }, 0f..8f, 1f)
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_scale") {
+                    ListHeader(content = "歌词缩放 — ${"%.2f".format(fontScaleSlider.floatValue)}×")
+                    RoundColumn {
+                        SliderRow(
+                            fontScaleSlider.floatValue,
+                            {
+                                val scale = it.coerceIn(0.8f, 1.2f)
+                                fontScaleSlider.floatValue = scale
+                                SettingsLibrary.LyricFontScale = scale
+                            },
+                            0.8f..1.2f,
+                            0.05f
                         )
-                        GroupSpacer()
-
-                        ListHeader(content = "字重 — ${weightName(weightSlider.floatValue)}")
-                        RoundColumn {
-                            SliderRow(weightSlider.floatValue, { weightSlider.floatValue = it; SettingsLibrary.LyricFontWeight = weightName(it) }, 0f..8f, 1f)
-                        }
-
-                        GroupSpacer()
-
-                        ListHeader(content = "歌词缩放 — ${"%.2f".format(fontScaleSlider.floatValue)}×")
-                        RoundColumn {
-                            SliderRow(
-                                fontScaleSlider.floatValue,
-                                {
-                                    val scale = it.coerceIn(0.8f, 1.2f)
-                                    fontScaleSlider.floatValue = scale
-                                    SettingsLibrary.LyricFontScale = scale
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_main_size") {
+                    ListHeader(content = "主歌词字号 — ${mainSizeSlider.floatValue.toInt()}sp")
+                    RoundColumn {
+                        SliderRow(mainSizeSlider.floatValue, { mainSizeSlider.floatValue = it; SettingsLibrary.LyricFontSize = it.toInt() }, 24f..44f, 1f)
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_translation_toggle") {
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_performance_lyric_show_translation),
+                            desc = stringResource(R.string.settings_performance_lyric_show_translation_desc),
+                            onClick = {
+                                SettingsLibrary.NowPlayingTranslation = !SettingsLibrary.NowPlayingTranslation
+                            },
+                            checkedLambda = { SettingsLibrary.NowPlayingTranslation }
+                        )
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_romaji_toggle") {
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_performance_lyric_show_romaji),
+                            desc = stringResource(R.string.settings_performance_lyric_show_romaji_desc),
+                            onClick = {
+                                SettingsLibrary.NowPlayingRomaji = !SettingsLibrary.NowPlayingRomaji
+                            },
+                            checkedLambda = { SettingsLibrary.NowPlayingRomaji }
+                        )
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_trans_size") {
+                    ListHeader(content = "翻译字号 — ${transSizeSlider.floatValue.toInt()}sp")
+                    RoundColumn {
+                        SliderRow(transSizeSlider.floatValue, { transSizeSlider.floatValue = it; SettingsLibrary.TranslationFontSize = it.toInt() }, 16f..32f, 1f)
+                    }
+                    GroupSpacerMedium()
+                }
+                item("lyric_custom_font") {
+                    ListHeader(content = stringResource(id = R.string.settings_performance_lyric_custom_font_select))
+                    RoundColumn {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable {
+                                runCatching {
+                                    fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-opentype"))
+                                }.onFailure {
+                                    Toast.makeText(context, "未找到可用的文件选择器", Toast.LENGTH_SHORT).show()
+                                }
+                            }.padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = SettingsLibrary.LyricCustomFontName.ifBlank {
+                                    stringResource(R.string.settings_performance_lyric_custom_font_select)
                                 },
-                                0.8f..1.2f,
-                                0.05f
+                                modifier = Modifier.weight(1f)
                             )
                         }
-
-                        GroupSpacer()
-
-                        ListHeader(content = "主歌词字号 — ${mainSizeSlider.floatValue.toInt()}sp")
-                        RoundColumn {
-                            SliderRow(mainSizeSlider.floatValue, { mainSizeSlider.floatValue = it; SettingsLibrary.LyricFontSize = it.toInt() }, 24f..44f, 1f)
-                        }
-
-                        GroupSpacer()
-
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(R.string.settings_performance_lyric_show_translation),
-                                desc = stringResource(R.string.settings_performance_lyric_show_translation_desc),
-                                onClick = {
-                                    SettingsLibrary.NowPlayingTranslation = !SettingsLibrary.NowPlayingTranslation
-                                },
-                                checkedLambda = { SettingsLibrary.NowPlayingTranslation }
-                            )
-                        }
-
-                        GroupSpacer()
-
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(R.string.settings_performance_lyric_show_romaji),
-                                desc = stringResource(R.string.settings_performance_lyric_show_romaji_desc),
-                                onClick = {
-                                    SettingsLibrary.NowPlayingRomaji = !SettingsLibrary.NowPlayingRomaji
-                                },
-                                checkedLambda = { SettingsLibrary.NowPlayingRomaji }
-                            )
-                        }
-
-                        GroupSpacer()
-
-                        ListHeader(content = "翻译字号 — ${transSizeSlider.floatValue.toInt()}sp")
-                        RoundColumn {
-                            SliderRow(transSizeSlider.floatValue, { transSizeSlider.floatValue = it; SettingsLibrary.TranslationFontSize = it.toInt() }, 16f..32f, 1f)
-                        }
-
-                        GroupSpacerMedium()
-
-                        ListHeader(content = stringResource(id = R.string.settings_performance_lyric_custom_font_select))
-                        RoundColumn {
+                        if (SettingsLibrary.LyricCustomFontEnabled) {
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable {
-                                    runCatching {
-                                        fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-opentype"))
-                                    }.onFailure {
-                                        Toast.makeText(context, "未找到可用的文件选择器", Toast.LENGTH_SHORT).show()
-                                    }
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
+                                    SettingsLibrary.LyricCustomFontEnabled = false
+                                    SettingsLibrary.LyricCustomFontPath = ""
+                                    SettingsLibrary.LyricCustomFontName = ""
                                 }.padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = SettingsLibrary.LyricCustomFontName.ifBlank {
-                                        stringResource(R.string.settings_performance_lyric_custom_font_select)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (SettingsLibrary.LyricCustomFontEnabled) {
-                                Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
-                                        SettingsLibrary.LyricCustomFontEnabled = false
-                                        SettingsLibrary.LyricCustomFontPath = ""
-                                        SettingsLibrary.LyricCustomFontName = ""
-                                    }.padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(stringResource(R.string.settings_performance_lyric_custom_font_reset))
-                                }
+                                Text(stringResource(R.string.settings_performance_lyric_custom_font_reset))
                             }
                         }
-
-                        GroupSpacer()
-
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(id = R.string.settings_performance_lyric_line_balance),
-                                onClick = { SettingsLibrary.LyricLineBalance = !SettingsLibrary.LyricLineBalance },
-                                checkedLambda = { SettingsLibrary.LyricLineBalance }
-                            )
-                        }
-                        ListHint(content = stringResource(id = R.string.settings_performance_lyric_line_balance_desc))
-
-                        GroupSpacer()
-
-                        ListHeader(content = stringResource(id = R.string.settings_performance_lyric_others))
-                        GroupSpacer()
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(R.string.settings_lyric_word_by_word),
-                                desc = stringResource(R.string.settings_lyric_word_by_word_desc),
-                                onClick = { SettingsLibrary.EnableWordByWordLyric = !SettingsLibrary.EnableWordByWordLyric },
-                                checkedLambda = { SettingsLibrary.EnableWordByWordLyric }
-                            )
-                        }
-                        GroupSpacer()
-                        ListHeader(content = "${stringResource(R.string.settings_performance_lyric_timing_offset)} — ${timingOffsetSlider.floatValue.toInt()} ms")
-                        RoundColumn {
-                            SliderRow(
-                                timingOffsetSlider.floatValue,
-                                {
-                                    timingOffsetSlider.floatValue = it
-                                    SettingsLibrary.LyricTimingOffsetMs = it.toInt()
-                                },
-                                -1000f..1000f,
-                                100f
-                            )
-                        }
-                        ListHint(content = stringResource(R.string.settings_performance_lyric_timing_offset_desc))
-                        GroupSpacer()
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(R.string.settings_performance_lyric_prefer_embedded),
-                                onClick = {
-                                    SettingsLibrary.LyricPreferEmbedded = !SettingsLibrary.LyricPreferEmbedded
-                                    LyricsController.clearCache()
-                                },
-                                checkedLambda = { SettingsLibrary.LyricPreferEmbedded }
-                            )
-                        }
-                        GroupSpacer()
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(id = R.string.settings_performance_lyric_blur_effect),
-                                onClick = { SettingsLibrary.LyricBlurEffect = !SettingsLibrary.LyricBlurEffect },
-                                checkedLambda = { SettingsLibrary.LyricBlurEffect }
-                            )
-                        }
-                        ListHint(content = stringResource(id = R.string.settings_performance_lyric_blur_effect_desc))
-                        GroupSpacer()
-
-                        ListHeader(content = stringResource(R.string.settings_mss_title))
-                        RoundColumn {
-                            SwitchItem(
-                                title = stringResource(R.string.settings_mss_gpu_acceleration),
-                                desc = stringResource(R.string.settings_mss_gpu_acceleration_desc),
-                                onClick = {
-                                    SettingsLibrary.MssGpuAccelerationEnabled = !SettingsLibrary.MssGpuAccelerationEnabled
-                                },
-                                checkedLambda = { SettingsLibrary.MssGpuAccelerationEnabled }
-                            )
-                        }
-                        GroupSpacer()
-
-
                     }
+                    GroupSpacer()
+                }
+                item("lyric_line_balance") {
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(id = R.string.settings_performance_lyric_line_balance),
+                            onClick = { SettingsLibrary.LyricLineBalance = !SettingsLibrary.LyricLineBalance },
+                            checkedLambda = { SettingsLibrary.LyricLineBalance }
+                        )
+                    }
+                    ListHint(content = stringResource(id = R.string.settings_performance_lyric_line_balance_desc))
+                    GroupSpacer()
+                }
+                item("lyric_word_by_word") {
+                    ListHeader(content = stringResource(id = R.string.settings_performance_lyric_others))
+                    GroupSpacer()
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_lyric_word_by_word),
+                            desc = stringResource(R.string.settings_lyric_word_by_word_desc),
+                            onClick = { SettingsLibrary.EnableWordByWordLyric = !SettingsLibrary.EnableWordByWordLyric },
+                            checkedLambda = { SettingsLibrary.EnableWordByWordLyric }
+                        )
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_timing_offset") {
+                    ListHeader(content = "${stringResource(R.string.settings_performance_lyric_timing_offset)} — ${timingOffsetSlider.floatValue.toInt()} ms")
+                    RoundColumn {
+                        SliderRow(
+                            timingOffsetSlider.floatValue,
+                            {
+                                timingOffsetSlider.floatValue = it
+                                SettingsLibrary.LyricTimingOffsetMs = it.toInt()
+                            },
+                            -1000f..1000f,
+                            100f
+                        )
+                    }
+                    ListHint(content = stringResource(R.string.settings_performance_lyric_timing_offset_desc))
+                    GroupSpacer()
+                }
+                item("lyric_prefer_embedded") {
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_performance_lyric_prefer_embedded),
+                            onClick = {
+                                SettingsLibrary.LyricPreferEmbedded = !SettingsLibrary.LyricPreferEmbedded
+                                LyricsController.clearCache()
+                            },
+                            checkedLambda = { SettingsLibrary.LyricPreferEmbedded }
+                        )
+                    }
+                    GroupSpacer()
+                }
+                item("lyric_blur_effect") {
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(id = R.string.settings_performance_lyric_blur_effect),
+                            onClick = { SettingsLibrary.LyricBlurEffect = !SettingsLibrary.LyricBlurEffect },
+                            checkedLambda = { SettingsLibrary.LyricBlurEffect }
+                        )
+                    }
+                    ListHint(content = stringResource(id = R.string.settings_performance_lyric_blur_effect_desc))
+                    GroupSpacer()
+                }
+                item("lyric_mss_gpu") {
+                    ListHeader(content = stringResource(R.string.settings_mss_title))
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_mss_gpu_acceleration),
+                            desc = stringResource(R.string.settings_mss_gpu_acceleration_desc),
+                            onClick = {
+                                SettingsLibrary.MssGpuAccelerationEnabled = !SettingsLibrary.MssGpuAccelerationEnabled
+                            },
+                            checkedLambda = { SettingsLibrary.MssGpuAccelerationEnabled }
+                        )
+                    }
+                    GroupSpacer()
                 }
             })
     }
@@ -315,7 +320,7 @@ private fun LyricPreview(mainSize: Float, transSize: Float, weightName: String) 
 
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-            .clip(YosRoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.onSecondary)
+            .clip(LyricPreviewShape).background(MaterialTheme.colorScheme.onSecondary)
             .padding(horizontal = 20.dp, vertical = 24.dp)
     ) {
         Text(

@@ -156,11 +156,12 @@ internal fun PlayingList(
 
     val trackCount = playingMusicList.value?.size ?: 0
     val wanderMode = MediaController.wanderMode.value
+    val activeStation = MediaController.activeRadioStation.value
     val shuffleMode = MediaController.shuffleEnabled.value && !wanderMode
     val repeatMode = MediaViewModelObject.repeatMode.intValue
     val currentQueueIdx = MediaController.currentQueueIndex.intValue
     val canClearUpcoming = !wanderMode && currentQueueIdx >= 0 && currentQueueIdx < trackCount - 1
-    val hide = wanderMode || trackCount == 0
+    val hide = trackCount == 0
 
     YosWrapper {
         Column(modifier.clipToBounds()) {
@@ -178,15 +179,19 @@ internal fun PlayingList(
                         .weight(1f)
                 ) {
                     Text(
-                        text = stringResource(if (wanderMode) R.string.playlist_wander_title else R.string.playback_queue),
+                        text = if (wanderMode) {
+                            activeStation?.title ?: stringResource(R.string.playlist_wander_title)
+                        } else {
+                            stringResource(R.string.playback_queue)
+                        },
                         fontSize = 21.sp, lineHeight = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.Bold
                     )
-                    if (!wanderMode) Text(
-                        text = if (shuffleMode) {
-                            "随机播放 · ${stringResource(id = R.string.page_library_playlists_music_total, trackCount)}"
-                        } else {
-                            stringResource(
+                    Text(
+                        text = when {
+                            wanderMode -> "无限播放 · 自动续播下一首"
+                            shuffleMode -> "随机播放 · ${stringResource(id = R.string.page_library_playlists_music_total, trackCount)}"
+                            else -> stringResource(
                                 id = R.string.page_library_playlists_music_total,
                                 trackCount
                             )

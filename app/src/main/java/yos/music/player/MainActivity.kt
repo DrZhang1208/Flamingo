@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.shape.RoundedCornerShape
 import yos.music.player.ui.pages.rememberMainTabState
 import yos.music.player.ui.pages.library.albums.albumInk
 import androidx.compose.ui.graphics.Color
@@ -38,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
@@ -72,11 +75,13 @@ import yos.music.liquidglass.LiquidGlassQuality
 import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.liquidglass.rememberLiquidGlassOverlayHostState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
+import yos.music.player.ui.LocalBackgroundUiPaused
 import yos.music.player.ui.LocalTransitionWork
 import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.TransitionWork
@@ -199,9 +204,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     // Match the critically damped cover-to-lyrics motion, with
-                    // a responsive nonlinear transition for mini-to-full travel.
+                    // a slightly softer feel for mini-to-full travel.
                     val playerOpenSpec = spring<Float>(
-                        stiffness = 320f,
+                        stiffness = 250f,
                         dampingRatio = 1f,
                         visibilityThreshold = 0.0008f
                     )
@@ -272,12 +277,32 @@ class MainActivity : ComponentActivity() {
                             quality = glassMode.quality
                         )
                     }
+                    LaunchedEffect(glassMode) {
+                        if (!glassMode.isLiquidGlass) return@LaunchedEffect
+                        delay(500L)
+                        withContext(Dispatchers.Default) {
+                            yos.music.liquidglass.prewarmLiquidGlassShaders()
+                        }
+                    }
+
+                    val systemChromeInPlayer = remember("MainActivity_systemChromeInPlayer") {
+                        mutableStateOf(sheetState.progress >= 0.96f)
+                    }
+                    LaunchedEffect(sheetState) {
+                        snapshotFlow { sheetState.progress }.collect { p ->
+                            if (p >= 0.96f && !systemChromeInPlayer.value) {
+                                systemChromeInPlayer.value = true
+                            } else if (p <= 0.04f && systemChromeInPlayer.value) {
+                                systemChromeInPlayer.value = false
+                            }
+                        }
+                    }
 
                     YosWrapper {
                         val isNight = isFlamingoInDarkMode()
-                        val useDarkIcons = !showNowPlaying.value &&
+                        val useDarkIcons = !systemChromeInPlayer.value &&
                             (navigationColors.surface?.let { it.albumInk() == Color.Black } ?: !isNight)
-                        val darkStatus = !showNowPlaying.value && (navigationColors.darkStatusIcons ?: !isNight)
+                        val darkStatus = !systemChromeInPlayer.value && (navigationColors.darkStatusIcons ?: !isNight)
                         DisposableEffect(drawingView, useDarkIcons, darkStatus) {
                             val window = (drawingView.context as? Activity)?.window
                             if (window != null) {
@@ -293,7 +318,7 @@ class MainActivity : ComponentActivity() {
                             }
                             onDispose { }
                         }
-                        if (showNowPlaying.value) {
+                        if (systemChromeInPlayer.value) {
                             DisposableEffect(drawingView) {
                                 val window = (drawingView.context as? Activity)?.window
                                 window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -314,6 +339,51 @@ class MainActivity : ComponentActivity() {
 
                     // 主界面
                     val transitionWork = remember { TransitionWork() }
+                    val appContext = drawingView.context.applicationContext
+                    LaunchedEffect(appContext, transitionWork) {
+                        delay(1200L)
+                        if (!transitionWork.canPrefetch()) delay(400L)
+                        withContext(Dispatchers.IO) {
+                            val songs = MusicLibrary.songs
+                            val songList = yos.music.player.data.libraries.LibraryIndexCache.peekSortedSongs(
+                                songs, SettingsLibrary.SongSort, SettingsLibrary.EnableDescending
+                            ) ?: songs
+                            songList.asSequence()
+                                .mapNotNull { it.thumb }
+                                .distinct()
+                                .take(14)
+                                .forEach { uri ->
+                                    yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail(
+                                        appContext, uri, yos.music.player.ui.widgets.basic.ImageQuality.LOW
+                                    )
+                                }
+                            val albumMode = yos.music.player.data.libraries.AlbumSort.entries
+                                .getOrElse(SettingsLibrary.AlbumSortMode) { yos.music.player.data.libraries.AlbumSort.NAME }
+                            val albumEntries = yos.music.player.data.libraries.LibraryIndexCache
+                                .peekAlbumIndex(songs)?.peek(albumMode, SettingsLibrary.AlbumSortDescending)
+                            albumEntries?.asSequence()
+                                ?.mapNotNull { entry -> entry.songs.firstNotNullOfOrNull { it.thumb } }
+                                ?.distinct()
+                                ?.take(8)
+                                ?.forEach { uri ->
+                                    yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail(
+                                        appContext, uri, yos.music.player.ui.widgets.basic.ImageQuality.HIGH
+                                    )
+                                }
+                            yos.music.player.data.libraries.LibraryIndexCache
+                                .peekArtistCovers(songs)?.values?.asSequence()
+                                ?.distinct()
+                                ?.take(12)
+                                ?.forEach { uri ->
+                                    yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail(
+                                        appContext, uri, yos.music.player.ui.widgets.basic.ImageQuality.LOW
+                                    )
+                                }
+                        }
+                    }
+                    val backgroundUiPaused = remember(sheetState) {
+                        derivedStateOf { sheetState.progress > 0.001f }
+                    }
                     val visibleRoutes = navController.visibleEntries.collectAsState()
                     // The app owns edge motion. Keep Android stretch out of lists and nested sheets.
                     @OptIn(ExperimentalFoundationApi::class)
@@ -321,6 +391,7 @@ class MainActivity : ComponentActivity() {
                         LocalOverscrollConfiguration provides null,
                         LocalNavigationColors provides navigationColors,
                         LocalTransitionWork provides transitionWork,
+                        LocalBackgroundUiPaused provides backgroundUiPaused,
                         LocalLiquidGlassConfig provides glassConfig,
                         LocalLiquidGlassBackdrop provides glassBackdropState,
                         LocalLiquidGlassOverlayHost provides overlayHostState
@@ -330,9 +401,9 @@ class MainActivity : ComponentActivity() {
                             visibleRoutes.value.size > 1
                     }
                     YosWrapper {
-                        // 形状值在动画期间不变，提到层外避免每帧新建实例触发 outline 重算
+                        // 使用硬件 clipRRect 快路径圆角，避免展开首帧对整屏背景跑 56 段贝塞尔路径裁剪
                         val mainCardShape = remember(screenCorner) {
-                            YosRoundedCornerShape(screenCorner.dp)
+                            RoundedCornerShape(screenCorner.dp)
                         }
                         val mainCardCornered = remember(sheetState) {
                             derivedStateOf { sheetState.thisShowCorner && !sheetState.RTCorner }

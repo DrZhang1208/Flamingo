@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +56,7 @@ import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.MediaViewModelObject
+import yos.music.player.ui.LocalBackgroundUiPaused
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.widgets.basic.FavoriteTrackStar
 import yos.music.player.ui.widgets.basic.ImageQuality
@@ -63,6 +65,8 @@ import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import kotlin.math.abs
+
+private val MusicRowCoverShape = YosRoundedCornerShape(10.dp)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -92,12 +96,14 @@ fun MusicList(
     val offsetX = remember(music.uri) { Animatable(0f) }
     val maxPullPx = with(density) { 88.dp.toPx() }
     val thresholdPx = with(density) { 60.dp.toPx() }
-    val isFav = FavPlayListLibrary.isFavorite(music)
+    val isFav by remember(music.uri) { derivedStateOf { FavPlayListLibrary.isFavorite(music) } }
+    val showSwipeBg by remember(offsetX) { derivedStateOf { abs(offsetX.value) > 1f } }
+    val swipePositive by remember(offsetX) { derivedStateOf { offsetX.value > 0f } }
+    val marqueeActive = isPlaying && !LocalBackgroundUiPaused.current.value
 
     Box(Modifier.fillMaxWidth().height(66.dp).clipToBounds()) {
-        val curOffset = offsetX.value
-        if (abs(curOffset) > 1f) {
-            if (curOffset > 0f) {
+        if (showSwipeBg) {
+            if (swipePositive) {
                 Row(
                     Modifier
                         .matchParentSize()
@@ -145,7 +151,7 @@ fun MusicList(
             modifier = Modifier
                 .height(66.dp).fillMaxWidth()
                 .graphicsLayer { translationX = offsetX.value }
-                .background(rowBg)
+                .drawBehind { if (abs(offsetX.value) > 0.5f) drawRect(rowBg) }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
@@ -191,7 +197,7 @@ fun MusicList(
                     Box(
                         Modifier
                             .matchParentSize()
-                            .clip(YosRoundedCornerShape(10.dp))
+                            .clip(MusicRowCoverShape)
                             .background(Color.Black.copy(alpha = 0.42f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -208,11 +214,11 @@ fun MusicList(
                     modifier = Modifier
                         .padding(bottom = 1.dp)
                         .then(
-                            if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                            if (marqueeActive) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
                             else Modifier
                         ),
                     maxLines = 1,
-                    overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
+                    overflow = if (marqueeActive) TextOverflow.Visible else TextOverflow.Ellipsis,
                     fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium,
                     color = if (isPlaying) highlightColor else normalColor
                 )
@@ -221,11 +227,11 @@ fun MusicList(
                         text = subtitleText,
                         modifier = Modifier
                             .then(
-                                if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
+                                if (marqueeActive) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE)
                                 else Modifier
                             ),
                         maxLines = 1,
-                        overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
+                        overflow = if (marqueeActive) TextOverflow.Visible else TextOverflow.Ellipsis,
                         fontSize = 13.sp, lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

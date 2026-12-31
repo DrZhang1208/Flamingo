@@ -19,6 +19,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshots.Snapshot
@@ -41,6 +42,10 @@ internal class TransitionWork {
 }
 
 internal val LocalTransitionWork = staticCompositionLocalOf<TransitionWork?> { null }
+
+internal val LocalBackgroundUiPaused = staticCompositionLocalOf<State<Boolean>> {
+    mutableStateOf(false)
+}
 
 @Composable
 internal fun TrackTransition(active: () -> Boolean) {

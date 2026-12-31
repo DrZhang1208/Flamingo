@@ -168,7 +168,12 @@ class YosPlaybackService : MediaSessionService() {
         )
         if (due && SettingsLibrary.ListenHistory) {
             MusicLibrary.incrementPlayCount(uri)
-            ListenStatsLibrary.onValidPlay(uri.toString())
+            val activeStation = if (MediaController.wanderMode.value) MediaController.activeRadioStation.value else null
+            ListenStatsLibrary.onValidPlay(
+                uri = uri.toString(),
+                radioStationId = activeStation?.id,
+                radioStationTitle = activeStation?.title
+            )
         }
         return due
     }
@@ -813,6 +818,9 @@ class YosPlaybackService : MediaSessionService() {
             }
             if (mediaItem != null) {
                 metadataSync.handleTrackTransition(mediaItem)
+                if (MediaController.wanderMode.value) {
+                    MediaController.ensureRadioLookahead()
+                }
             } else {
                 metadataSync.cancelTagExtract()
             }

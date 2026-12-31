@@ -75,9 +75,9 @@ import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
-import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.TitleSearchConfig
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
@@ -129,9 +129,17 @@ fun DownloadsPage(
             )
         }
 
+        val songSearchPlaceholder = stringResource(id = R.string.page_library_search_songs)
         Title(
             title = stringResource(id = R.string.page_library_downloads),
             onBack = onBack,
+            searchConfig = if (offlineItems.isNotEmpty()) {
+                TitleSearchConfig(
+                    query = searchText.value,
+                    onQueryChange = { searchText.value = it },
+                    placeholder = songSearchPlaceholder
+                )
+            } else null,
             rightBarIcon = if (offlineItems.isNotEmpty()) {
                 {
                     TitleBarIcon(
@@ -268,23 +276,6 @@ private fun LazyListScope.downloadedTabContent(
             }
         }
         return
-    }
-
-    item("downloads_search") {
-        val keyboardController = LocalSoftwareKeyboardController.current
-        SearchTextField(
-            text = searchText.value,
-            placeholder = stringResource(id = R.string.page_library_search_songs),
-            onValueChange = { searchText.value = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(top = 2.dp)
-                .padding(end = LocalLandscapeEndInset.current),
-            onSearch = {
-                if (searchText.value.isNotEmpty()) keyboardController?.hide()
-            }
-        )
     }
 
     item("downloads_options") {

@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import yos.music.player.ui.UI
+import yos.music.player.ui.safePopBackStack
 import yos.music.player.ui.toUI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -71,10 +73,12 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.ui.widgets.basic.FavoriteTrackStar
+import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.artworkCacheKey
 
 private class AlbumDetail(tracks: List<YosMediaItem>) {
     val songs = tracks.sortedWith { a, b ->
@@ -207,7 +211,7 @@ fun AlbumInfo(
                 albumName, songs, album.cover, album.year, navController,
                 sample = current.sample,
                 barColors = barColors,
-                onBack = onBack ?: { navController.popBackStack(); Unit },
+                onBack = onBack ?: { navController.safePopBackStack(); Unit },
                 onOpenArtist = ::openArtist
             ) { highlight ->
                 item {
@@ -279,7 +283,23 @@ fun AlbumInfo(
                     }
                     itemsIndexed(albumArtists, key = { _, artist -> "artist_$artist" }, contentType = { _, _ -> "artist" }) { _, artist ->
                         val artistSongs = credits[artist].orEmpty()
-                        val artistCover = artistSongs.firstOrNull()?.thumb
+                        val artistCover = LibraryIndexCache.peekArtistCovers(library)?.get(artist)
+                            ?: artistSongs.firstNotNullOfOrNull { it.thumb }
+                        val context = LocalContext.current
+                        val avatarRequest = remember(context, artistCover) {
+                            val key = artworkCacheKey(artistCover, ImageQuality.LOW)
+                            ImageRequest.Builder(context)
+                                .data(artistCover)
+                                .size(128)
+                                .precision(Precision.INEXACT)
+                                .allowHardware(true)
+                                .memoryCacheKey(key)
+                                .placeholderMemoryCacheKey(key)
+                                .error(R.drawable.songcredits_monogram_person)
+                                .placeholder(R.drawable.songcredits_monogram_person)
+                                .fallback(R.drawable.songcredits_monogram_person)
+                                .build()
+                        }
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 openArtist(artist)
@@ -287,7 +307,7 @@ fun AlbumInfo(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current).data(artistCover).size(96).build(),
+                                model = avatarRequest,
                                 contentDescription = null, contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(52.dp).clip(CircleShape)
                             )

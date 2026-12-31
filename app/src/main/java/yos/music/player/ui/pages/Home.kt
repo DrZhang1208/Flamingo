@@ -2,14 +2,17 @@ package yos.music.player.ui.pages
 
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
@@ -23,11 +26,14 @@ import yos.music.player.ui.widgets.basic.Title
 @Composable
 fun Home(navController: NavController) {
     val songs = MusicLibrary.songs
+    val favorites = FavPlayListLibrary.favPlayList
     val stats = if (SettingsLibrary.ListenHistory) rememberListenStatsUiData() else null
-    val recent = stats?.recentSongs.orEmpty()
-    val topArtists = remember(stats) {
-        stats?.topArtistsAll?.ifEmpty { stats.topArtistsWeek }.orEmpty()
+    LaunchedEffect(stats, LibraryRef(songs), LibraryRef(favorites)) {
+        val s = stats ?: return@LaunchedEffect
+        delay(400L)
+        prewarmDefaultReplayPeriodStats(s, songs, favorites)
     }
+    val recent = stats?.recentSongs.orEmpty()
     val scope = rememberCoroutineScope()
     val recentTitle = stringResource(R.string.listen_stats_recent_songs)
     // A first launch or disabled history can still show playable library artwork.
@@ -44,7 +50,10 @@ fun Home(navController: NavController) {
                 ) { navController.toUI(UI.Settings.RemoteServerManagement) }
             }
         } else {
-            item("home_quick") { HomeQuickEntries(navController, songs, stats) }
+            item("home_for_you") {
+                MusicSectionTitle(stringResource(R.string.home_for_you_title))
+                HomeForYouCarousel(navController, songs, stats)
+            }
             if (stats != null && stats.recentAlbums.isNotEmpty()) {
                 item("home_albums") {
                     MusicSectionTitle(stringResource(R.string.listen_stats_recent_albums)) {
@@ -76,14 +85,6 @@ fun Home(navController: NavController) {
                     } else null
                 )
                 HomeSongsSection(navController, recent.ifEmpty { preview })
-            }
-            if (topArtists.isNotEmpty()) {
-                item("home_artists") {
-                    MusicSectionTitle("常听艺人") {
-                        navController.toUI(UI.LocalArtists)
-                    }
-                    TopArtistRow(navController, topArtists)
-                }
             }
         }
         if (stats != null) {

@@ -58,10 +58,10 @@ import yos.music.player.ui.widgets.basic.FavoriteTrackStar
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
-import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.TitleSearchConfig
 import java.util.Locale
 
 @Stable
@@ -246,21 +246,21 @@ fun PlayCountStatsPage(
     }
     val summary = data?.summary
 
-    Title(title = stringResource(R.string.normal_button_sort_by_play_count), onBack = onBack) {
+    val songSearchPlaceholder = stringResource(R.string.page_library_search_songs)
+    Title(
+        title = stringResource(R.string.normal_button_sort_by_play_count),
+        onBack = onBack,
+        searchConfig = if (!noSongs) {
+            TitleSearchConfig(
+                query = searchText,
+                onQueryChange = { searchText = it },
+                placeholder = songSearchPlaceholder
+            )
+        } else null
+    ) {
         if (noSongs) {
             item("play_count_no_song") { MusicEmptyState(stringResource(R.string.tip_no_song)) }
             return@Title
-        }
-
-        item("play_count_search") {
-            val keyboard = LocalSoftwareKeyboardController.current
-            SearchTextField(
-                text = searchText,
-                placeholder = stringResource(R.string.page_library_search_songs),
-                onValueChange = { searchText = it },
-                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + landscapeEndInset),
-                onSearch = { keyboard?.hide() }
-            )
         }
 
         if (!SettingsLibrary.ListenHistory) {

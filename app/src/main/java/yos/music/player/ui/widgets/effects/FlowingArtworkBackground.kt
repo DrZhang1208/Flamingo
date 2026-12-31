@@ -217,8 +217,9 @@ internal fun FlowingArtworkBackground(
 ) {
     val transitionMode = rememberArtworkTransitionMode(isPlaying, showMiniPlayer, expansionProgress)
     val layers = rememberArtworkLayers(texture, transitionMode, 800)
-    val prevBrightness = remember(layers.previous) {
-        kawarpBrightnessForMeanLuma(sampleMeanLuma(layers.previous))
+    val prevBrightness = remember(layers.previous, brightnessGain) {
+        if (layers.previous === texture && brightnessGain != null) brightnessGain
+        else kawarpBrightnessForMeanLuma(sampleMeanLuma(layers.previous))
     }
     val nextBrightness = remember(layers.next, brightnessGain) {
         if (layers.next === texture && brightnessGain != null) brightnessGain

@@ -24,18 +24,22 @@ import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.code.utils.lrc.chooseLyricCandidate
 import yos.music.player.code.utils.player.FadeExo.fadePlay
 import yos.music.player.code.utils.player.PlaybackProgressSnapshot
+import yos.music.player.code.utils.player.RadioStation
+import yos.music.player.code.utils.player.buildRadioPool
 import yos.music.player.code.utils.player.clearAfterIndex
 import yos.music.player.code.utils.player.moveListItem
 import yos.music.player.code.utils.player.naturalQueueIndex
 import yos.music.player.code.utils.player.optionalPlaybackTask
+import yos.music.player.code.utils.player.pickNextRadioItem
 import yos.music.player.code.utils.player.playbackProgressSnapshot
 import yos.music.player.code.utils.player.playbackTail
 import yos.music.player.code.utils.player.playbackIndex
-import yos.music.player.code.utils.player.pickUnplayed
 import yos.music.player.code.utils.player.postPlaybackUpdate
 import yos.music.player.code.utils.player.removeListItem
 import yos.music.player.code.utils.player.restoreNaturalQueue
 import yos.music.player.code.utils.player.shuffleSource
+import yos.music.player.code.utils.player.toRadioTrackInfo
+import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.PlayStatus
@@ -72,11 +76,21 @@ object MediaController {
     @Stable
     var shuffleEnabled = mutableStateOf(false)
 
-    /** 漫游中优先播放手工插入的下一首，随后继续随机选曲，禁用上一首。 */
+    /** 漫游/广播模式：优先播放手工插入的下一首，并持续在队尾预生成后续电台曲目，禁用上一首。 */
     val wanderMode = mutableStateOf(false)
 
-    /** 漫游会话中已播放过的 URI，全部播完后重新开始一轮 */
-    private val wanderPlayedUris = mutableSetOf<String>()
+    /** 当前激活的广播电台（私人漫游 / 我的收藏 / 艺人 / 流派 / 年代），非广播模式为 null */
+    val activeRadioStation = mutableStateOf<RadioStation?>(null)
+
+    private const val RADIO_LOOKAHEAD = 3
+    private const val RADIO_HISTORY_LIMIT = 15
+
+    /** 电台会话去重状态（均在 prepareMutex 下访问） */
+    private val radioPlayedPrimary = mutableSetOf<String>()
+    private val radioPlayedRelated = mutableSetOf<String>()
+    private val radioRecentKeys = ArrayDeque<String>()
+    private var radioLastArtist: String? = null
+    private var radioLastWasRelated: Boolean = false
 
     private val controllerScope by lazy { CoroutineScope(SupervisorJob() + PlaybackThread.dispatcher) }
 
@@ -89,45 +103,144 @@ object MediaController {
     private val prepareMutex = Mutex()
     internal var refreshJob: CompletableJob? = null
 
-    private fun pickNextWanderTrack(currentUri: String?): YosMediaItem? {
-        val songs = MusicLibrary.songs
-        if (songs.isEmpty()) return null
-        currentUri?.let { wanderPlayedUris.add(it) }
-        return pickUnplayed(songs) { it.uri?.toString() in wanderPlayedUris } ?: run {
-            wanderPlayedUris.clear()
-            songs.random()
+    private fun resetRadioState() {
+        radioPlayedPrimary.clear()
+        radioPlayedRelated.clear()
+        radioRecentKeys.clear()
+        radioLastArtist = null
+        radioLastWasRelated = false
+    }
+
+    private fun pickRadioBatch(
+        station: RadioStation,
+        count: Int,
+        includeInitial: Boolean
+    ): List<YosMediaItem> {
+        if (count <= 0) return emptyList()
+        val allInfos = MusicLibrary.songs.map { it.toRadioTrackInfo() }
+        val favInfos = if (station is RadioStation.Favorites) {
+            FavPlayListLibrary.favPlayList.map { it.toRadioTrackInfo() }
+        } else emptyList()
+        val pool = buildRadioPool(station, allInfos, favInfos)
+        if (pool.primary.isEmpty() && pool.related.isEmpty()) return emptyList()
+
+        val picks = ArrayList<YosMediaItem>(count)
+        for (i in 0 until count) {
+            val result = pickNextRadioItem(
+                pool = pool,
+                playedPrimaryKeys = radioPlayedPrimary,
+                playedRelatedKeys = radioPlayedRelated,
+                recentKeys = radioRecentKeys,
+                lastArtist = radioLastArtist,
+                lastWasRelated = radioLastWasRelated,
+                isInitial = includeInitial && i == 0
+            ) ?: break
+            picks.add(result.picked.item)
+            radioLastArtist = result.picked.artists.firstOrNull()
+            radioLastWasRelated = result.fromRelated
+        }
+        return picks
+    }
+
+    /** 启动任意广播电台（无限滚动队列，预生成 RADIO_LOOKAHEAD 首待播曲目） */
+    suspend fun startRadio(station: RadioStation): Boolean = prepareMutex.withLock {
+        val prepared = withContext(Dispatchers.Default) {
+            val savedPrimary = radioPlayedPrimary.toSet()
+            val savedRelated = radioPlayedRelated.toSet()
+            val savedRecent = radioRecentKeys.toList()
+            val savedArtist = radioLastArtist
+            val savedWasRelated = radioLastWasRelated
+            resetRadioState()
+            val picks = pickRadioBatch(station, count = 1 + RADIO_LOOKAHEAD, includeInitial = true)
+            if (picks.isEmpty()) {
+                radioPlayedPrimary.addAll(savedPrimary)
+                radioPlayedRelated.addAll(savedRelated)
+                radioRecentKeys.addAll(savedRecent)
+                radioLastArtist = savedArtist
+                radioLastWasRelated = savedWasRelated
+                null
+            } else {
+                val items = picks.mapIndexed { idx, song -> song.toMediaItem(loadRemoteTags = idx == 0) }
+                picks to items
+            }
+        } ?: return@withLock false
+
+        val (queue, items) = prepared
+        val first = queue.first()
+        withContext(PlaybackThread.dispatcher) {
+            val mc = commandPlayer() ?: return@withContext false
+            restoredPlayStatus.value = null
+            wanderMode.value = true
+            activeRadioStation.value = station
+            shuffleEnabled.value = false
+            sourceMusicList = queue
+            playingMusicList.value = queue
+            currentQueueIndex.intValue = 0
+            mc.shuffleModeEnabled = false
+            mc.repeatMode = REPEAT_MODE_OFF
+            YosPlaybackService.instance?.beginPlayCount(first.uri)
+            mc.setMediaItems(items, 0, 0L)
+            mc.prepare()
+            mc.fadePlay()
+            musicPlaying.value = first
+            YosPlaybackService.instance?.setCustomButtons()
+            syncState()
+            true
         }
     }
 
-    /** 开始漫游：随机选一首立即播放 */
+    /** 开始私人漫游：委托给无限电台引擎 */
     suspend fun startWander() {
-        prepareMutex.withLock {
-            val (first, item) = withContext(Dispatchers.Default) {
-                MusicLibrary.songs.randomOrNull()?.let { it to it.toMediaItem() }
-            } ?: return@withLock
-            withContext(PlaybackThread.dispatcher) {
-                val mc = commandPlayer() ?: return@withContext
-                wanderMode.value = true
-                wanderPlayedUris.clear()
-                first.uri?.toString()?.let { wanderPlayedUris.add(it) }
-                shuffleEnabled.value = false
-                sourceMusicList = listOf(first)
-                playingMusicList.value = sourceMusicList
-                currentQueueIndex.intValue = 0
-                mc.shuffleModeEnabled = false
-                mc.repeatMode = REPEAT_MODE_OFF
-                YosPlaybackService.instance?.beginPlayCount(first.uri)
-                mc.setMediaItems(listOf(item), 0, 0L)
-                mc.prepare()
-                mc.fadePlay()
-                musicPlaying.value = first
-                YosPlaybackService.instance?.setCustomButtons()
+        startRadio(RadioStation.PersonalWander)
+    }
+
+    /** 在电台模式下维持队尾预生成曲目，并裁剪过旧历史防止内存增长 */
+    internal fun ensureRadioLookahead() {
+        controllerScope.launch {
+            prepareMutex.withLock {
+                if (!wanderMode.value) return@withLock
+                val target = commandPlayer() ?: return@withLock
+                val existing = playingMusicList.value ?: return@withLock
+                val curIdx = target.currentMediaItemIndex
+                if (curIdx < 0) return@withLock
+
+                var workingQueue = existing
+                var workingIdx = curIdx
+                if (workingIdx > RADIO_HISTORY_LIMIT) {
+                    val trim = (workingIdx - 8).coerceAtMost(target.mediaItemCount - 1)
+                    if (trim > 0) {
+                        target.removeMediaItems(0, trim)
+                        workingQueue = if (trim < workingQueue.size) {
+                            workingQueue.subList(trim, workingQueue.size).toList()
+                        } else emptyList()
+                        workingIdx = target.currentMediaItemIndex.coerceAtLeast(0)
+                        sourceMusicList = workingQueue
+                        playingMusicList.value = workingQueue
+                        currentQueueIndex.intValue = workingIdx
+                    }
+                }
+
+                val ahead = (workingQueue.size - 1 - workingIdx).coerceAtLeast(0)
+                val needed = RADIO_LOOKAHEAD - ahead
+                if (needed <= 0) return@withLock
+
+                val station = activeRadioStation.value ?: RadioStation.PersonalWander
+                val (extraSongs, extraItems) = withContext(Dispatchers.Default) {
+                    val picks = pickRadioBatch(station, count = needed, includeInitial = false)
+                    picks to picks.map { it.toMediaItem(loadRemoteTags = false) }
+                }
+                if (extraSongs.isEmpty() || !wanderMode.value || commandPlayer() !== target) return@withLock
+                target.addMediaItems(extraItems)
+                val updated = workingQueue + extraSongs
+                sourceMusicList = updated
+                playingMusicList.value = updated
+                currentQueueIndex.intValue = target.currentMediaItemIndex
                 syncState()
             }
         }
     }
 
-    /** 统一的“下一首”入口：普通模式走队列，漫游模式立即触发下一次漫游选曲（暂停/缓冲态亦可） */
+    /** 统一的“下一首”入口：普通模式走队列，广播/漫游模式立即触发下一首并保持预补 */
     fun skipToNext() {
         if (wanderMode.value) {
             wanderSkipToNext()
@@ -138,7 +251,7 @@ object MediaController {
         }
     }
 
-    /** 统一的“上一首”入口：漫游模式不支持上一首 */
+    /** 统一的“上一首”入口：广播/漫游模式不支持上一首 */
     fun skipToPrevious() {
         if (wanderMode.value) return
         controllerScope.launch {
@@ -146,9 +259,10 @@ object MediaController {
         }
     }
 
-    /** 漫游中切换下一首（点下一首按钮或当前曲目自然播完） */
+    /** 广播/漫游中切换下一首（点下一首按钮或当前曲目自然播完） */
     fun wanderSkipToNext() {
         controllerScope.launch {
+            var shouldTopUp = false
             prepareMutex.withLock {
                 if (!wanderMode.value) return@withLock
                 val target = commandPlayer() ?: return@withLock
@@ -156,26 +270,27 @@ object MediaController {
                 if (pending in 1 until target.mediaItemCount) {
                     val next = playingMusicList.value?.getOrNull(pending) ?: return@withLock
                     seekQueueItem(target, pending, next)
-                    return@withLock
+                    shouldTopUp = true
+                } else {
+                    val station = activeRadioStation.value ?: RadioStation.PersonalWander
+                    val (picks, items) = withContext(Dispatchers.Default) {
+                        val batch = pickRadioBatch(station, count = 1 + RADIO_LOOKAHEAD, includeInitial = false)
+                        batch to batch.mapIndexed { idx, song -> song.toMediaItem(loadRemoteTags = idx == 0) }
+                    }
+                    if (picks.isEmpty() || commandPlayer() !== target) return@withLock
+                    val next = picks.first()
+                    YosPlaybackService.instance?.beginPlayCount(next.uri)
+                    target.setMediaItems(items, 0, 0L)
+                    target.prepare()
+                    target.fadePlay()
+                    sourceMusicList = picks
+                    playingMusicList.value = picks
+                    currentQueueIndex.intValue = 0
+                    musicPlaying.value = next
+                    syncState()
                 }
-                val uri = target.currentMediaItem?.localConfiguration?.uri?.toString()
-                val queue = playingMusicList.value
-                val (next, item) = withContext(Dispatchers.Default) {
-                    queue?.forEach { track -> track.uri?.toString()?.let(wanderPlayedUris::add) }
-                    pickNextWanderTrack(uri)?.let { it to it.toMediaItem() }
-                } ?: return@withLock
-                if (commandPlayer() !== target) return@withLock
-                next.uri?.toString()?.let { wanderPlayedUris.add(it) }
-                YosPlaybackService.instance?.beginPlayCount(next.uri)
-                target.setMediaItem(item)
-                target.prepare()
-                target.fadePlay()
-                sourceMusicList = listOf(next)
-                playingMusicList.value = sourceMusicList
-                currentQueueIndex.intValue = 0
-                musicPlaying.value = next
-                syncState()
             }
+            if (shouldTopUp) ensureRadioLookahead()
         }
     }
 
@@ -288,7 +403,14 @@ object MediaController {
             if (commandPlayer() !== target || (!play && target.mediaItemCount > 0)) return@withLock
             if (play) restoredPlayStatus.value = null
             wanderMode.value = !play && restoredWander
-            if (wanderMode.value) wanderPlayedUris.clear()
+            if (wanderMode.value) {
+                resetRadioState()
+                if (activeRadioStation.value == null) {
+                    activeRadioStation.value = RadioStation.PersonalWander
+                }
+            } else {
+                activeRadioStation.value = null
+            }
             shuffleEnabled.value = shuffleModeEnabled
             sourceMusicList = original
             playingMusicList.value = queue
@@ -418,6 +540,7 @@ object MediaController {
                 currentQueueIndex.intValue = target.currentMediaItemIndex
                 syncState()
             }
+            if (wanderMode.value) ensureRadioLookahead()
         }
     }
 

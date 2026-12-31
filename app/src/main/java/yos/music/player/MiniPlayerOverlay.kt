@@ -364,7 +364,7 @@ internal fun MiniPlayerOverlay(
                                 },
                                 alphaProvider = {
                                     val p = sheetState.progress
-                                    if (p >= 0.92f) 0f else (1f - ((p - 0.55f) / 0.35f).coerceIn(0f, 1f))
+                                    if (p >= 0.32f) 0f else (1f - (p / 0.32f)).coerceIn(0f, 1f)
                                 }
                             )
                     )
@@ -601,6 +601,9 @@ internal fun MiniPlayerOverlay(
                                             swipeOffsetX.snapTo(next)
                                         }
                                     }
+                                    val canSwipeTrack by remember(sheetState) {
+                                        derivedStateOf { sheetState.progress < 0.05f }
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -616,7 +619,7 @@ internal fun MiniPlayerOverlay(
                                             .height(miniPlayerHeight)
                                             .draggable(
                                                 orientation = Orientation.Horizontal,
-                                                enabled = sheetState.progress < 0.05f && MediaController.musicPlaying.value != null,
+                                                enabled = canSwipeTrack && MediaController.musicPlaying.value != null,
                                                 state = swipeDragState,
                                                 onDragStopped = { velocity ->
                                                     val offset = swipeOffsetX.value

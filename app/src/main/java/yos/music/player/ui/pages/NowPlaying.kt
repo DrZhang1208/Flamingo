@@ -78,9 +78,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -231,11 +233,24 @@ fun NowPlaying(
         val fullyCollapsed by remember(artworkBridge) {
             derivedStateOf { artworkBridge.progress() == 0f }
         }
-        // 悬浮工具行定位用的两个实测值（root 坐标，px；-1 = 尚未测得）：
-        // 进度条触摸区顶边、控件 overlay 底边。工具行贴 overlay 底边对齐，
-        // 上移两者之差即到达进度条顶边，不依赖控件内部结构与 padding。
-        val seekTrackTopInRoot = remember { mutableFloatStateOf(-1f) }
-        val overlayBottomInRoot = remember { mutableFloatStateOf(-1f) }
+        // 悬浮工具行定位用的相对坐标（相对 playerOverlayBox）：不随播放页展开或底栏收起改变
+        val overlayCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        val seekCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        val seekAboveBottomPx = remember { mutableFloatStateOf(-1f) }
+        fun updateSeekAboveBottom() {
+            val overlay = overlayCoordsRef[0]?.takeIf { it.isAttached }
+            val seek = seekCoordsRef[0]?.takeIf { it.isAttached }
+            if (overlay != null && seek != null) {
+                val localTop = overlay.localPositionOf(seek, Offset.Zero).y
+                val dist = (overlay.size.height - localTop).coerceAtLeast(0f)
+                if (kotlin.math.abs(seekAboveBottomPx.floatValue - dist) > 0.5f) {
+                    seekAboveBottomPx.floatValue = dist
+                }
+            }
+        }
+        val seekPositionReady by remember {
+            derivedStateOf { seekAboveBottomPx.floatValue >= 0f }
+        }
         // 控件面板是否仍在组合中（含 200ms 退出动画）：触摸屏蔽层跟随它，
         // 而不是跟随 showControl——否则淡出期间点面板会穿透到歌词
         val controlsPresent = remember { mutableStateOf(false) }
@@ -382,20 +397,22 @@ fun NowPlaying(
 
         // 背景流光
         YosWrapper {
-            val playerBackdropActive by remember(artworkBridge) {
-                derivedStateOf { artworkBridge.progress() > 0.02f }
+            val playerHazeActive by remember(artworkBridge, splitWindow) {
+                derivedStateOf {
+                    artworkBridge.progress() > 0.02f && (splitWindow || nowPageLambda() == Lyric)
+                }
             }
             YosFloatingLight(
                 backgroundState = { backgroundState.value },
                 isPlaying = isPlayingStatusLambda,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (playerBackdropActive) Modifier.haze(playerHazeState) else Modifier)
+                    .then(if (playerHazeActive) Modifier.haze(playerHazeState) else Modifier)
                     .then(
                         if (playerGlassEnabled) {
                             Modifier.liquidGlassSource(
                                 state = playerGlassBackdropState,
-                                enabled = playerBackdropActive,
+                                enabled = true,
                                 refreshKey = backgroundState.value.requestKey
                             )
                         } else {
@@ -726,12 +743,6 @@ fun NowPlaying(
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .clipPlayerLyrics(
-                            enabled = { !splitWindow && (showControl.value || controlsPresent.value) },
-                            controlsTop = { headerAnchors.bounds["controls"]?.top },
-                            lyricsTop = { lyricViewportInsetPx.intValue.takeIf { it > 0 }?.toFloat() },
-                            bottomMaskAlpha = { lyricBottomMaskAlpha.value }
-                        )
                         .graphicsLayer {
                             compositingStrategy =
                                 CompositingStrategy.ModulateAlpha
@@ -743,6 +754,12 @@ fun NowPlaying(
                             val compact = headerAnchors.bounds["compact"]?.center?.y
                             translationY = if (!splitWindow && compact != null && headerInitialized.value) headerY.value - compact else 0f
                         }
+                        .clipPlayerLyrics(
+                            enabled = { alphaAnim.value > 0.001f && !splitWindow && (showControl.value || controlsPresent.value) },
+                            controlsTop = { headerAnchors.bounds["controls"]?.top },
+                            lyricsTop = { lyricViewportInsetPx.intValue.takeIf { it > 0 }?.toFloat() },
+                            bottomMaskAlpha = { lyricBottomMaskAlpha.value }
+                        )
                 ) {
 
                     PlayerLyrics(userScrollEnabled = nowPageLambda() == Lyric && !showMiniPlayer())
@@ -936,8 +953,9 @@ fun NowPlaying(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned {
-                                    overlayBottomInRoot.floatValue = it.positionInRoot().y + it.size.height
+                                .onPlaced {
+                                    overlayCoordsRef[0] = it
+                                    updateSeekAboveBottom()
                                 }
                         ) playerOverlayBox@ {
 
@@ -988,8 +1006,9 @@ fun NowPlaying(
                                             modifier = Modifier
                                                 .padding(top = controlsTopPadding)
                                                 .onGloballyPositioned { headerAnchors.record("controls", it) },
-                                            seekTrackModifier = Modifier.onGloballyPositioned {
-                                                seekTrackTopInRoot.floatValue = it.positionInRoot().y
+                                            seekTrackModifier = Modifier.onPlaced {
+                                                seekCoordsRef[0] = it
+                                                updateSeekAboveBottom()
                                             }
                                         )
                                     }
@@ -1006,7 +1025,7 @@ fun NowPlaying(
                             androidx.compose.animation.AnimatedVisibility(
                                 // 位置未测得前不显示，免去兜底值（兜底值会与真实布局脱节）
                                 visible = showControl.value && nowPageLambda() == Lyric && trackStarted.value &&
-                                    seekTrackTopInRoot.floatValue >= 0f && overlayBottomInRoot.floatValue >= 0f,
+                                    seekPositionReady,
                                 // 只做淡入淡出：人声控件自带 48dp 外扩的 Add 混合层，
                                 // 叠加位移会逐帧重混合并在镂空处采样到层外黑边
                                 enter = fadeIn(tween(220, easing = EaseOutQuart)),
@@ -1017,8 +1036,7 @@ fun NowPlaying(
                                     // 工具行底边 = 进度条触摸区（24dp）顶边上方 4dp；
                                     // 可见条身在触摸区内居中，另有约 8.5dp，视觉间距约 12dp。
                                     // 在放置阶段读取实测值：跟随下滑的进度条同步移动，只重新放置不重组。
-                                    val seekAboveBottom = overlayBottomInRoot.floatValue -
-                                        seekTrackTopInRoot.floatValue
+                                    val seekAboveBottom = seekAboveBottomPx.floatValue.coerceAtLeast(0f)
                                     IntOffset(
                                         x = -toolRowEnd.roundToPx(),
                                         y = -(seekAboveBottom + 4.dp.toPx()).roundToInt()

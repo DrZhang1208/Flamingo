@@ -3,8 +3,8 @@ package yos.music.player.ui
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.unit.IntOffset
@@ -14,19 +14,21 @@ import androidx.navigation.NavController
 import kotlin.math.roundToInt
 
 /**
- * Centralized, critically damped iOS/FlClash-style parallax navigation transitions.
+ * Centralized iOS-style parallax navigation transitions.
  *
- * Using critically damped motion (`dampingRatio = 1f`, `stiffness = 460f`) avoids
- * long underdamped settle tails where NavHost keeps two full screens alive and
- * double-drawn, while the 28% background parallax keeps pushes and pops crisp.
+ * Uses a smooth zero-initial-velocity cubic-bezier curve (`420ms`) so push/pop
+ * starts gently and glides unhurriedly while settling deterministically without
+ * a ~200ms invisible spring tail where NavHost keeps two screens alive.
  */
 internal object NavigationTransitions {
     const val PARALLAX_RATIO = 0.28f
+    const val SLIDE_DURATION_MS = 420
 
-    val SlideSpec = spring<IntOffset>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 460f,
-        visibilityThreshold = IntOffset(1, 1)
+    val SlideEasing = CubicBezierEasing(0.28f, 0f, 0.20f, 1f)
+
+    val SlideSpec = tween<IntOffset>(
+        durationMillis = SLIDE_DURATION_MS,
+        easing = SlideEasing
     )
 
     fun parallaxOffset(fullWidth: Int): Int =
@@ -50,13 +52,31 @@ internal object NavigationTransitions {
 }
 
 /**
- * Pops the back stack only while the current destination is still [Lifecycle.State.RESUMED],
- * preventing accidental double-pops or animation restarts on rapid back taps.
+ * Returns true only when no NavHost transition is currently in flight and the
+ * top destination has reached [Lifecycle.State.RESUMED].
+ *
+ * In `navigation-compose:2.8.5`, calling `navigate()` while a `popBackStack()`
+ * animation is still settling flips `ComposeNavigator.isPop` to `false` while
+ * `SeekableTransitionState.currentState` is still the outgoing destination,
+ * sending the popped screen through `exitTransition` (`-28%`) on top of the
+ * destination behind it.
  */
-fun NavController.safePopBackStack(): Boolean {
+internal fun NavController.canTransitionNavigate(): Boolean {
     val state = currentBackStackEntry?.lifecycle?.currentState
     if (state != null && !state.isAtLeast(Lifecycle.State.RESUMED)) {
         return false
     }
+    if (visibleEntries.value.size > 1) {
+        return false
+    }
+    return true
+}
+
+/**
+ * Pops the back stack only while the current destination is settled,
+ * preventing accidental double-pops or animation corruption on rapid back taps.
+ */
+fun NavController.safePopBackStack(): Boolean {
+    if (!canTransitionNavigate()) return false
     return popBackStack()
 }

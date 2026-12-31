@@ -33,10 +33,39 @@ object ListenStatsLibrary {
     data class ListenRecord(val uri: String, val timestamp: Long)
 
     @Keep
+    @Stable
+    data class RadioStatRecord(
+        val title: String = "",
+        val plays: Int = 0
+    )
+
+    @Keep
+    data class MonthlyBucket(
+        var totalMs: Long = 0L,
+        val activeDays: MutableSet<Int> = mutableSetOf(),
+        val counts: MutableMap<String, Int> = mutableMapOf(),
+        val durations: MutableMap<String, Long> = mutableMapOf(),
+        val radioPlays: MutableMap<String, RadioStatRecord> = mutableMapOf()
+    )
+
+    @Stable
+    data class MonthlyBucketSnapshot(
+        val monthKey: String,
+        val year: Int,
+        val month: Int,
+        val totalMs: Long,
+        val activeDayCount: Int,
+        val counts: Map<String, Int>,
+        val durations: Map<String, Long>,
+        val radioPlays: Map<String, RadioStatRecord>
+    )
+
+    @Keep
     data class ListenStatsBackup(
         val history: List<ListenRecord> = emptyList(),
         val durations: Map<String, Long> = emptyMap(),
-        val daily: Map<String, Long> = emptyMap()
+        val daily: Map<String, Long> = emptyMap(),
+        val monthly: Map<String, MonthlyBucket> = emptyMap()
     )
 
     private const val mmkvID = "yos_listen_stats"
@@ -45,6 +74,7 @@ object ListenStatsLibrary {
     private const val durationKey = "listen_duration"
     private const val dailyKey = "listen_daily"
     private const val dailyUriKey = "listen_daily_uri"
+    private const val monthlyKey = "listen_monthly_v1"
 
     private const val MAX_HISTORY = 300
     private const val MAX_DAILY_DAYS = 366
@@ -112,6 +142,7 @@ object ListenStatsLibrary {
         getTotalDuration()
         dailyMap
         dailyUriMap
+        monthlyMap
     }
 
     private val durationMap: MutableMap<String, Long> by lazy {
@@ -134,6 +165,31 @@ object ListenStatsLibrary {
             .toMutableMap()
     }
 
+    /** 永久按月分桶："yyyy-MM" -> MonthlyBucket，用于音乐回忆按年/月查询 */
+    private val monthlyMap: MutableMap<String, MonthlyBucket> by lazy {
+        val loaded = loadData<Map<String, MonthlyBucket>>(monthlyKey)
+        if (loaded != null) {
+            val sanitized = HashMap<String, MonthlyBucket>(loaded.size)
+            for ((key, value) in loaded) {
+                if (isValidMonthKey(key)) {
+                    sanitized[key] = sanitizeMonthlyBucket(value)
+                }
+            }
+            sanitized
+        } else {
+            val seeded = buildInitialMonthlyBuckets(
+                daily = dailyMap,
+                recent = history.recent,
+                dailyDays = history.days.mapValues { (_, day) -> day.counts.toMap() },
+                dailyUri = dailyUriMap
+            )
+            persistExecutor.submit {
+                runCatching { mmkv.encode(monthlyKey, gson.toJson(seeded)) }
+            }
+            seeded
+        }
+    }
+
     private var accumulatedMs: Long? = null
     private fun totalLocked(): Long = accumulatedMs ?: durationMap.values.sum().also { accumulatedMs = it }
 
@@ -153,22 +209,49 @@ object ListenStatsLibrary {
     }
 
     private fun persist(includeHistory: Boolean = false) = persistExecutor.submit {
-        val (plays, daily, dailyUri) = synchronized(lock) {
+        val (plays, daily, dailyUri, monthly) = synchronized(lock) {
             if (includeHistory) historyWritePending = false
-            Triple(if (includeHistory) history.snapshot() else null, dailyMap.toMap(), dailyUriSnapshot())
+            Quadruple(
+                if (includeHistory) history.snapshot() else null,
+                dailyMap.toMap(),
+                dailyUriSnapshot(),
+                monthlySnapshotMapLocked()
+            )
         }
         plays?.let { runCatching { mmkv.encode(historyKey, gson.toJson(it)) } }
         runCatching { mmkv.encode(durationKey, gson.toJson(getDurationSnapshot())) }
         runCatching { mmkv.encode(dailyKey, gson.toJson(daily)) }
         runCatching { mmkv.encode(dailyUriKey, gson.toJson(dailyUri)) }
+        runCatching { mmkv.encode(monthlyKey, gson.toJson(monthly)) }
     }
 
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
     /** 记录一次有效播放（与 incrementPlayCount 同时调用） */
-    fun onValidPlay(uri: String) {
+    fun onValidPlay(
+        uri: String,
+        radioStationId: String? = null,
+        radioStationTitle: String? = null
+    ) {
         synchronized(lock) {
-            history.add(ListenRecord(uri, System.currentTimeMillis()))
+            val now = System.currentTimeMillis()
+            history.add(ListenRecord(uri, now))
             if (history.days.size > MAX_DAILY_URI_DAYS) history.prune()
-            lastFlushAt = System.currentTimeMillis()
+            val dk = dayKey(now)
+            val mk = dk.substring(0, 7)
+            val dom = dk.substring(8, 10).toIntOrNull()
+            val bucket = monthlyMap.getOrPut(mk) { MonthlyBucket() }
+            if (dom != null) bucket.activeDays.add(dom)
+            bucket.counts[uri] = (bucket.counts[uri] ?: 0) + 1
+            if (!radioStationId.isNullOrBlank()) {
+                val prev = bucket.radioPlays[radioStationId]
+                val resolvedTitle = radioStationTitle?.takeIf { it.isNotBlank() } ?: prev?.title.orEmpty()
+                bucket.radioPlays[radioStationId] = RadioStatRecord(
+                    title = resolvedTitle,
+                    plays = (prev?.plays ?: 0) + 1
+                )
+            }
+            lastFlushAt = now
             if (!historyWritePending) {
                 historyWritePending = true
                 persist(includeHistory = true)
@@ -185,9 +268,10 @@ object ListenStatsLibrary {
         if (ms <= 0) return
         var minuteChanged = false
         synchronized(lock) {
+            val now = System.currentTimeMillis()
             accumulatedMs = totalLocked() + ms
             durationMap[uri] = (durationMap[uri] ?: 0L) + ms
-            val today = dayKey(System.currentTimeMillis())
+            val today = dayKey(now)
             dailyMap[today] = (dailyMap[today] ?: 0L) + ms
             if (dailyMap.size > MAX_DAILY_DAYS) {
                 val cutoff = dayKey(daysAgo(MAX_DAILY_DAYS - 1))
@@ -196,7 +280,12 @@ object ListenStatsLibrary {
             dailyUriMap.getOrPut(today) { mutableMapOf() }[uri] =
                 (dailyUriMap[today]?.get(uri) ?: 0L) + ms
             pruneDailyUri()
-            val now = System.currentTimeMillis()
+            val mk = today.substring(0, 7)
+            val dom = today.substring(8, 10).toIntOrNull()
+            val bucket = monthlyMap.getOrPut(mk) { MonthlyBucket() }
+            bucket.totalMs += ms
+            if (dom != null) bucket.activeDays.add(dom)
+            bucket.durations[uri] = (bucket.durations[uri] ?: 0L) + ms
             if (now - lastFlushAt >= FLUSH_INTERVAL_MS) {
                 lastFlushAt = now
                 val totalMinutes = totalLocked() / 60_000L
@@ -223,7 +312,8 @@ object ListenStatsLibrary {
         ListenStatsBackup(
             history = history.recent.toList(),
             durations = getDurationSnapshot(),
-            daily = dailyMap.toMap()
+            daily = dailyMap.toMap(),
+            monthly = monthlySnapshotMapLocked()
         )
     }
 
@@ -258,12 +348,181 @@ object ListenStatsLibrary {
                     added++
                 }
             }
+            if (backup.monthly.isNotEmpty()) {
+                added += mergeMonthlyBackup(monthlyMap, backup.monthly)
+            }
             accumulatedMs = null
             totalLocked()
             historyWritePending = true
             persist(includeHistory = true)
         }
         bumpVersion()
+        return added
+    }
+
+    private fun monthlySnapshotMapLocked(): Map<String, MonthlyBucket> {
+        val copy = HashMap<String, MonthlyBucket>(monthlyMap.size)
+        for ((key, bucket) in monthlyMap) {
+            copy[key] = sanitizeMonthlyBucket(bucket)
+        }
+        return copy
+    }
+
+    /** 当前月份键，格式 `"yyyy-MM"` */
+    fun getCurrentMonthKey(): String = dayKey(System.currentTimeMillis()).substring(0, 7)
+
+    /** 返回所有非空月度快照，按 `monthKey` 倒序排列 */
+    fun getMonthlySnapshots(): List<MonthlyBucketSnapshot> {
+        val raw = synchronized(lock) { monthlySnapshotMapLocked() }
+        val result = ArrayList<MonthlyBucketSnapshot>(raw.size)
+        for ((key, bucket) in raw) {
+            if (!isValidMonthKey(key)) continue
+            val year = key.substring(0, 4).toIntOrNull() ?: continue
+            val month = key.substring(5, 7).toIntOrNull() ?: continue
+            if (month !in 1..12) continue
+            if (bucket.totalMs <= 0L && bucket.counts.isEmpty() && bucket.radioPlays.isEmpty()) continue
+            result.add(
+                MonthlyBucketSnapshot(
+                    monthKey = key,
+                    year = year,
+                    month = month,
+                    totalMs = bucket.totalMs,
+                    activeDayCount = bucket.activeDays.size,
+                    counts = bucket.counts.toMap(),
+                    durations = bucket.durations.toMap(),
+                    radioPlays = bucket.radioPlays.toMap()
+                )
+            )
+        }
+        result.sortByDescending { it.monthKey }
+        return result
+    }
+
+    internal fun isValidMonthKey(key: String): Boolean =
+        key.length == 7 && key[4] == '-' &&
+            key.substring(0, 4).toIntOrNull() != null &&
+            key.substring(5, 7).toIntOrNull() in 1..12
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun sanitizeMonthlyBucket(raw: MonthlyBucket?): MonthlyBucket {
+        if (raw == null) return MonthlyBucket()
+        val safeDays: MutableSet<Int> = (raw.activeDays as Set<Int>?).orEmpty()
+            .filterTo(HashSet()) { it in 1..31 }
+        val safeCounts: MutableMap<String, Int> = (raw.counts as Map<String, Int>?).orEmpty()
+            .filterValues { it > 0 }.toMutableMap()
+        val safeDurations: MutableMap<String, Long> = (raw.durations as Map<String, Long>?).orEmpty()
+            .filterValues { it > 0L }.toMutableMap()
+        val safeRadios: MutableMap<String, RadioStatRecord> = HashMap()
+        for ((id, rec) in (raw.radioPlays as Map<String, RadioStatRecord>?).orEmpty()) {
+            val safeRec = rec ?: continue
+            if (id.isNotBlank() && safeRec.plays > 0) {
+                safeRadios[id] = RadioStatRecord(safeRec.title.orEmpty(), safeRec.plays)
+            }
+        }
+        return MonthlyBucket(
+            totalMs = raw.totalMs.coerceAtLeast(0L),
+            activeDays = safeDays,
+            counts = safeCounts,
+            durations = safeDurations,
+            radioPlays = safeRadios
+        )
+    }
+
+    /** 首次升级时从已有数据无重复回填月度分桶 */
+    internal fun buildInitialMonthlyBuckets(
+        daily: Map<String, Long>,
+        recent: List<ListenRecord>,
+        dailyDays: Map<String, Map<String, Int>>,
+        dailyUri: Map<String, Map<String, Long>>
+    ): MutableMap<String, MonthlyBucket> {
+        val buckets = HashMap<String, MonthlyBucket>()
+        fun bucketOf(dk: String): Pair<MonthlyBucket, Int?>? {
+            if (dk.length < 10 || dk[4] != '-' || dk[7] != '-') return null
+            val mk = dk.substring(0, 7)
+            if (!isValidMonthKey(mk)) return null
+            val dom = dk.substring(8, 10).toIntOrNull()?.takeIf { it in 1..31 }
+            return (buckets[mk] ?: MonthlyBucket().also { buckets[mk] = it }) to dom
+        }
+
+        for ((day, ms) in daily) {
+            if (ms <= 0L) continue
+            val (bucket, dom) = bucketOf(day) ?: continue
+            bucket.totalMs += ms
+            if (dom != null) bucket.activeDays.add(dom)
+        }
+
+        val earliestDailyDay = dailyDays.keys.minOrNull()
+        for ((day, perUri) in dailyDays) {
+            val (bucket, dom) = bucketOf(day) ?: continue
+            var hasPlay = false
+            for ((uri, count) in perUri) {
+                if (count <= 0) continue
+                hasPlay = true
+                bucket.counts[uri] = (bucket.counts[uri] ?: 0) + count
+            }
+            if (hasPlay && dom != null) bucket.activeDays.add(dom)
+        }
+
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        for (record in recent) {
+            val recordDay = fmt.format(Date(record.timestamp))
+            if (earliestDailyDay != null && recordDay >= earliestDailyDay) continue
+            val (bucket, dom) = bucketOf(recordDay) ?: continue
+            bucket.counts[record.uri] = (bucket.counts[record.uri] ?: 0) + 1
+            if (dom != null) bucket.activeDays.add(dom)
+        }
+
+        for ((day, perUri) in dailyUri) {
+            val (bucket, _) = bucketOf(day) ?: continue
+            for ((uri, ms) in perUri) {
+                if (ms <= 0L) continue
+                bucket.durations[uri] = (bucket.durations[uri] ?: 0L) + ms
+            }
+        }
+        return buckets
+    }
+
+    internal fun mergeMonthlyBackup(
+        target: MutableMap<String, MonthlyBucket>,
+        incoming: Map<String, MonthlyBucket>
+    ): Int {
+        var added = 0
+        for ((key, rawBucket) in incoming) {
+            if (!isValidMonthKey(key)) continue
+            val inc = sanitizeMonthlyBucket(rawBucket)
+            val existing = target[key] ?: MonthlyBucket().also { target[key] = it }
+            if (inc.totalMs > existing.totalMs) {
+                existing.totalMs = inc.totalMs
+                added++
+            }
+            for (day in inc.activeDays) {
+                if (existing.activeDays.add(day)) added++
+            }
+            for ((uri, count) in inc.counts) {
+                val prev = existing.counts[uri] ?: 0
+                if (count > prev) {
+                    existing.counts[uri] = count
+                    added++
+                }
+            }
+            for ((uri, ms) in inc.durations) {
+                val prev = existing.durations[uri] ?: 0L
+                if (ms > prev) {
+                    existing.durations[uri] = ms
+                    added++
+                }
+            }
+            for ((id, rec) in inc.radioPlays) {
+                val prev = existing.radioPlays[id]
+                if (prev == null || rec.plays > prev.plays) {
+                    existing.radioPlays[id] = RadioStatRecord(
+                        title = rec.title.ifBlank { prev?.title.orEmpty() },
+                        plays = rec.plays
+                    )
+                    added++
+                }
+            }
+        }
         return added
     }
 

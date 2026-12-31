@@ -3,11 +3,6 @@ package yos.music.player.ui.widgets.basic
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -24,7 +19,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -32,6 +30,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.filled.ArrowDownCircle
 import io.github.alexzhirkevich.cupertino.icons.filled.Star
@@ -40,6 +40,8 @@ import yos.music.player.data.download.DownloadStatus
 import yos.music.player.data.download.EnqueueOutcome
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.YosMediaItem
+import yos.music.player.ui.LocalBackgroundUiPaused
+import yos.music.player.ui.LocalTransitionWork
 
 private val DownloadDialogColor = Color(0xFF10B981)
 internal const val BATCH_DOWNLOAD_CONFIRM_THRESHOLD = 10
@@ -232,12 +234,24 @@ fun NowPlayingAudioBars(
     modifier: Modifier = Modifier
 ) {
     val barModifier = modifier.size(width = 16.dp, height = 14.dp)
-    if (!isActivelyPlaying) {
-        Canvas(barModifier) {
-            val count = AudioBarDurationsMs.size
-            val barW = 2.dp.toPx()
-            val gap = (size.width - barW * count) / (count - 1).coerceAtLeast(1)
-            val corner = CornerRadius(barW / 2f, barW / 2f)
+    val backgroundPaused = LocalBackgroundUiPaused.current.value
+    val transitionMoving = LocalTransitionWork.current?.moving == true
+    val shouldAnimate = isActivelyPlaying && !backgroundPaused && !transitionMoving
+    val clockMs = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(shouldAnimate) {
+        if (!shouldAnimate) return@LaunchedEffect
+        val start = withFrameMillis { it }
+        while (isActive) {
+            withFrameMillis { now -> clockMs.longValue = now - start }
+            delay(42L)
+        }
+    }
+    Canvas(barModifier) {
+        val count = AudioBarDurationsMs.size
+        val barW = 2.dp.toPx()
+        val gap = (size.width - barW * count) / (count - 1).coerceAtLeast(1)
+        val corner = CornerRadius(barW / 2f, barW / 2f)
+        if (!shouldAnimate) {
             val h = size.height * 0.24f
             val y = (size.height - h) / 2f
             for (i in 0 until count) {
@@ -248,47 +262,20 @@ fun NowPlayingAudioBars(
                     cornerRadius = corner
                 )
             }
+            return@Canvas
         }
-        return
-    }
-    val transition = rememberInfiniteTransition(label = "NowPlayingBars")
-    val bar0 by transition.animateFloat(
-        initialValue = AudioBarMinFractions[0],
-        targetValue = AudioBarMaxFractions[0],
-        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[0], easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "bar0"
-    )
-    val bar1 by transition.animateFloat(
-        initialValue = AudioBarMaxFractions[1],
-        targetValue = AudioBarMinFractions[1],
-        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[1], easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "bar1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = AudioBarMinFractions[2],
-        targetValue = AudioBarMaxFractions[2],
-        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[2], easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "bar2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = AudioBarMaxFractions[3],
-        targetValue = AudioBarMinFractions[3],
-        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[3], easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "bar3"
-    )
-    val bar4 by transition.animateFloat(
-        initialValue = AudioBarMinFractions[4],
-        targetValue = AudioBarMaxFractions[4],
-        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[4], easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "bar4"
-    )
-    Canvas(barModifier) {
-        val barW = 2.dp.toPx()
-        val gap = (size.width - barW * 5) / 4f
-        val corner = CornerRadius(barW / 2f, barW / 2f)
-        val heights = floatArrayOf(bar0, bar1, bar2, bar3, bar4)
-        for (i in 0 until 5) {
-            val h = size.height * heights[i]
+        val elapsed = clockMs.longValue
+        for (i in 0 until count) {
+            val period = AudioBarDurationsMs[i].toLong()
+            val cycle = (elapsed % (period * 2L)).toFloat() / period.toFloat()
+            val tri = if (cycle <= 1f) cycle else 2f - cycle
+            val eased = FastOutSlowInEasing.transform(tri)
+            val frac = if (i and 1 == 0) {
+                AudioBarMinFractions[i] + (AudioBarMaxFractions[i] - AudioBarMinFractions[i]) * eased
+            } else {
+                AudioBarMaxFractions[i] - (AudioBarMaxFractions[i] - AudioBarMinFractions[i]) * eased
+            }
+            val h = size.height * frac
             drawRoundRect(
                 color = color,
                 topLeft = Offset(i * (barW + gap), (size.height - h) / 2f),
