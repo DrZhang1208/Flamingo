@@ -23,11 +23,13 @@ import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -61,9 +63,14 @@ import yos.music.player.code.utils.lrc.StatusBarLyricsPublisher
 import yos.music.player.code.utils.lrc.chooseLyricCandidate
 import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.code.utils.player.FadeExo
+import yos.music.player.code.utils.player.ReplayGainController
+import yos.music.player.code.utils.player.bufferingIndicatorDelayMs
+import yos.music.player.code.utils.player.crossfadeCurve
+import yos.music.player.code.utils.player.effectiveHalfFadeMs
 import yos.music.player.code.utils.player.optionalPlaybackTask
 import yos.music.player.code.utils.player.playbackIsWaiting
 import yos.music.player.code.utils.player.resolveUiPlayingState
+import yos.music.player.code.utils.player.shouldApplyCrossfade
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
@@ -71,7 +78,9 @@ import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.data.remote.RemoteFileNotFoundException
 import yos.music.player.data.remote.RemoteRetryManager
+import yos.music.player.data.remote.RemoteServerManager
 import yos.music.player.data.remote.RemoteTagDatabase
+import yos.music.player.data.remote.RemoteUri
 import yos.music.player.data.remote.WebDavFileAccessException
 import yos.music.player.ui.widgets.effects.preloadNowPlayingBackground
 import yos.music.player.ui.widgets.effects.prefetchQueuedBackground
@@ -87,6 +96,9 @@ class YosPlaybackService : MediaSessionService() {
     @Volatile private var mediaSession: MediaSession? = null
     @Volatile private var playingOnTaskRemoval = false
     private var listenDurationJob: Job? = null
+    private var bufferingDelayJob: Job? = null
+    private var crossfadeJob: Job? = null
+    @Volatile private var pendingCrossfadeInMs = 0L
     private var nextTrackJob: Job? = null
     private var nextTrackKey: String? = null
     private lateinit var statusBarLyricsPublisher: StatusBarLyricsPublisher
@@ -135,6 +147,18 @@ class YosPlaybackService : MediaSessionService() {
         if (uri != null) playCounts.restore(uri.toString(), positionMs, counted)
     }
 
+    private fun resolveRemoteContentLength(rawUri: String): Long {
+        val serverId = RemoteUri.parseServerId(rawUri)
+        val remotePath = runCatching { Uri.parse(rawUri).path?.trimStart('/') }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: RemoteUri.parseRemotePath(rawUri)
+        val liveSize = if (serverId != null && remotePath != null) {
+            runCatching { RemoteServerManager.getFileSize(serverId, remotePath) }.getOrDefault(0L)
+        } else 0L
+        if (liveSize > 0L) return liveSize
+        return RemoteTagDatabase.get(rawUri)?.fileSize?.takeIf { it > 0L } ?: C.LENGTH_UNSET.toLong()
+    }
+
     private fun countPlayIfDue(player: Player, uri: Uri): Boolean {
         val due = playCounts.takePlay(
             track = uri.toString(),
@@ -176,14 +200,58 @@ class YosPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun isCurrentTrackLocalOrDownloaded(player: Player): Boolean {
+        val uri = player.currentMediaItem?.localConfiguration?.uri ?: return true
+        val raw = uri.toString()
+        val isRemote = RemoteUri.parseServerId(raw) != null ||
+            uri.scheme in setOf("http", "https", "webdav", "smb", "alist")
+        return !isRemote || OfflineDownloadManager.isDownloaded(raw)
+    }
+
     private fun updateWaitingUi(player: Player) {
-        MediaViewModelObject.isBuffering.value = playbackIsWaiting(
+        val hasRetry = ::networkRecovery.isInitialized && networkRecovery.hasPendingNetworkRetry
+        val stalled = isPlaybackStalled
+        val waiting = playbackIsWaiting(
             player.playWhenReady,
             FadeExo.isPausePending,
             player.playbackState == Player.STATE_BUFFERING,
-            ::networkRecovery.isInitialized && networkRecovery.hasPendingNetworkRetry,
-            isPlaybackStalled
+            hasRetry,
+            stalled
         )
+        if (!waiting) {
+            bufferingDelayJob?.cancel()
+            bufferingDelayJob = null
+            if (MediaViewModelObject.isBuffering.value) {
+                MediaViewModelObject.isBuffering.value = false
+            }
+            return
+        }
+        if (MediaViewModelObject.isBuffering.value) return
+        val delayMs = bufferingIndicatorDelayMs(
+            isLocalOrDownloaded = isCurrentTrackLocalOrDownloaded(player),
+            networkRetry = hasRetry,
+            stalled = stalled
+        )
+        if (delayMs <= 0L) {
+            bufferingDelayJob?.cancel()
+            bufferingDelayJob = null
+            MediaViewModelObject.isBuffering.value = true
+            return
+        }
+        if (bufferingDelayJob?.isActive == true) return
+        bufferingDelayJob = serviceScope.launch {
+            delay(delayMs)
+            val stillWaiting = playbackIsWaiting(
+                player.playWhenReady,
+                FadeExo.isPausePending,
+                player.playbackState == Player.STATE_BUFFERING,
+                ::networkRecovery.isInitialized && networkRecovery.hasPendingNetworkRetry,
+                isPlaybackStalled
+            )
+            if (stillWaiting) {
+                MediaViewModelObject.isBuffering.value = true
+            }
+        }
     }
 
     internal fun syncPlaybackUiState() {
@@ -194,7 +262,7 @@ class YosPlaybackService : MediaSessionService() {
         if (!p.playWhenReady && !FadeExo.isPausePending && FadeExo.isFadeRunning) {
             FadeExo.cancelAnimator()
         }
-        if (p.isPlaying) {
+        if (p.isPlaying && crossfadeJob?.isActive != true) {
             FadeExo.ensureAudibleIfPlaying(p)
         }
         val wanderAutoAdvancing = p.playbackState == Player.STATE_ENDED &&
@@ -333,6 +401,29 @@ class YosPlaybackService : MediaSessionService() {
         if (cache != null) RemoteTrackCacheStore.pruneLocalCacheEntries(cache)
         cacheManager.attach(cache, networkUpstreamFactory)
 
+        val playbackDataSourceFactory = if (cache != null) {
+            CacheRoutingDataSourceFactory(
+                directFactory,
+                CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(networkUpstreamFactory),
+                cache,
+                contentLengthFallback = ::resolveRemoteContentLength
+            )
+        } else {
+            directFactory
+        }
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000,
+                50_000,
+                250,
+                1_000
+            )
+            .build()
+
         val player = ExoPlayer.Builder(
             this,
             YosRenderFactory(this)
@@ -347,18 +438,12 @@ class YosPlaybackService : MediaSessionService() {
                     }
                 )
         )
+            .setLoadControl(loadControl)
             .setLooper(PlaybackThread.looper)
             .setMediaSourceFactory(
                 ProgressiveMediaSource.Factory(
-                    if (cache != null) {
-                        CacheRoutingDataSourceFactory(
-                            directFactory,
-                            CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(networkUpstreamFactory),
-                            cache
-                        )
-                    } else {
-                        directFactory
-                    }
+                    playbackDataSourceFactory,
+                    extractorsFactory
                 ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                         if (loadErrorInfo.exception is WebDavFileAccessException ||
@@ -395,6 +480,7 @@ class YosPlaybackService : MediaSessionService() {
                     persistTicks = 0
                     persistenceManager.saveStatusOnlyAsync(delayMs = 0)
                 }
+                maybeStartCrossfade(player)
             }
         }
         networkRecovery.startStallWatchdog(player)
@@ -510,25 +596,30 @@ class YosPlaybackService : MediaSessionService() {
         }
 
         override fun pause() {
+            cancelCrossfade(player)
             with(FadeExo) { player.fadePause() }
         }
 
         override fun seekTo(positionMs: Long) {
+            cancelCrossfade(player)
             cacheManager.pauseFullTrackCacheForSeek()
             super.seekTo(positionMs)
         }
 
         override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            cancelCrossfade(player)
             cacheManager.pauseFullTrackCacheForSeek()
             super.seekTo(mediaItemIndex, positionMs)
         }
 
         override fun seekBack() {
+            cancelCrossfade(player)
             cacheManager.pauseFullTrackCacheForSeek()
             super.seekBack()
         }
 
         override fun seekForward() {
+            cancelCrossfade(player)
             cacheManager.pauseFullTrackCacheForSeek()
             super.seekForward()
         }
@@ -691,6 +782,21 @@ class YosPlaybackService : MediaSessionService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             MediaController.currentQueueIndex.intValue = if (mediaItem == null) -1 else player.currentMediaItemIndex
+            bufferingDelayJob?.cancel()
+            bufferingDelayJob = null
+            if (MediaViewModelObject.isBuffering.value && isCurrentTrackLocalOrDownloaded(player)) {
+                MediaViewModelObject.isBuffering.value = false
+            }
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+            ReplayGainController.updateTrackTags(null)
+            val fadeInMs = pendingCrossfadeInMs
+            pendingCrossfadeInMs = 0L
+            if (fadeInMs > 0L && player.playWhenReady && mediaItem != null) {
+                startCrossfadeIn(player, fadeInMs, mediaItem.localConfiguration?.uri?.toString())
+            } else if (!FadeExo.isFadeRunning && player.volume < 0.99f) {
+                player.volume = 1f
+            }
             nextTrackJob?.cancel()
             nextTrackKey = null
             cacheManager.onTrackChanged()
@@ -784,6 +890,109 @@ class YosPlaybackService : MediaSessionService() {
         player.replaceMediaItem(index, current.buildUpon().setMediaMetadata(metadata).build())
     }
 
+    private fun cancelCrossfade(player: ExoPlayer) {
+        val hadJob = crossfadeJob != null || pendingCrossfadeInMs > 0L
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        pendingCrossfadeInMs = 0L
+        if (hadJob && !FadeExo.isFadeRunning) {
+            player.volume = 1f
+        }
+    }
+
+    private fun maybeStartCrossfade(player: ExoPlayer) {
+        if (crossfadeJob?.isActive == true || FadeExo.isPausePending) return
+        val crossfadeSec = SettingsLibrary.CrossfadeDurationSec
+        if (crossfadeSec <= 0) return
+        val durationMs = player.duration
+        val halfFadeMs = effectiveHalfFadeMs(crossfadeSec, durationMs)
+        if (halfFadeMs <= 0L) return
+        val remainingMs = durationMs - player.currentPosition
+        if (remainingMs !in 300L..(halfFadeMs + 250L)) return
+
+        val queue = playingMusicList.value
+        val curIdx = player.currentMediaItemIndex
+        val current = queue?.getOrNull(curIdx) ?: musicPlaying.value
+        val isWander = MediaController.wanderMode.value
+        val next = when {
+            isWander -> queue?.getOrNull(curIdx + 1) ?: current
+            queue != null && curIdx >= 0 -> queue.getOrNull(curIdx + 1)
+                ?: queue.firstOrNull().takeIf { player.repeatMode == REPEAT_MODE_ALL }
+            else -> null
+        }
+        val shouldFade = if (isWander) {
+            !SleepTimerManager.isFinishingAfterCurrentSong()
+        } else {
+            shouldApplyCrossfade(
+                crossfadeSec = crossfadeSec,
+                current = current,
+                next = next,
+                isShuffled = MediaController.shuffleEnabled.value,
+                repeatMode = player.repeatMode,
+                albumDisableEnabled = SettingsLibrary.CrossfadeDisableForAlbum,
+                sleepFinishingTrack = SleepTimerManager.isFinishingAfterCurrentSong()
+            )
+        }
+        if (!shouldFade) return
+
+        val startUri = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: return
+        val actualFadeMs = minOf(halfFadeMs, remainingMs - 150L).coerceAtLeast(300L)
+        val steps = (actualFadeMs / 50L).toInt().coerceAtLeast(4)
+        val stepMs = actualFadeMs / steps
+        crossfadeJob = serviceScope.launch {
+            try {
+                for (i in 1..steps) {
+                    delay(stepMs)
+                    if (!player.isPlaying || FadeExo.isPausePending ||
+                        player.currentMediaItem?.localConfiguration?.uri?.toString() != startUri
+                    ) {
+                        if (!FadeExo.isFadeRunning) player.volume = 1f
+                        return@launch
+                    }
+                    player.volume = crossfadeCurve(i.toFloat() / steps.toFloat()).coerceIn(0f, 1f)
+                }
+                if (player.isPlaying && player.currentMediaItem?.localConfiguration?.uri?.toString() == startUri) {
+                    pendingCrossfadeInMs = actualFadeMs
+                    if (MediaController.wanderMode.value) {
+                        MediaController.wanderSkipToNext()
+                    } else if (player.hasNextMediaItem()) {
+                        player.seekToNextMediaItem()
+                    } else {
+                        pendingCrossfadeInMs = 0L
+                        player.volume = 1f
+                    }
+                } else if (!FadeExo.isFadeRunning) {
+                    player.volume = 1f
+                }
+            } finally {
+                if (crossfadeJob === coroutineContext[Job]) crossfadeJob = null
+            }
+        }
+    }
+
+    private fun startCrossfadeIn(player: ExoPlayer, fadeInMs: Long, trackUri: String?) {
+        val steps = (fadeInMs / 50L).toInt().coerceAtLeast(4)
+        val stepMs = fadeInMs / steps
+        player.volume = 0f
+        crossfadeJob = serviceScope.launch {
+            try {
+                for (i in 1..steps) {
+                    delay(stepMs)
+                    if (FadeExo.isPausePending ||
+                        (trackUri != null && player.currentMediaItem?.localConfiguration?.uri?.toString() != trackUri)
+                    ) {
+                        if (!FadeExo.isFadeRunning) player.volume = 1f
+                        return@launch
+                    }
+                    player.volume = (1f - crossfadeCurve(i.toFloat() / steps.toFloat())).coerceIn(0f, 1f)
+                }
+                player.volume = 1f
+            } finally {
+                if (crossfadeJob === coroutineContext[Job]) crossfadeJob = null
+            }
+        }
+    }
+
     override fun onDestroy() {
         // Unregister the session ID now so an immediate rebind can create its
         // replacement. Media3 posts the listener teardown to the player looper.
@@ -798,6 +1007,11 @@ class YosPlaybackService : MediaSessionService() {
             cacheManager.destroy()
             metadataSync.cancelTagExtract()
             listenDurationJob?.cancel()
+            bufferingDelayJob?.cancel()
+            bufferingDelayJob = null
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+            pendingCrossfadeInMs = 0L
             if (::statusBarLyricsPublisher.isInitialized) statusBarLyricsPublisher.stop()
             localLyricsLoader.cancel()
             MediaController.refreshJob?.cancel()

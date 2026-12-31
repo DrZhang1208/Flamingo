@@ -8,10 +8,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -40,14 +44,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
 import io.github.alexzhirkevich.cupertino.CupertinoSwitch
 import io.github.alexzhirkevich.cupertino.CupertinoSwitchDefaults
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
+import yos.music.player.ui.safePopBackStack
+import yos.music.player.ui.widgets.basic.LocalPageContainerColor
 
 @Composable
 fun SettingsExpandableSection(
@@ -229,4 +238,51 @@ private fun SettingsItemRow(
             trailing()
         }
     }
+}
+
+@Composable
+fun Divider(modifier: Modifier = Modifier) = Spacer(
+    modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp)
+        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+)
+
+@Composable
+fun GroupSpacer(modifier: Modifier = Modifier) = Spacer(modifier.height(22.dp))
+
+@Composable
+fun GroupSpacerMedium(modifier: Modifier = Modifier) = Spacer(modifier.height(16.dp))
+
+@Composable
+fun ListHeader(content: String) {
+    Text(content, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp)
+            .semantics { heading() })
+}
+
+@Composable
+internal fun ListHint(content: String) {
+    Text(content, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 6.dp))
+}
+
+@Composable
+fun SettingBackground(content: @Composable BoxScope.() -> Unit) {
+    val containerColor = MaterialTheme.colorScheme.secondary
+    CompositionLocalProvider(LocalPageContainerColor provides containerColor) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(color = containerColor),
+            content = content
+        )
+    }
+}
+
+/**
+ * 横屏分栏内嵌页面有自定义返回（右栏退栈）时优先调用，
+ * 否则按导航栈返回。不能在参数位写 elvis（会推断成 Any 导致编译错）。
+ */
+fun NavController.backOr(onBack: (() -> Unit)?) {
+    if (onBack != null) onBack() else safePopBackStack()
 }

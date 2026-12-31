@@ -1,71 +1,163 @@
 package yos.music.player.ui.pages.library
 
+import android.net.Uri
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import yos.music.player.ui.rememberTransitionListState
-import yos.music.player.ui.LocalTransitionWork
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.cormor.overscroll.core.OverscrollController
+import com.cormor.overscroll.core.overScrollVertical
 import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import yos.music.liquidglass.LiquidGlassBackdropState
+import yos.music.liquidglass.LiquidGlassIconButton
+import yos.music.liquidglass.LiquidGlassRenderMode
+import yos.music.liquidglass.LiquidGlassStyle
+import yos.music.liquidglass.liquidGlassProgressiveBlur
+import yos.music.liquidglass.liquidGlassSource
+import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
-import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.FavPlayListLibrary
+import yos.music.player.data.libraries.LibraryIndexCache
+import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.PlayListLibrary
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
+import yos.music.player.data.libraries.artistsName
+import yos.music.player.data.libraries.defaultArtistsName
+import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.data.libraries.matchesSong
+import yos.music.player.data.libraries.sortSongs
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.AlbumBarColors
+import yos.music.player.rememberAlbumBarColors
+import yos.music.player.ui.LocalTransitionWork
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.library.albums.AlbumActions
+import yos.music.player.ui.pages.library.albums.AlbumBackdrop
+import yos.music.player.ui.pages.library.albums.AlbumBlurSupported
+import yos.music.player.ui.pages.library.albums.AlbumCoverLimit
+import yos.music.player.ui.pages.library.albums.AlbumSample
+import yos.music.player.ui.pages.library.albums.albumCoverSize
+import yos.music.player.ui.pages.library.albums.albumHighlight
+import yos.music.player.ui.pages.library.albums.albumInk
+import yos.music.player.ui.pages.library.albums.albumTopBlurAlpha
+import yos.music.player.ui.pages.library.albums.awaitAlbumSample
+import yos.music.player.ui.pages.library.albums.legacyAlbumBlur
+import yos.music.player.ui.pages.library.albums.loadAlbumSample
+import yos.music.player.ui.pages.library.albums.rememberAlbumCommands
+import yos.music.player.ui.pages.library.albums.sameQueueTracks
 import yos.music.player.ui.pages.library.playlists.PlaylistCatalog
-import yos.music.player.ui.pages.library.playlists.PlaylistHeader
-import yos.music.player.ui.pages.library.playlists.rememberPlaylistCover
+import yos.music.player.ui.pages.library.playlists.PlaylistCover
+import yos.music.player.ui.pages.library.playlists.pickPlaylistCover
+import yos.music.player.ui.rememberTransitionListState
+import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.theme.isFlamingoInDarkMode
+import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
-import androidx.compose.ui.geometry.Rect
-import yos.music.player.ui.widgets.basic.LibrarySortDialog
+import yos.music.player.ui.widgets.basic.AlphabetIndexBar
 import yos.music.player.ui.widgets.basic.ImageQuality
-import yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail
-import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
-import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
+import yos.music.player.ui.widgets.basic.LibrarySortDialog
+import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SearchTextField
+import yos.music.player.ui.widgets.basic.ShadowImageWithCache
+import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.buildAlphabetIndexMap
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.prefetchLibraryThumbnail
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
 /** 各列表来源对应的独立排序偏好：互不共享，改一个不影响其它入口 */
 private fun sortPrefOf(kind: LibraryListKind): Pair<Int, Boolean> = when (kind) {
@@ -106,226 +198,799 @@ private fun setSortPrefOf(kind: LibraryListKind, sort: Int, descending: Boolean)
     }
 }
 
-// Resolve only the active playlist. Reopening a different playlist (even one
-// with the same title) cancels old results and never exposes its removal action.
-@Composable
-internal fun rememberPlaylistSongs(id: String?): List<YosMediaItem>? {
-    if (id == null) return FavPlayListLibrary.favPlayList
-    // Capture the same snapshots in both the effect keys and its remembered lambda.
-    val playlists = LibraryRef(PlayListLibrary.playList)
-    val songs = LibraryRef(MusicLibrary.songs)
-    val rows = remember(id) {
-        mutableStateOf<List<YosMediaItem>?>(null, referentialEqualityPolicy())
-    }
-    LaunchedEffect(id, playlists, songs) {
-        val previous = rows.value
-        rows.value = withContext(Dispatchers.Default) {
-            val target = playlists.source.firstOrNull { it.listID == id }
-            if (target == null || target.songDataList.isEmpty()) return@withContext emptyList()
-            val updated = PlaylistCatalog(songs.source).tracks(target)
-            // Unrelated edits must not restart sorting or search on this playlist.
-            if (updated == previous) previous else updated
-        }
-    }
-    return rows.value
-}
+private class PlaylistPage(
+    val tracks: List<YosMediaItem>,
+    val sortedSongs: List<YosMediaItem>,
+    val cover: Uri?,
+    val sample: AlbumSample?,
+    val matchedQueue: List<YosMediaItem>?,
+    val queueMatches: Boolean
+)
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun NormalMusic(
     navController: NavController,
     allSongs: Boolean = false,
-    onBack: (() -> Unit)? = null
-) {
-    // 捕获首次进入时的标题和列表来源类别，后续 refreshTrigger 变化不改变这两者
-    // （类别决定用哪一套独立排序偏好，不随同一次停留在页面内的刷新而改变）
+    onBack: (() -> Unit)? = null,
+    animatedContentScope: AnimatedContentScope? = null,
+    isActive: Boolean = true
+) = Box(Modifier.fillMaxSize()) {
     val pageTitle = if (allSongs) stringResource(R.string.page_library_songs)
         else rememberSaveable { LibraryObject.getTargetListWithTitle().first }
     val listKind = if (allSongs) LibraryListKind.SONGS else rememberSaveable { LibraryObject.getTargetListKind() }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-        /*.statusBarsPadding()*/
-    ) {
-        val completedUris by OfflineDownloadManager.completedUris.collectAsState()
-        val playlistId = if (listKind == LibraryListKind.PLAYLIST) LibraryObject.getTargetPlaylistId() else null
-        val currentList = when (listKind) {
-            LibraryListKind.SONGS -> MusicLibrary.songs
-            LibraryListKind.PLAYLIST -> rememberPlaylistSongs(playlistId)
-            LibraryListKind.DOWNLOADS -> OfflineDownloadManager.offlineMediaItems.collectAsState().value
-            else -> LibraryObject.getTargetListWithTitle().second
-        }
+    if (listKind == LibraryListKind.PLAYLIST) {
+        PlaylistRoute(
+            pageTitle = pageTitle,
+            navController = navController,
+            onBack = onBack,
+            animatedContentScope = animatedContentScope,
+            isActive = isActive
+        )
+        return@Box
+    }
 
-        val searchText = remember("NormalMusic_searchText") {
-            mutableStateOf("")
-        }
+    val completedUris by OfflineDownloadManager.completedUris.collectAsState()
+    val currentList = when (listKind) {
+        LibraryListKind.SONGS -> MusicLibrary.songs
+        LibraryListKind.DOWNLOADS -> OfflineDownloadManager.offlineMediaItems.collectAsState().value
+        else -> LibraryObject.getTargetListWithTitle().second
+    }
 
-        if (currentList == null) {
-            Title(title = pageTitle, onBack = onBack) {}
-        } else if (currentList.isEmpty()) {
-            val message = if (listKind == LibraryListKind.DOWNLOADS) {
-                "暂无离线歌曲"
-            } else {
-                stringResource(id = R.string.tip_no_song)
-            }
-            Title(
-                title = pageTitle,
-                onBack = onBack,
-                rightBarIcon = if (listKind == LibraryListKind.DOWNLOADS) {
-                    {
-                        TitleBarIcon(
-                            icon = Icons.Rounded.CloudDownload,
-                            onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
-                        )
-                    }
-                } else null
-            ) {
-                item("tip_no_song") {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 20.dp),
-                    ) {
-                        Text(text = message, fontSize = 18.sp, modifier = Modifier.alpha(0.6f))
-                    }
+    val searchText = remember("NormalMusic_searchText") { mutableStateOf("") }
+
+    if (currentList.isEmpty()) {
+        val message = if (listKind == LibraryListKind.DOWNLOADS) {
+            "暂无离线歌曲"
+        } else {
+            stringResource(id = R.string.tip_no_song)
+        }
+        Title(
+            title = pageTitle,
+            onBack = onBack,
+            rightBarIcon = if (listKind == LibraryListKind.DOWNLOADS) {
+                {
+                    TitleBarIcon(
+                        icon = Icons.Rounded.CloudDownload,
+                        onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
+                    )
+                }
+            } else null
+        ) {
+            item("tip_no_song") {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp),
+                ) {
+                    Text(text = message, fontSize = 18.sp, modifier = Modifier.alpha(0.6f))
                 }
             }
-        } else {
-            val (sortValue, sortDescending) = sortPrefOf(listKind)
-            val displayedSongs = rememberDisplayedSongs(currentList, sortValue, sortDescending, searchText)
-            // The header can leave composition during a scroll. Keep its cover with
-            // the page, keyed to the unfiltered playlist. Favorites use a fixed star.
-            val playlistCover = playlistId?.let { rememberPlaylistCover(it, currentList) }
-            val scope = rememberCoroutineScope()
+        }
+    } else {
+        val (sortValue, sortDescending) = sortPrefOf(listKind)
+        val displayedSongs = rememberDisplayedSongs(currentList, sortValue, sortDescending, searchText)
+        val scope = rememberCoroutineScope()
+        val showSortDialog = remember { mutableStateOf(false) }
+        val sortAnchor = remember { mutableStateOf(Rect.Zero) }
+        val sortMenuController = rememberFloatingPopupMenuController()
+        val listState = rememberTransitionListState()
+        val overscrollController = rememberOverscrollController()
 
-            val showSortDialog = remember { mutableStateOf(false) }
-            val sortAnchor = remember { mutableStateOf(Rect.Zero) }
-            val sortMenuController = rememberFloatingPopupMenuController()
+        val sortOptions = remember(listKind) {
+            buildList {
+                if (listKind == LibraryListKind.RECENT_PLAYED) {
+                    add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "最近播放时间")
+                } else if (listKind == LibraryListKind.DOWNLOADS) {
+                    add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "下载时间")
+                }
+                add(SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题")
+                add(SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑")
+                add(SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal to "艺术家")
+                add(SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal to "修改日期")
+                add(SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal to "添加时间")
+                add(SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal to "播放次数")
+            }
+        }
 
-            Box(Modifier.fillMaxSize()) {
-                if (showSortDialog.value) {
-                    // 「最近播放」额外提供“最近播放时间”选项，「离线音乐」提供“下载时间”选项
-                    val sortOptions = remember(listKind) {
-                        buildList {
-                            if (listKind == LibraryListKind.RECENT_PLAYED) {
-                                add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "最近播放时间")
-                            } else if (listKind == LibraryListKind.DOWNLOADS) {
-                                add(SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "下载时间")
+        PrefetchSongCovers(listState, overscrollController, displayedSongs)
+
+        val showIndexBar = searchText.value.isBlank() &&
+            displayedSongs.size >= 24 &&
+            (sortValue == SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal ||
+                sortValue == SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal ||
+                sortValue == SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal)
+        val indexSections = remember(LibraryRef(displayedSongs), sortValue, showIndexBar) {
+            if (!showIndexBar) emptyMap()
+            else buildAlphabetIndexMap(displayedSongs) { song ->
+                when (sortValue) {
+                    SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> song.artists
+                    SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> song.album
+                    else -> song.title
+                }
+            }
+        }
+        Title(
+            state = listState,
+            showLargeTitle = true,
+            overscrollController = overscrollController,
+            title = pageTitle, onBack = onBack,
+            rightBarIcon = {
+                if (listKind == LibraryListKind.DOWNLOADS) {
+                    TitleBarIcon(
+                        icon = Icons.Rounded.CloudDownload,
+                        onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                } else {
+                    LibraryDownloadButton(displayedSongs, completedUris, addSpacing = true)
+                }
+                TitleBarIcon(
+                    modifier = Modifier.floatingPopupMenuTrigger(
+                        controller = sortMenuController,
+                        isOpen = { showSortDialog.value },
+                        onAnchorBounds = { sortAnchor.value = it },
+                        onOpen = { showSortDialog.value = true },
+                        useInitialPass = true
+                    ),
+                    icon = Icons.AutoMirrored.Rounded.Sort,
+                    onBack = { showSortDialog.value = true }
+                )
+            }
+        ) {
+            item("SearchField") {
+                val keyboardController = LocalSoftwareKeyboardController.current
+                SearchTextField(
+                    text = searchText.value,
+                    placeholder = stringResource(id = R.string.page_library_search_songs),
+                    onValueChange = { searchText.value = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 5.dp)
+                        .padding(end = LocalLandscapeEndInset.current),
+                    onSearch = {
+                        if (searchText.value.isNotEmpty()) keyboardController?.hide()
+                    }
+                )
+            }
+            item("Options") {
+                LibraryPlaybackActions(
+                    enabled = displayedSongs.isNotEmpty() || (searchText.value.isEmpty() && currentList.isNotEmpty()),
+                    onPlay = {
+                        val targets = displayedSongs.ifEmpty { currentList }
+                        targets.firstOrNull()?.let { first ->
+                            scope.launch(Dispatchers.IO) {
+                                MediaController.prepare(first, targets, queueIndex = 0)
                             }
-                            add(SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题")
-                            add(SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑")
-                            add(SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal to "艺术家")
-                            add(SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal to "修改日期")
-                            add(SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal to "添加时间")
-                            add(SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal to "播放次数")
+                        }
+                    },
+                    onShuffle = {
+                        val targets = displayedSongs.ifEmpty { currentList }
+                        scope.launch(Dispatchers.IO) { shuffleLibrarySongs(targets) }
+                    }
+                )
+            }
+
+            itemsIndexed(
+                displayedSongs,
+                contentType = { _, _ -> "song" },
+                key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "music"}" }
+            ) { index, music ->
+                MusicList(
+                    music,
+                    navController,
+                    showRemoveFromPlaylist = false,
+                    isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
+                ) {
+                    scope.launch(Dispatchers.IO) {
+                        MediaController.prepare(music, displayedSongs, queueIndex = index)
+                    }
+                }
+
+                if (index < displayedSongs.lastIndex) LibraryDivider(start = 82.dp)
+            }
+        }
+        if (showIndexBar) {
+            AlphabetIndexBar(
+                sections = indexSections,
+                listState = listState,
+                headerItemCount = 3
+            )
+        }
+
+        if (showSortDialog.value) {
+            LibrarySortDialog(
+                options = sortOptions.map { it.second },
+                selected = sortOptions.indexOfFirst { it.first == sortValue },
+                descending = sortDescending,
+                anchorBounds = sortAnchor.value,
+                controller = sortMenuController,
+                onSelect = { index, descending ->
+                    setSortPrefOf(listKind, sortOptions[index].first, descending)
+                },
+                onDismiss = { showSortDialog.value = false }
+            )
+        }
+    }
+}
+
+private val FavoriteLightSurface = Color(0xFFFFF0F3)
+private val FavoriteDarkSurface = Color(0xFF240911)
+private val FavoriteHeroTop = Color(0xFFFF2D55)
+private val FavoriteHeroMid = Color(0xFFD91B4A)
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@Composable
+private fun PlaylistRoute(
+    pageTitle: String,
+    navController: NavController,
+    onBack: (() -> Unit)?,
+    animatedContentScope: AnimatedContentScope?,
+    isActive: Boolean
+) {
+    val playlistId = rememberSaveable { LibraryObject.getTargetPlaylistId().orEmpty() }.ifEmpty { null }
+    val barColors = rememberAlbumBarColors(
+        animatedContentScope, isActive, onBack != null && isLandscape(), navController
+    )
+    val playlists = LibraryRef(PlayListLibrary.playList)
+    val source = LibraryRef(MusicLibrary.songs)
+    val favorites = LibraryRef(FavPlayListLibrary.favPlayList)
+    val (sortValue, sortDescending) = sortPrefOf(LibraryListKind.PLAYLIST)
+    val sortMode = SettingsLibrary.SongSortEnum.entries.getOrElse(sortValue) {
+        SettingsLibrary.SongSortEnum.MUSIC_TITLE
+    }
+    val countVersion = if (sortMode == SettingsLibrary.SongSortEnum.PLAY_COUNT) MusicLibrary.playCountVersion else 0L
+    val context = LocalContext.current.applicationContext
+
+    // Load tracks, sort order, cover, queue match, and palette together so the action bar never flashes.
+    val page by key(playlistId) {
+        produceState<PlaylistPage?>(null, playlists, source, favorites, sortValue, sortDescending, countVersion) {
+            val prepared = withContext(Dispatchers.Default) {
+                val rawTracks = if (playlistId == null) favorites.source else {
+                    val target = playlists.source.firstOrNull { it.listID == playlistId }
+                    if (target == null || target.songDataList.isEmpty()) emptyList()
+                    else PlaylistCatalog(source.source).tracks(target)
+                }
+                val ordered = if (rawTracks.isEmpty()) emptyList() else {
+                    LibraryIndexCache.peekSortedSongs(rawTracks, sortValue, sortDescending, countVersion) ?: run {
+                        val counts = if (sortMode == SettingsLibrary.SongSortEnum.PLAY_COUNT) {
+                            MusicLibrary.getPlayCountSnapshot()
+                        } else emptyMap()
+                        sortSongs(rawTracks, sortMode, sortDescending, counts).also {
+                            LibraryIndexCache.putSortedSongs(rawTracks, sortValue, sortDescending, it, countVersion)
                         }
                     }
-                    LibrarySortDialog(
-                        options = sortOptions.map { it.second },
-                        selected = sortOptions.indexOfFirst { it.first == sortValue },
-                        descending = sortDescending,
-                        anchorBounds = sortAnchor.value,
-                        controller = sortMenuController,
-                        onSelect = { index, descending ->
-                            setSortPrefOf(listKind, sortOptions[index].first, descending)
-                        },
-                        onDismiss = { showSortDialog.value = false }
+                }
+                val bestCover = if (playlistId == null) null else pickPlaylistCover(rawTracks)
+                val activeQueue = MediaController.playingMusicList.value
+                val queueMatches = !MediaController.wanderMode.value && activeQueue != null &&
+                    sameQueueTracks(ordered, activeQueue)
+                PlaylistPage(rawTracks, ordered, bestCover, null, activeQueue, queueMatches)
+            }
+            val sample = if (playlistId != null && prepared.cover != null) {
+                awaitAlbumSample(onSlowCover = {
+                    if (value == null) value = prepared
+                }) { loadAlbumSample(context, prepared.cover) }
+            } else null
+            value = PlaylistPage(
+                prepared.tracks, prepared.sortedSongs, prepared.cover, sample,
+                prepared.matchedQueue, prepared.queueMatches
+            )
+        }
+    }
+
+    val current = page ?: return
+    if (current.tracks.isEmpty()) {
+        val message = stringResource(id = R.string.tip_no_song)
+        Title(title = pageTitle, onBack = onBack) {
+            item("tip_no_song") {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp),
+                ) {
+                    Text(text = message, fontSize = 18.sp, modifier = Modifier.alpha(0.6f))
+                }
+            }
+        }
+        return
+    }
+
+    val searchText = remember("NormalMusic_searchText") { mutableStateOf("") }
+    val displayedSongs = rememberLibrarySearch(current.sortedSongs, searchText, ::matchesSong)
+    val completedUris by OfflineDownloadManager.completedUris.collectAsState()
+    val showSortDialog = remember { mutableStateOf(false) }
+    val sortAnchor = remember { mutableStateOf(Rect.Zero) }
+    val sortMenuController = rememberFloatingPopupMenuController()
+    val listState = rememberTransitionListState()
+    val overscrollController = rememberOverscrollController()
+    val sortOptions = remember {
+        listOf(
+            SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal to "标题",
+            SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal to "专辑",
+            SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal to "艺术家",
+            SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal to "修改日期",
+            SettingsLibrary.SongSortEnum.MUSIC_ADD_DATE.ordinal to "添加时间",
+            SettingsLibrary.SongSortEnum.PLAY_COUNT.ordinal to "播放次数"
+        )
+    }
+
+    PrefetchSongCovers(listState, overscrollController, displayedSongs)
+
+    val usePrecomputed = displayedSongs === current.sortedSongs
+    ImmersivePlaylistScreen(
+        pageTitle = pageTitle,
+        playlistId = playlistId,
+        totalSongs = current.tracks,
+        displayedSongs = displayedSongs,
+        cover = current.cover,
+        sample = current.sample,
+        barColors = barColors,
+        precomputedQueue = if (usePrecomputed) current.matchedQueue else null,
+        precomputedQueueMatch = if (usePrecomputed) current.queueMatches else null,
+        completedUris = completedUris,
+        sortValue = sortValue,
+        searchText = searchText,
+        listState = listState,
+        overscrollController = overscrollController,
+        sortAnchor = sortAnchor,
+        sortMenuController = sortMenuController,
+        onOpenSort = { showSortDialog.value = true },
+        isSortOpen = { showSortDialog.value },
+        onBack = onBack,
+        navController = navController
+    )
+
+    if (showSortDialog.value) {
+        LibrarySortDialog(
+            options = sortOptions.map { it.second },
+            selected = sortOptions.indexOfFirst { it.first == sortValue },
+            descending = sortDescending,
+            anchorBounds = sortAnchor.value,
+            controller = sortMenuController,
+            onSelect = { index, descending ->
+                setSortPrefOf(LibraryListKind.PLAYLIST, sortOptions[index].first, descending)
+            },
+            onDismiss = { showSortDialog.value = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ImmersivePlaylistScreen(
+    pageTitle: String,
+    playlistId: String?,
+    totalSongs: List<YosMediaItem>,
+    displayedSongs: List<YosMediaItem>,
+    cover: Uri?,
+    sample: AlbumSample?,
+    barColors: AlbumBarColors,
+    precomputedQueue: List<YosMediaItem>?,
+    precomputedQueueMatch: Boolean?,
+    completedUris: Set<String>,
+    sortValue: Int,
+    searchText: MutableState<String>,
+    listState: LazyListState,
+    overscrollController: OverscrollController,
+    sortAnchor: MutableState<Rect>,
+    sortMenuController: yos.music.player.ui.widgets.basic.FloatingPopupMenuController,
+    onOpenSort: () -> Unit,
+    isSortOpen: () -> Boolean,
+    onBack: (() -> Unit)?,
+    navController: NavController
+) {
+    val isFavorite = playlistId == null
+    val wide = isLandscape()
+    val safeEnd = LocalLandscapeEndInset.current
+    val dark = isFlamingoInDarkMode()
+    val targetSurface = when {
+        isFavorite -> if (dark) FavoriteDarkSurface else FavoriteLightSurface
+        dark -> sample?.colors?.dark ?: Color(0xFF101014)
+        else -> sample?.colors?.light ?: Color(0xFFF8F7F9)
+    }
+    val surface by key(dark) {
+        animateColorAsState(targetSurface, animationSpec = tween(200), label = "PlaylistSurface")
+    }
+    val density = LocalDensity.current
+    val ink = surface.albumInk()
+    val darkSurface = ink == Color.White
+    val accent = MaterialTheme.colorScheme.primary
+    val highlight = remember(surface, accent) { surface.albumHighlight(accent) }
+    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navigationOnPage = !wide || WindowInsets.navigationBars.getRight(density, LayoutDirection.Ltr) > 0
+    val readyFlag = isFavorite || cover == null || sample != null
+    val readiness = animateFloatAsState(if (readyFlag) 1f else 0f, tween(200), label = "PlaylistBarReadiness")
+    if (navigationOnPage && readyFlag) {
+        DisposableEffect(barColors, targetSurface, readiness) {
+            barColors.surface = targetSurface
+            barColors.readiness = readiness
+            onDispose {
+                barColors.surface = null
+                barColors.readiness = null
+            }
+        }
+    }
+
+    val mode = SettingsLibrary.liquidGlassRenderMode
+    val glass = mode.isLiquidGlass
+    val effects = mode != LiquidGlassRenderMode.OFF
+    val blur = AlbumBlurSupported && effects
+    val hasCoverBackdrop = !wide && !isFavorite && cover != null
+    val extend = effects && (AlbumBlurSupported || sample?.legacy != null)
+
+    if (hasCoverBackdrop && statusInset > 0.dp && sample != null) {
+        val middle = with(density) { statusInset.toPx() / 2f }
+        val limit = with(density) { AlbumCoverLimit.toPx() }
+        LaunchedEffect(listState, barColors, sample, limit, middle, darkSurface, extend) {
+            try {
+                snapshotFlow {
+                    val height = minOf(listState.layoutInfo.viewportSize.width.toFloat(), limit)
+                    if (height <= 0 || listState.firstVisibleItemIndex != 0) null
+                    else sample!!.iconBand((listState.firstVisibleItemScrollOffset + middle) / height, extend)
+                }.collect { band ->
+                    barColors.darkStatusIcons = band?.let { sample!!.darkIcons(it, barColors.darkStatusIcons) } ?: !darkSurface
+                }
+            } finally {
+                barColors.darkStatusIcons = null
+            }
+        }
+    }
+
+    val topHeight = statusInset + 68.dp
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val backdrop = rememberLiquidGlassBackdropState()
+    val commands = rememberAlbumCommands(displayedSongs, downloadTitle = "下载歌单")
+    val totalMinutes = remember(totalSongs) { totalSongs.sumOf { it.duration } / 60000 }
+    val dividerColor = ink.copy(alpha = if (darkSurface) 0.14f else 0.10f)
+    val resolvedBack: () -> Unit = onBack ?: { navController.popBackStack() }
+    val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+
+    val showIndexBar = !showSearch && searchText.value.isBlank() &&
+        displayedSongs.size >= 24 &&
+        (sortValue == SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal ||
+            sortValue == SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal ||
+            sortValue == SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal)
+    val indexSections = remember(LibraryRef(displayedSongs), sortValue, showIndexBar) {
+        if (!showIndexBar) emptyMap()
+        else buildAlphabetIndexMap(displayedSongs) { song ->
+            when (sortValue) {
+                SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal -> song.artists
+                SettingsLibrary.SongSortEnum.MUSIC_ALBUM.ordinal -> song.album
+                else -> song.title
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalContentColor provides ink) {
+        Box(
+            Modifier.fillMaxSize()
+                .then(if (safeEnd > 0.dp) Modifier.background(surface) else Modifier)
+                .padding(end = safeEnd)
+        ) {
+            Box(
+                Modifier.fillMaxSize().clipToBounds().then(
+                    if (glass || blur) Modifier.liquidGlassSource(backdrop) else Modifier
+                ).background(surface)
+            ) {
+                if (hasCoverBackdrop) {
+                    val coverModifier = if (effects && !AlbumBlurSupported) {
+                        Modifier.legacyAlbumBlur(sample?.legacy, {
+                            if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else Int.MAX_VALUE
+                        }, topHeight)
+                    } else Modifier
+                    AlbumBackdrop(listState, cover, surface, sample, extend, coverModifier)
+                } else if (isFavorite && !wide) {
+                    val favBackdrop = remember(surface) {
+                        Brush.verticalGradient(
+                            0f to FavoriteHeroTop,
+                            0.42f to FavoriteHeroMid.copy(alpha = 0.72f),
+                            0.80f to surface.copy(alpha = 0.25f),
+                            1f to surface
+                        )
+                    }
+                    Spacer(
+                        Modifier.fillMaxWidth().height(340.dp).graphicsLayer {
+                            translationY = if (listState.firstVisibleItemIndex == 0) {
+                                -listState.firstVisibleItemScrollOffset * 0.55f
+                            } else -2000f
+                        }.background(favBackdrop)
                     )
                 }
 
-                val listState = rememberTransitionListState()
-                val overscrollController = rememberOverscrollController()
-                PrefetchSongCovers(listState, overscrollController, displayedSongs)
-                Title(
+                LazyColumn(
                     state = listState,
-                    showLargeTitle = listKind != LibraryListKind.PLAYLIST,
-                    overscrollController = overscrollController,
-                    title = pageTitle, onBack = onBack,
-                    rightBarIcon = {
-                        if (listKind == LibraryListKind.DOWNLOADS) {
-                            TitleBarIcon(
-                                icon = Icons.Rounded.CloudDownload,
-                                onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        } else {
-                            LibraryDownloadButton(displayedSongs, completedUris, addSpacing = true)
-                        }
-                        TitleBarIcon(
-                            modifier = Modifier.floatingPopupMenuTrigger(
-                                controller = sortMenuController,
-                                isOpen = { showSortDialog.value },
-                                onAnchorBounds = { sortAnchor.value = it },
-                                onOpen = { showSortDialog.value = true },
-                                useInitialPass = true
-                            ),
-                            icon = Icons.AutoMirrored.Rounded.Sort,
-                            onBack = {
-                                showSortDialog.value = true
-                            }
-                        )
-                    }
+                    modifier = Modifier.fillMaxSize().overScrollVertical(controller = overscrollController),
+                    flingBehavior = rememberOverscrollFlingBehavior(controller = overscrollController) { listState },
+                    contentPadding = PaddingValues(bottom = bottom + if (wide) 88.dp else 152.dp)
                 ) {
-                    if (listKind == LibraryListKind.PLAYLIST) {
-                        item("PlaylistHeader") {
-                            PlaylistHeader(pageTitle, currentList.size, playlistCover?.value, favorite = playlistId == null)
+                    item("playlistHero") {
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            when {
+                                hasCoverBackdrop -> Spacer(Modifier.albumCoverSize())
+                                isFavorite && !wide -> {
+                                    Spacer(Modifier.height(statusInset + 72.dp))
+                                    Box(
+                                        Modifier
+                                            .size(148.dp)
+                                            .clip(YosRoundedCornerShape(28.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFFFF2D55), Color(0xFFFF6482)),
+                                                    start = Offset.Zero,
+                                                    end = Offset.Infinite
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Star,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(78.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                                else -> {
+                                    Spacer(Modifier.height(statusInset + 72.dp))
+                                    PlaylistCover(cover, if (wide) 124.dp else 156.dp, favorite = isFavorite)
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                            }
+                            Text(
+                                text = pageTitle,
+                                color = ink,
+                                fontSize = 26.sp,
+                                lineHeight = 32.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 8.dp, start = 20.dp, end = 20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.page_library_album_info_others, totalSongs.size, totalMinutes),
+                                fontSize = 14.sp,
+                                color = ink.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
                         }
                     }
-                    item("SearchField") {
-                        val keyboardController = LocalSoftwareKeyboardController.current
 
-                        SearchTextField(
-                            text = searchText.value,
-                            placeholder = stringResource(id = R.string.page_library_search_songs),
-                            onValueChange = {
-                                searchText.value = it
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(top = 5.dp)
-                                // 横屏挖孔让位
-                                .padding(end = yos.music.player.ui.theme.LocalLandscapeEndInset.current),
-                            onSearch = {
-                                if (searchText.value.isNotEmpty()) {
-                                    keyboardController?.hide()
-                                }
-                            })
-                    }
-                    item("Options") {
-                        LibraryPlaybackActions(
-                            enabled = displayedSongs.isNotEmpty(),
-                            onPlay = {
-                                displayedSongs.firstOrNull()?.let { first ->
-                                    scope.launch(Dispatchers.IO) {
-                                        MediaController.prepare(first, displayedSongs, queueIndex = 0)
+                    item("playlistActions") {
+                        Column(Modifier.fillMaxWidth()) {
+                            AlbumActions(
+                                commands = commands,
+                                foreground = ink,
+                                surface = surface,
+                                modifier = Modifier.padding(top = 18.dp, bottom = if (showSearch) 8.dp else 20.dp),
+                                precomputedQueue = precomputedQueue,
+                                precomputedQueueMatch = precomputedQueueMatch
+                            )
+                            AnimatedVisibility(
+                                visible = showSearch,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                SearchTextField(
+                                    text = searchText.value,
+                                    placeholder = stringResource(id = R.string.page_library_search_songs),
+                                    onValueChange = { searchText.value = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                        .padding(bottom = 12.dp),
+                                    onSearch = {
+                                        if (searchText.value.isNotEmpty()) keyboardController?.hide()
                                     }
-                                }
-                            },
-                            onShuffle = { scope.launch(Dispatchers.IO) { shuffleLibrarySongs(displayedSongs) } }
-                        )
+                                )
+                            }
+                        }
                     }
 
                     itemsIndexed(
                         displayedSongs,
-                        contentType = { _, _ -> "song" },
-                        key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "music"}" }
+                        contentType = { _, _ -> "playlist_track" },
+                        key = { index, music -> "${index}_${music.uri?.toString() ?: music.mediaId ?: "pl_song"}" }
                     ) { index, music ->
-                        MusicList(
-                            music,
-                            navController,
-                            showRemoveFromPlaylist = playlistId != null,
-                            isDownloaded = music.serverId != null && music.uri?.toString() in completedUris
-                        ) {
-                            scope.launch(Dispatchers.IO) {
-                                MediaController.prepare(music, displayedSongs, queueIndex = index)
-                            }
+                        val isPlaying by remember(music.uri) {
+                            derivedStateOf { music.uri != null && MediaController.musicPlaying.value?.uri == music.uri }
                         }
-
-                        if (index < displayedSongs.lastIndex) LibraryDivider(start = 82.dp)
+                        val downloaded = music.serverId != null && music.uri?.toString() in completedUris
+                        val subtitle = remember(music.artists, music.album) {
+                            listOfNotNull(
+                                music.artistsName ?: defaultArtistsName,
+                                music.album?.takeIf { it.isNotBlank() }
+                            ).joinToString(" · ")
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .clickable {
+                                    scope.launch(Dispatchers.IO) {
+                                        MediaController.prepare(music, displayedSongs, queueIndex = index)
+                                    }
+                                }
+                                .padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ShadowImageWithCache(
+                                dataLambda = { music.thumb },
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                cornerRadius = 10.dp,
+                                shadowAlpha = 0f,
+                                imageQuality = ImageQuality.LOW
+                            )
+                            Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
+                                Text(
+                                    text = music.title ?: defaultTitle,
+                                    color = if (isPlaying) highlight else ink,
+                                    fontSize = 16.sp,
+                                    lineHeight = 21.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = if (isPlaying) TextOverflow.Visible else TextOverflow.Ellipsis,
+                                    modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                                )
+                                if (subtitle.isNotEmpty()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (downloaded) {
+                                            OfflineDownloadedBadge()
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            text = subtitle,
+                                            color = ink.copy(alpha = 0.66f),
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (downloaded && subtitle.isEmpty()) OfflineDownloadedBadge()
+                            SongMenuIcon(
+                                music = music,
+                                navController = navController,
+                                showRemoveFromPlaylist = playlistId != null,
+                                forceDarkMenu = darkSurface
+                            )
+                        }
+                        if (index < displayedSongs.lastIndex) {
+                            Spacer(
+                                Modifier.fillMaxWidth().padding(start = 80.dp, end = 20.dp)
+                                    .height(0.5.dp).background(dividerColor)
+                            )
+                        }
                     }
                 }
+            }
+
+            if (showIndexBar) {
+                AlphabetIndexBar(
+                    sections = indexSections,
+                    listState = listState,
+                    headerItemCount = 2
+                )
+            }
+
+            val opacity = remember(listState, density, topHeight) {
+                val reveal = with(density) { topHeight.toPx() }
+                derivedStateOf {
+                    if (listState.firstVisibleItemIndex == 0)
+                        albumTopBlurAlpha(listState.firstVisibleItemScrollOffset, reveal) else 1f
+                }
+            }
+            val showBlur by remember(opacity) { derivedStateOf { opacity.value > 0f } }
+            if (blur) {
+                Spacer(
+                    Modifier.fillMaxWidth().height(topHeight)
+                        .graphicsLayer {
+                            clip = true
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = opacity.value
+                        }
+                        .liquidGlassProgressiveBlur(
+                            backdrop = backdrop,
+                            maxBlurDp = 15f,
+                            curveExponent = 1.24f,
+                            enabledOverride = true,
+                            progressProvider = { if (showBlur) 1f else 0f }
+                        )
+                )
+            }
+            Spacer(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(84.dp + bottom)
+                    .drawWithCache {
+                        val shade = Brush.verticalGradient(
+                            0f to surface.copy(alpha = 0f),
+                            0.66f to surface.copy(alpha = 0.48f),
+                            1f to surface
+                        )
+                        onDrawBehind { drawRect(shade) }
+                    }
+            )
+            PlaylistTopBar(
+                dark = darkSurface,
+                ink = ink,
+                backdrop = backdrop.takeIf { glass },
+                showSearch = showSearch,
+                onToggleSearch = {
+                    if (showSearch) {
+                        showSearch = false
+                        searchText.value = ""
+                        keyboardController?.hide()
+                    } else {
+                        showSearch = true
+                    }
+                },
+                sortAnchor = sortAnchor,
+                sortMenuController = sortMenuController,
+                isSortOpen = isSortOpen,
+                onOpenSort = onOpenSort,
+                onBack = resolvedBack
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistTopBar(
+    dark: Boolean,
+    ink: Color,
+    backdrop: LiquidGlassBackdropState?,
+    showSearch: Boolean,
+    onToggleSearch: () -> Unit,
+    sortAnchor: MutableState<Rect>,
+    sortMenuController: yos.music.player.ui.widgets.basic.FloatingPopupMenuController,
+    isSortOpen: () -> Boolean,
+    onOpenSort: () -> Unit,
+    onBack: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).height(56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        val style = LiquidGlassStyle.regular(dark, if (dark) Color(0xFF28282B) else Color.White)
+        LiquidGlassIconButton(onBack, backdrop, dark, size = 46.dp, styleOverride = style) {
+            Icon(Icons.Rounded.ArrowBackIosNew, "返回", Modifier.size(23.dp), tint = ink)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassIconButton(onToggleSearch, backdrop, dark, size = 46.dp, styleOverride = style) {
+                Icon(
+                    if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                    if (showSearch) "关闭搜索" else "搜索",
+                    Modifier.size(22.dp),
+                    tint = ink
+                )
+            }
+            LiquidGlassIconButton(
+                onClick = onOpenSort,
+                backdrop = backdrop,
+                isDark = dark,
+                modifier = Modifier.floatingPopupMenuTrigger(
+                    controller = sortMenuController,
+                    isOpen = isSortOpen,
+                    onAnchorBounds = { sortAnchor.value = it },
+                    onOpen = onOpenSort,
+                    useInitialPass = true
+                ),
+                size = 46.dp,
+                styleOverride = style
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Sort, "排序", Modifier.size(23.dp), tint = ink)
             }
         }
     }
@@ -345,7 +1010,6 @@ private fun PrefetchSongCovers(
         var backward = false
         fun visibleRange(): IntRange? {
             val layout = state.layoutInfo
-            // Title adds one trailing navbar item. The number of heading rows varies by orientation.
             val start = layout.totalItemsCount - songs.size - 1
             val visible = layout.visibleItemsInfo
             return if (start < 0 || visible.isEmpty()) null else
@@ -356,8 +1020,6 @@ private fun PrefetchSongCovers(
         }.collectLatest { scrolling ->
             if (scrolling == null) return@collectLatest
             if (!scrolling) repeat(2) { withFrameNanos { } }
-            // Finish the current thumbnail when rows move, then jump straight to the latest window.
-            // A transition or change of scroll mode can still cancel in-flight Coil work.
             snapshotFlow { visibleRange() }.conflate().collect { visible ->
                 if (visible == null) return@collect
                 val previous = previousFirst

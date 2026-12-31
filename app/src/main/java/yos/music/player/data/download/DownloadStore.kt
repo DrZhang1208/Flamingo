@@ -1,8 +1,8 @@
 package yos.music.player.data.download
 
-import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.tencent.mmkv.MMKV
+import yos.music.player.SharedGson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,7 +107,7 @@ class DownloadRepository(
     val lyricsDir: File = File(rootDir, "lyrics")
 
     private val lock = Any()
-    private val gson = Gson()
+    private val gson get() = SharedGson
     private val listType = object : TypeToken<List<DownloadRecord>>() {}.type
     private val recordsMap = LinkedHashMap<String, DownloadRecord>()
     private val completedFiles = ConcurrentHashMap<String, File>()

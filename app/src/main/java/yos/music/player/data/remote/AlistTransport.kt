@@ -1,9 +1,9 @@
 package yos.music.player.data.remote
 
-import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import yos.music.player.SharedGson
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -189,7 +189,7 @@ internal class AlistTransport(
     private val clockNanos: () -> Long = { System.nanoTime() }
 ) : RemoteTransport {
 
-    private val gson = Gson()
+    private val gson get() = SharedGson
     private val apiClients = ConcurrentHashMap<String, OkHttpClient>()
     private val mediaClients = ConcurrentHashMap<String, OkHttpClient>()
     private val mediaPlaybackClients = ConcurrentHashMap<String, OkHttpClient>()

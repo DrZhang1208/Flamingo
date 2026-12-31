@@ -16,7 +16,6 @@ import androidx.compose.ui.util.fastMap
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.funny.data_saver.core.mutableDataSaverListStateOf
-import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +26,7 @@ import uk.akane.libphonograph.constructor.ItemConstructor
 import uk.akane.libphonograph.reader.Reader
 import uk.akane.libphonograph.reader.ReaderConfiguration
 import uk.akane.libphonograph.reader.ReaderResult
-import yos.music.player.UriTypeAdapter
+import yos.music.player.SharedGson
 import yos.music.player.code.YosPlaybackService
 import yos.music.player.data.NormalSaver
 import yos.music.player.data.SongListSaver
@@ -131,6 +130,24 @@ object MusicLibrary {
         val items: List<YosMediaItem>
         val remoteCount: Int
         val byUri: Map<Uri?, YosMediaItem> by lazy { items.associateBy { it.uri } }
+        val byAlbum: Map<String, List<YosMediaItem>> by lazy {
+            items.groupBy { it.album ?: defaultAlbum }
+        }
+        val byArtist: Map<String, List<YosMediaItem>> by lazy {
+            val map = HashMap<String, MutableList<YosMediaItem>>()
+            for (song in items) {
+                val artists = song.artistsList ?: defaultArtists
+                val seen = if (artists.size > 1) HashSet<String>(artists.size) else null
+                for (artist in artists) {
+                    if (seen == null || seen.add(artist)) {
+                        map.getOrPut(artist) { ArrayList() }.add(song)
+                    }
+                }
+            }
+            map
+        }
+        val sortedAlbums: List<String> by lazy { byAlbum.keys.sorted() }
+        val sortedArtists: List<String> by lazy { byArtist.keys.sorted() }
 
         init {
             val hiddenUris = HashSet<Uri>()
@@ -193,20 +210,14 @@ object MusicLibrary {
         return if (current != null && current.items === source) current.byUri else source.associateBy { it.uri }
     }
 
-    val artists
-        get() = songs.flatMap {
-            it.artistsList ?: defaultArtists
-        }
-            .distinct()
-            .sorted()
+    val artists: List<String> get() = visibleLibrary().sortedArtists
 
-    val albums
-        get() = songs.distinctBy { it.album ?: defaultAlbum }.map { it.album ?: defaultAlbum }.sorted()
+    val albums: List<String> get() = visibleLibrary().sortedAlbums
 
     @Stable
     object Album {
         operator fun get(albumName: String) =
-            songs.filter { (it.album ?: defaultAlbum) == albumName }
+            visibleLibrary().byAlbum[albumName].orEmpty()
     }
 
     fun albumYear(albumName: String): Int? =
@@ -223,7 +234,7 @@ object MusicLibrary {
     @Stable
     object Artist {
         operator fun get(artistName: String) =
-            songs.filter { (it.artistsList ?: defaultArtists).contains(artistName) }
+            visibleLibrary().byArtist[artistName].orEmpty()
     }
 
     suspend fun updatePlayList(playListV1: PlayListV1) =
@@ -551,9 +562,7 @@ object MusicLibrary {
         }
     }
 
-    private val cachedGson by lazy {
-        GsonBuilder().registerTypeAdapter(Uri::class.java, UriTypeAdapter().nullSafe()).create()
-    }
+    private val cachedGson get() = SharedGson
     private val cachedMmkv by lazy { MMKV.mmkvWithID(mmkvID) }
 
     private inline fun <reified T> updateData(key: String, value: T): Boolean {

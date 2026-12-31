@@ -1,8 +1,11 @@
 package yos.music.player
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -37,11 +40,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
-import com.blankj.utilcode.util.AppUtils
-import com.blankj.utilcode.util.ClipboardUtils
-import com.blankj.utilcode.util.DeviceUtils
-import yos.music.player.code.utils.others.subStringX
 import yos.music.player.ui.theme.YosMusicTheme
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
@@ -179,12 +179,7 @@ class CrashActivity : ComponentActivity() {
                         .clip(shape)
                         .clickable(onClick = {
                             // 复制详细信息
-                            ClipboardUtils.copyText(
-                                getCrashInfo(
-                                    true,
-                                    intent
-                                )
-                            )
+                            copyToClipboard(context, getCrashInfo(true, intent))
                             Toast
                                 .makeText(
                                     context,
@@ -215,12 +210,7 @@ class CrashActivity : ComponentActivity() {
                         .clip(shape)
                         .clickable(onClick = {
                             // 复制简略信息
-                            ClipboardUtils.copyText(
-                                getCrashInfo(
-                                    false,
-                                    intent
-                                )
-                            )
+                            copyToClipboard(context, getCrashInfo(false, intent))
                             Toast
                                 .makeText(
                                     context,
@@ -280,21 +270,22 @@ class CrashActivity : ComponentActivity() {
     private fun getCrashInfo(details: Boolean, intent: Intent): String {
         val currentDate = Date()
         val dateFormat: DateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-        val versionName = AppUtils.getAppVersionName()
-        val versionCode = AppUtils.getAppVersionCode().toString()
+        val versionName = appVersionName()
+        val versionCode = runCatching {
+            PackageInfoCompat.getLongVersionCode(packageManager.getPackageInfo(packageName, 0)).toString()
+        }.getOrDefault("")
+        val isTablet = resources.configuration.smallestScreenWidthDp >= 600
         var errorDetails: String? = ""
         errorDetails += "Application Config: \n"
         errorDetails += "- Build Version: $versionName \n"
         errorDetails += "- Build Code: $versionCode \n"
         errorDetails += "- Current Date: ${dateFormat.format(currentDate)} \n"
         errorDetails += "\nDevice Config: \n"
-        errorDetails += "- Model: ${DeviceUtils.getModel()} \n"
-        errorDetails += "- Manufacturer: ${DeviceUtils.getManufacturer()} \n"
-        errorDetails += "- SDK: ${DeviceUtils.getSDKVersionCode()} \n"
-        errorDetails += "- ABIs: ${DeviceUtils.getABIs().joinToString(", ")} \n"
-        errorDetails += "- Rooted: ${DeviceUtils.isDeviceRooted()} \n"
-        errorDetails += "- Tablet: ${DeviceUtils.isTablet()} \n"
-        errorDetails += "- Emulator: ${DeviceUtils.isEmulator()} \n"
+        errorDetails += "- Model: ${Build.MODEL} \n"
+        errorDetails += "- Manufacturer: ${Build.MANUFACTURER} \n"
+        errorDetails += "- SDK: ${Build.VERSION.SDK_INT} \n"
+        errorDetails += "- ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")} \n"
+        errorDetails += "- Tablet: $isTablet \n"
 
         val tracks = intent.extras?.getString(CRASH_INFO_KEY)
 
@@ -315,5 +306,16 @@ class CrashActivity : ComponentActivity() {
             }
         }
         return errorDetails ?: "Get crash info failed!"
+    }
+
+    private fun copyToClipboard(context: Context, text: String) {
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        manager.setPrimaryClip(ClipData.newPlainText("crash_log", text))
+    }
+
+    private fun String.subStringX(beforeString: String?, afterString: String?): String? {
+        val startIndex = beforeString?.let { indexOf(it) }?.takeIf { it != -1 }?.plus(beforeString.length) ?: 0
+        val endIndex = afterString?.let { indexOf(it, startIndex) }?.takeIf { it != -1 } ?: length
+        return if (startIndex <= endIndex) substring(startIndex, endIndex) else null
     }
 }

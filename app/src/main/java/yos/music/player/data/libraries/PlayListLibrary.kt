@@ -99,6 +99,48 @@ object PlayListLibrary {
             playList = playList.filterNot { it.listID == list.listID }
         }
     }
+
+    fun createWithSongs(baseName: String, uris: List<Uri>): PlayList {
+        synchronized(this) {
+            val trimmed = baseName.trim().ifEmpty { "导入歌单" }
+            val existingNames = playList.map { it.name }.toSet()
+            var candidate = trimmed
+            var suffix = 2
+            while (candidate in existingNames) {
+                candidate = "$trimmed ($suffix)"
+                suffix++
+            }
+            val created = PlayList(UUID.randomUUID().toString(), candidate, uris.distinct())
+            playList += created
+            return created
+        }
+    }
+
+    fun mergeImportedPlaylists(imported: List<PlayList>): Int {
+        if (imported.isEmpty()) return 0
+        synchronized(this) {
+            val next = playList.toMutableList()
+            var addedOrUpdated = 0
+            for (item in imported) {
+                val cleanName = item.name.trim().ifEmpty { continue }
+                val idx = next.indexOfFirst { it.listID == item.listID || it.name == cleanName }
+                if (idx >= 0) {
+                    val existing = next[idx]
+                    val mergedUris = (existing.songDataList + item.songDataList).distinct()
+                    if (mergedUris.size != existing.songDataList.size) {
+                        next[idx] = existing.copy(songDataList = mergedUris)
+                        addedOrUpdated++
+                    }
+                } else {
+                    val id = item.listID.ifBlank { UUID.randomUUID().toString() }
+                    next.add(PlayList(id, cleanName, item.songDataList.distinct()))
+                    addedOrUpdated++
+                }
+            }
+            if (addedOrUpdated > 0) playList = next
+            return addedOrUpdated
+        }
+    }
 }
 
 @Stable
@@ -146,4 +188,24 @@ object FavPlayListLibrary {
     }
 
     fun isFavorite(music: YosMediaItem): Boolean = music.uri in favorites.uris
+
+    @Synchronized
+    fun mergeFavorites(uris: List<Uri>, catalog: List<YosMediaItem>): Int {
+        if (uris.isEmpty()) return 0
+        val byUri = HashMap<Uri, YosMediaItem>(catalog.size)
+        for (song in catalog) {
+            val u = song.uri ?: continue
+            if (u !in byUri) byUri[u] = song
+        }
+        val existingUris = favorites.uris
+        val toAdd = ArrayList<YosMediaItem>()
+        val seen = HashSet<Uri>()
+        for (uri in uris) {
+            if (uri in existingUris || !seen.add(uri)) continue
+            byUri[uri]?.let(toAdd::add)
+        }
+        if (toAdd.isEmpty()) return 0
+        publish(favPlayList + toAdd)
+        return toAdd.size
+    }
 }

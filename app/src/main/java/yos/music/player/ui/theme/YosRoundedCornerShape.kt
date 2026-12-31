@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Outline
@@ -12,6 +13,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import yos.music.liquidglass.addSuperellipseRoundRect
 import kotlin.math.sqrt
 
 // Yos-X tips: By Kyant
@@ -90,8 +92,11 @@ class YosRoundedCornerShape(
         bottomStart: Float,
         layoutDirection: LayoutDirection
     ): Outline {
-        if (topStart + topEnd + bottomEnd + bottomStart == 0f) {
-            return Outline.Rectangle(size.toRect().translate(mOffset))
+        val width = (mSize?.width ?: size.width).coerceAtLeast(0f)
+        val height = (mSize?.height ?: size.height).coerceAtLeast(0f)
+        val targetRect = Rect(mOffset.x, mOffset.y, mOffset.x + width, mOffset.y + height)
+        if (topStart + topEnd + bottomEnd + bottomStart <= 0.001f || width <= 0f || height <= 0f) {
+            return Outline.Rectangle(targetRect)
         }
         val existing = cachedOutline
         if (existing != null &&
@@ -104,58 +109,19 @@ class YosRoundedCornerShape(
         ) {
             return existing
         }
+        val tl = if (layoutDirection == LayoutDirection.Ltr) topStart else topEnd
+        val tr = if (layoutDirection == LayoutDirection.Ltr) topEnd else topStart
+        val br = if (layoutDirection == LayoutDirection.Ltr) bottomEnd else bottomStart
+        val bl = if (layoutDirection == LayoutDirection.Ltr) bottomStart else bottomEnd
         val built = Outline.Generic(
             Path().apply {
-                val width = mSize?.width ?: size.width
-                val height = mSize?.height ?: size.height
-                val maxExtent = minOf(width, height) * 0.5f
-                val (aa1, bb1, cc1, dd1, ee1, ff1, gg1) = calcCoordinates(topStart, maxExtent)
-                val (aa2, bb2, cc2, dd2, ee2, ff2, gg2) = calcCoordinates(bottomStart, maxExtent)
-                val (aa3, bb3, cc3, dd3, ee3, ff3, gg3) = calcCoordinates(bottomEnd, maxExtent)
-                val (aa4, bb4, cc4, dd4, ee4, ff4, gg4) = calcCoordinates(topEnd, maxExtent)
-
-                moveTo(aa1, 0f)
-                if (topStart != 0f) {
-                    cubicTo(bb1, 0f, cc1, 0f, dd1, ee1)
-                    if (n != 1f) {
-                        cubicTo(gg1, ff1, ff1, gg1, ee1, dd1)
-                    }
-                    cubicTo(0f, cc1, 0f, bb1, 0f, aa1)
-                }
-                lineTo(0f, height - aa2)
-                if (bottomStart != 0f) {
-                    cubicTo(0f, height - bb2, 0f, height - cc2, ee2, height - dd2)
-                    if (n != 1f) {
-                        cubicTo(ff2, height - gg2, gg2, height - ff2, dd2, height - ee2)
-                    }
-                    cubicTo(cc2, height, bb2, height, aa2, height)
-                }
-                lineTo(width - aa3, height)
-                if (bottomEnd != 0f) {
-                    cubicTo(width - bb3, height, width - cc3, height, width - dd3, height - ee3)
-                    if (n != 1f) {
-                        cubicTo(
-                            width - gg3,
-                            height - ff3,
-                            width - ff3,
-                            height - gg3,
-                            width - ee3,
-                            height - dd3
-                        )
-                    }
-                    cubicTo(width, height - cc3, width, height - bb3, width, height - aa3)
-                }
-                lineTo(width, aa4)
-                if (topEnd != 0f) {
-                    cubicTo(width, bb4, width, cc4, width - ee4, dd4)
-                    if (n != 1f) {
-                        cubicTo(width - ff4, gg4, width - gg4, ff4, width - dd4, ee4) // circle part
-                    }
-                    cubicTo(width - cc4, 0f, width - bb4, 0f, width - aa4, 0f)
-                }
-                lineTo(aa1, 0f)
-                close()
-                translate(mOffset)
+                addSuperellipseRoundRect(
+                    rect = targetRect,
+                    topLeftPx = tl,
+                    topRightPx = tr,
+                    bottomRightPx = br,
+                    bottomLeftPx = bl
+                )
             }
         )
         cachedSize = size
@@ -166,15 +132,6 @@ class YosRoundedCornerShape(
         cachedLayoutDirection = layoutDirection
         cachedOutline = built
         return built
-    }
-
-    private fun calcCoordinates(rad: Float, maxExtent: Float): FloatArray {
-        if (rad <= 0f || maxExtent <= 0f) {
-            return floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f)
-        }
-        val clampedRad = rad.coerceAtMost(maxExtent)
-        val effN = resolveClampedSmoothness(clampedRad, n, maxExtent)
-        return computeSmoothCornerCoords(clampedRad, effN)
     }
 
     override fun copy(

@@ -210,7 +210,11 @@ internal fun SharedTransitionScope.AppNavHost(
                             initialDetail = LibraryObject.getTargetListWithTitle().first
                         )
                     }
-                } else NormalMusic(navController, onBack = safeBack)
+                } else NormalMusic(
+                    navController,
+                    onBack = safeBack,
+                    animatedContentScope = this@composable
+                )
             }
             composable(UI.LocalAlbums) {
                 if (isLandscapeNow) Library(
@@ -234,7 +238,11 @@ internal fun SharedTransitionScope.AppNavHost(
                     navController,
                     initialPane = LibrarySectionPane.Artists,
                     initialDetail = LibraryObject.getTargetArtistName()
-                ) else ArtistInfo(navController, onBack = safeBack)
+                ) else ArtistInfo(
+                    navController,
+                    animatedContentScope = this@composable,
+                    onBack = safeBack
+                )
             }
 
             composable(UI.ListenStats) {
@@ -446,7 +454,7 @@ internal fun MainNavigationChrome(
                 // Protect Android's on-screen buttons without shading the floating
                 // tabs or adding a background to gesture navigation.
                 val buttons = WindowInsets.tappableElement.getBottom(density)
-                if (buttons > 0 && navBarBottom > 0.dp && !(isLandscapeNow && route.value == UI.AlbumInfo)) {
+                if (buttons > 0 && navBarBottom > 0.dp && !(isLandscapeNow && (route.value == UI.AlbumInfo || route.value == UI.ArtistInfo))) {
                     val barColor = MaterialTheme.colorScheme.background
                     val fade = remember(barColor, density) {
                         Brush.verticalGradient(

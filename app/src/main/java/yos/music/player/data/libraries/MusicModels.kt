@@ -88,3 +88,9 @@ data class YosMediaItem(
 data class YosStringWrapper(val value: String) : Parcelable
 
 fun List<YosMediaItem>.toUriStrings() = mapNotNull { it.uri?.toString() }
+
+val YosMediaItem.artistsList: List<String>?
+    get() = this.artists?.toMultipleArtists()
+
+val YosMediaItem.artistsName: String?
+    get() = artists?.displayArtists()

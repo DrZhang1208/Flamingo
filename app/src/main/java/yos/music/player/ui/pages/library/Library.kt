@@ -363,9 +363,16 @@ private fun LibraryLandscape(
                     )
                     LibraryPane.Songs -> NormalMusic(navController, allSongs = true)
                     LibraryPane.Downloads -> DownloadsPage(navController)
-                    is LibraryPane.PlaylistSongs -> NormalMusic(navController, onBack = popWithDirection)
+                    is LibraryPane.PlaylistSongs -> NormalMusic(
+                        navController,
+                        onBack = popWithDirection,
+                        animatedContentScope = this,
+                        isActive = isActive
+                    )
                     is LibraryPane.Artist -> ArtistInfo(
                         navController,
+                        animatedContentScope = this,
+                        isActive = isActive,
                         paneArtistName = pane.name,
                         onBack = popWithDirection,
                         onOpenAlbum = { name ->

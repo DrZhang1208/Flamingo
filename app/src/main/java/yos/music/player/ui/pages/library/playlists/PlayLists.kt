@@ -1,6 +1,9 @@
 package yos.music.player.ui.pages.library.playlists
 
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,14 +24,15 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.referentialEqualityPolicy
 import yos.music.player.ui.pages.library.LibraryRef
@@ -36,6 +40,7 @@ import yos.music.player.ui.pages.library.rememberBatchDownload
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +55,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,9 +63,10 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.data.backup.FlamingoBackupManager
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary
@@ -73,8 +78,8 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.LibraryDivider
+import yos.music.player.ui.pages.library.albums.loadAlbumSample
 import yos.music.player.ui.theme.LocalLandscapeEndInset
-import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.FloatingMenuItem
@@ -111,15 +116,66 @@ fun PlayLists(
     LaunchedEffect(snapshot) {
         sorted.value = withContext(Dispatchers.Default) { snapshot.source.sortedBy { it.name } }
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val playLists = sorted.value
-    fun openPlaylist(name: String, id: String?) {
+    fun openPlaylist(name: String, id: String?, coverUri: Uri? = null) {
+        coverUri?.let { uri -> scope.launch { loadAlbumSample(context.applicationContext, uri) } }
         LibraryObject.setTargetListWithTitle(name, emptyList(), LibraryListKind.PLAYLIST, id)
         if (onOpenPlaylist != null) onOpenPlaylist(name, id) else navController.toUI(UI.NormalMusic)
     }
 
-    val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var pendingExportPlaylist by remember { mutableStateOf<PlayList?>(null) }
+
+    val importM3uLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("无法读取歌单文件")
+                    val playlistName = content.lineSequence()
+                        .firstOrNull { it.trim().startsWith("#PLAYLIST:", ignoreCase = true) }
+                        ?.substringAfter(':')?.trim()?.ifEmpty { null }
+                        ?: uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { null }
+                        ?: "导入歌单"
+                    val entries = FlamingoBackupManager.parseM3u8(content)
+                    val matched = FlamingoBackupManager.matchM3uEntries(entries, allSongs)
+                    Triple(playlistName, matched, entries.size)
+                }
+            }
+            result.onSuccess { (name, matched, total) ->
+                val created = PlayListLibrary.createWithSongs(name, matched.mapNotNull { it.uri })
+                Toast.makeText(context, "已导入歌单「${created.name}」（匹配 ${matched.size}/$total 首）", Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val exportM3uLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val pl = pendingExportPlaylist
+        pendingExportPlaylist = null
+        if (uri == null || pl == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val m3u = FlamingoBackupManager.exportM3u8(pl.name, catalog.tracks(pl))
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(m3u)
+                    } ?: error("无法写入文件")
+                }.isSuccess
+            }
+            Toast.makeText(context, if (ok) "已导出「${pl.name}.m3u8」" else "导出失败", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     if (showCreateDialog) {
         OptionDialog(
@@ -153,6 +209,17 @@ fun PlayLists(
         onBack = onBack,
         rightBarIcon = {
             TitleBarIcon(
+                icon = Icons.Rounded.FileOpen,
+                onBack = {
+                    runCatching {
+                        importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "text/*", "*/*"))
+                    }.onFailure {
+                        Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+            Spacer(Modifier.width(8.dp))
+            TitleBarIcon(
                 icon = Icons.Rounded.Add,
                 onBack = { showCreateDialog = true }
             )
@@ -170,8 +237,21 @@ fun PlayLists(
             }
 
             itemsIndexed(playLists, key = { _, pl -> pl.listID }, contentType = { _, _ -> "playlist" }) { index, pl ->
-                PlayListItem(playlist = pl, catalog = catalog, countVersion = countVersion) {
-                    openPlaylist(pl.name, pl.listID)
+                PlayListItem(
+                    playlist = pl,
+                    catalog = catalog,
+                    countVersion = countVersion,
+                    onExportM3u = {
+                        pendingExportPlaylist = pl
+                        runCatching {
+                            exportM3uLauncher.launch("${pl.name}.m3u8")
+                        }.onFailure {
+                            pendingExportPlaylist = null
+                            Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) { cover ->
+                    openPlaylist(pl.name, pl.listID, cover)
                 }
                 if (index < playLists.lastIndex) LibraryDivider(start = 98.dp)
             }
@@ -216,7 +296,8 @@ private fun LazyItemScope.PlayListItem(
     playlist: PlayList,
     catalog: PlaylistCatalog,
     countVersion: Long,
-    itemClick: () -> Unit
+    onExportM3u: () -> Unit,
+    itemClick: (Uri?) -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var menuAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -232,7 +313,7 @@ private fun LazyItemScope.PlayListItem(
 
     Row(
         modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).height(80.dp).fillMaxWidth()
-            .clickable { itemClick() }
+            .clickable { itemClick(coverUri) }
             .padding(start = 20.dp, end = 10.dp + LocalLandscapeEndInset.current),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -255,7 +336,7 @@ private fun LazyItemScope.PlayListItem(
 
         // 歌单浮动液态玻璃菜单
         if (showMenu) {
-            val menuItems = remember(LibraryRef(playlist), hasRemoteSongs, download) {
+            val menuItems = remember(LibraryRef(playlist), hasRemoteSongs, download, onExportM3u) {
                 buildList {
                     if (hasRemoteSongs) {
                         add(
@@ -266,6 +347,13 @@ private fun LazyItemScope.PlayListItem(
                             )
                         )
                     }
+                    add(
+                        FloatingMenuItem(
+                            label = "导出为 M3U8",
+                            icon = Icons.Rounded.UploadFile,
+                            onClick = onExportM3u
+                        )
+                    )
                     add(
                         FloatingMenuItem(
                             label = "重命名",
@@ -368,7 +456,7 @@ private fun RowScope.PlaylistLabels(title: String, count: Int?) {
 }
 
 @Composable
-private fun PlaylistCover(cover: Uri?, size: Dp, favorite: Boolean = false) {
+internal fun PlaylistCover(cover: Uri?, size: Dp, favorite: Boolean = false) {
     val frame = Modifier.size(size).clip(if (size < 64.dp) YosRoundedCornerShape(6.dp) else PlayListCoverShape)
     if (favorite) {
         Box(frame.background(FavoriteCoverBrush), contentAlignment = Alignment.Center) {
@@ -389,47 +477,16 @@ private fun PlaylistCover(cover: Uri?, size: Dp, favorite: Boolean = false) {
     }
 }
 
-@Composable
-internal fun rememberPlaylistCover(id: String, tracks: List<YosMediaItem>): State<Uri?> {
-    val source = LibraryRef(tracks)
-    val cover = remember(id) { mutableStateOf<Uri?>(null) }
-    LaunchedEffect(id, source) {
-        cover.value = withContext(Dispatchers.Default) {
-            var best = -1
-            var selected: Uri? = null
-            for ((index, track) in source.source.withIndex()) {
-                if (index % 1024 == 0) ensureActive()
-                val thumb = track.thumb ?: continue
-                val plays = MusicLibrary.getPlayCount(track.uri)
-                if (plays > best) {
-                    best = plays
-                    selected = thumb
-                }
-            }
-            selected
+internal fun pickPlaylistCover(tracks: List<YosMediaItem>): Uri? {
+    var best = -1
+    var selected: Uri? = null
+    for (track in tracks) {
+        val thumb = track.thumb ?: continue
+        val plays = MusicLibrary.getPlayCount(track.uri)
+        if (plays > best) {
+            best = plays
+            selected = thumb
         }
     }
-    return cover
-}
-
-@Composable
-internal fun PlaylistHeader(title: String, count: Int, cover: Uri?, favorite: Boolean) {
-    val inset = Modifier.fillMaxWidth()
-        .padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current, bottom = 12.dp)
-    if (isLandscape()) {
-        Row(inset, verticalAlignment = Alignment.CenterVertically) {
-            PlaylistCover(cover, 76.dp, favorite)
-            PlaylistLabels(title, count)
-        }
-    } else {
-        Column(inset, horizontalAlignment = Alignment.CenterHorizontally) {
-            PlaylistCover(cover, 168.dp, favorite)
-            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                maxLines = 2, lineHeight = 28.sp, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 12.dp))
-            Text(stringResource(R.string.page_library_playlists_music_total, count),
-                fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp))
-        }
-    }
+    return selected
 }

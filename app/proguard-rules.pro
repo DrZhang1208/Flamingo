@@ -56,8 +56,6 @@
 # OkHttp (WebDAV)
 -dontwarn okhttp3.**
 -dontwarn okio.**
--keep class okhttp3.** { *; }
--keep class okio.** { *; }
 
 # jcifs-ng (SMB) + BouncyCastle：配置与协议层靠反射/枚举遍历，重命名会静默失效
 -dontwarn jcifs.**

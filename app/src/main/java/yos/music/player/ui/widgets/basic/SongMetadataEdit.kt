@@ -38,7 +38,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -91,6 +91,7 @@ import yos.music.player.code.AudioTagEditor
 import yos.music.player.code.utils.lrc.LyricsTextDecoder
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import java.util.Locale
@@ -252,7 +253,7 @@ private fun SongMetadataEditScreen(
                     Box(
                         Modifier
                             .size(44.dp)
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(CircleShape)
                             .clickable(enabled = !saving, onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
@@ -392,7 +393,7 @@ private fun PreparingFileContent(
         if (progress != null) {
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(SmoothPillShape)
             )
             Spacer(Modifier.height(8.dp))
             Text(
@@ -402,7 +403,7 @@ private fun PreparingFileContent(
             )
         } else {
             LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(SmoothPillShape)
             )
             Spacer(Modifier.height(8.dp))
             Text(
@@ -711,7 +712,7 @@ private fun MetadataEditForm(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
-                            Modifier.size(72.dp).clip(RoundedCornerShape(10.dp))
+                            Modifier.size(72.dp).clip(YosRoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.onSecondary)
                                 .clickable {
                                     runCatching {
@@ -968,7 +969,7 @@ private fun MetadataNumberPair(content: @Composable (Modifier) -> Unit) {
 @Composable
 private fun SmallActionChip(text: String, onClick: () -> Unit) {
     Box(
-        Modifier.clip(RoundedCornerShape(8.dp))
+        Modifier.clip(YosRoundedCornerShape(8.dp))
             .background((Color.Black withNight Color.White).copy(alpha = 0.08f))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),

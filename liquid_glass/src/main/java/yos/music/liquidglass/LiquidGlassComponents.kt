@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -90,7 +89,7 @@ fun LiquidGlassBox(
     backdrop: LiquidGlassBackdropState?,
     style: LiquidGlassStyle,
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(50),
+    shape: Shape = SmoothPillShape,
     rim: LiquidGlassRim? = null,
     shadows: List<LiquidGlassShadow> = emptyList(),
     pressGlow: Boolean = true,
@@ -297,7 +296,7 @@ fun LiquidGlassPillButton(
     val isPressed by interactionSource.collectIsPressedAsState()
     var touchOffset by remember { mutableStateOf<Offset?>(null) }
     var btnSize by remember { mutableStateOf(IntSize.Zero) }
-    val pillShape = remember { RoundedCornerShape(50) }
+    val pillShape = SmoothPillShape
 
     val scale by animateFloatAsState(
         targetValue = if (isPressed && enabled) 1.06f else 1f,

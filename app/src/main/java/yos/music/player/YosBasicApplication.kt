@@ -10,6 +10,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
 import com.funny.data_saver.core.DataSaverConverter.registerTypeConverters
+import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.TypeAdapter
 import com.google.gson.stream.JsonReader
@@ -38,12 +39,22 @@ import yos.music.player.data.libraries.YosStringWrapper
 import yos.music.player.data.objects.MediaViewModelObject
 import kotlin.system.exitProcess
 
+internal val SharedGson: Gson by lazy {
+    GsonBuilder()
+        .registerTypeAdapter(Uri::class.java, UriTypeAdapter().nullSafe())
+        .create()
+}
+
+internal fun android.content.Context.appVersionName(): String =
+    runCatching { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }.getOrDefault("")
+
 class YosBasicApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val loadingCatalog = androidx.compose.runtime.mutableStateOf(false)
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
+            .okHttpClient { yos.music.player.data.remote.RemoteServerManager.sharedHttpClient }
             .memoryCache {
                 // Under largeHeap=true, Coil's default 25% can hold 128MB+ of decoded covers
                 // and amplify GC pauses over long sessions; cap at 16% for smooth scrolling.
@@ -107,12 +118,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         yos.music.player.data.remote.RemoteServerManager.init(this)
         // 远程标签数据库（延迟初始化，避免二次启动崩溃）
         yos.music.player.data.remote.RemoteTagDatabase.init(this)
-        val gson =
-            GsonBuilder()
-            //.registerTypeAdapter(Uri::class.java, UriSerializer())
-            //registerTypeAdapter(Uri::class.java, UriDeserializer())
-            .registerTypeAdapter(Uri::class.java, UriTypeAdapter().nullSafe())
-            .create()
+        val gson = SharedGson
 
         registerTypeConverters(
             save = { bean -> gson.toJson(bean) },
@@ -307,8 +313,8 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
     }
 
     private suspend fun resumeRemoteScans(catalogLoad: Job?) {
-        // 清理过期标签缓存（超过 30 天未更新的标签）
-        try { yos.music.player.data.remote.RemoteTagDatabase.cleanup(30) } catch (_: Exception) {}
+        // 清理过期标签缓存（超过 30 天未更新的标签，按天节流避免每次冷启动全量扫描 MMKV）
+        try { yos.music.player.data.remote.RemoteTagDatabase.cleanupIfDue(30) } catch (_: Exception) {}
 
         // Wait for local visibility rules before resuming network work.
         try {

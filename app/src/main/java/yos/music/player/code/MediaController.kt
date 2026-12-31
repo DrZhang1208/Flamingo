@@ -24,6 +24,8 @@ import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.code.utils.lrc.chooseLyricCandidate
 import yos.music.player.code.utils.player.FadeExo.fadePlay
 import yos.music.player.code.utils.player.PlaybackProgressSnapshot
+import yos.music.player.code.utils.player.clearAfterIndex
+import yos.music.player.code.utils.player.moveListItem
 import yos.music.player.code.utils.player.naturalQueueIndex
 import yos.music.player.code.utils.player.optionalPlaybackTask
 import yos.music.player.code.utils.player.playbackProgressSnapshot
@@ -31,6 +33,8 @@ import yos.music.player.code.utils.player.playbackTail
 import yos.music.player.code.utils.player.playbackIndex
 import yos.music.player.code.utils.player.pickUnplayed
 import yos.music.player.code.utils.player.postPlaybackUpdate
+import yos.music.player.code.utils.player.removeListItem
+import yos.music.player.code.utils.player.restoreNaturalQueue
 import yos.music.player.code.utils.player.shuffleSource
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
@@ -131,6 +135,14 @@ object MediaController {
             controllerScope.launch {
                 commandPlayer()?.seekToNextMediaItem()
             }
+        }
+    }
+
+    /** 统一的“上一首”入口：漫游模式不支持上一首 */
+    fun skipToPrevious() {
+        if (wanderMode.value) return
+        controllerScope.launch {
+            commandPlayer()?.seekToPreviousMediaItem()
         }
     }
 
@@ -359,6 +371,93 @@ object MediaController {
         }
     }
 
+    internal fun playLast(music: YosMediaItem, onAdded: () -> Unit) {
+        controllerScope.launch {
+            val target = commandPlayer() ?: return@launch
+            val currentQueue = playingMusicList.value
+            if (currentQueue.isNullOrEmpty() || target.mediaItemCount == 0) {
+                prepare(music, listOf(music), play = true)
+                controllerScope.launch(Dispatchers.Main.immediate) { onAdded() }
+                return@launch
+            }
+            prepareMutex.withLock {
+                val activeTarget = commandPlayer() ?: return@withLock
+                val queue = playingMusicList.value ?: return@withLock
+                val source = sourceMusicList ?: queue
+                val (updated, ordered, item) = withContext(Dispatchers.Default) {
+                    val next = queue + music
+                    val original = if (source === queue) next else source + music
+                    Triple(next, original, music.toMediaItem())
+                }
+                if (commandPlayer() !== activeTarget) return@withLock
+                activeTarget.addMediaItem(item)
+                sourceMusicList = ordered
+                playingMusicList.value = updated
+                controllerScope.launch(Dispatchers.Main.immediate) { onAdded() }
+                syncState()
+            }
+        }
+    }
+
+    internal fun removeQueueItem(index: Int, expected: YosMediaItem) {
+        controllerScope.launch {
+            prepareMutex.withLock {
+                val target = commandPlayer() ?: return@withLock
+                val queue = playingMusicList.value ?: return@withLock
+                if (queue.size <= 1 || queue.getOrNull(index) !== expected) return@withLock
+                if (index !in 0 until target.mediaItemCount) return@withLock
+                val source = sourceMusicList ?: queue
+                val updated = removeListItem(queue, index)
+                val updatedSource = if (source === queue) updated else {
+                    val matchIndex = source.indexOfFirst { it.uri == expected.uri }
+                    if (matchIndex >= 0) removeListItem(source, matchIndex) else source
+                }
+                target.removeMediaItem(index)
+                sourceMusicList = updatedSource
+                playingMusicList.value = updated
+                currentQueueIndex.intValue = target.currentMediaItemIndex
+                syncState()
+            }
+        }
+    }
+
+    internal fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        controllerScope.launch {
+            prepareMutex.withLock {
+                val target = commandPlayer() ?: return@withLock
+                val queue = playingMusicList.value ?: return@withLock
+                if (fromIndex == toIndex || fromIndex !in queue.indices || toIndex !in queue.indices) return@withLock
+                if (fromIndex !in 0 until target.mediaItemCount || toIndex !in 0 until target.mediaItemCount) return@withLock
+                val updated = moveListItem(queue, fromIndex, toIndex)
+                target.moveMediaItem(fromIndex, toIndex)
+                playingMusicList.value = updated
+                if (!shuffleEnabled.value) {
+                    sourceMusicList = updated
+                }
+                currentQueueIndex.intValue = target.currentMediaItemIndex
+                syncState()
+            }
+        }
+    }
+
+    internal fun clearUpcomingQueue() {
+        controllerScope.launch {
+            prepareMutex.withLock {
+                if (wanderMode.value) return@withLock
+                val target = commandPlayer() ?: return@withLock
+                val queue = playingMusicList.value ?: return@withLock
+                val idx = target.currentMediaItemIndex
+                if (idx < 0 || idx + 1 >= target.mediaItemCount) return@withLock
+                target.removeMediaItems(idx + 1, target.mediaItemCount)
+                val updated = clearAfterIndex(queue, idx)
+                playingMusicList.value = updated
+                sourceMusicList = updated
+                currentQueueIndex.intValue = target.currentMediaItemIndex
+                syncState()
+            }
+        }
+    }
+
     private fun syncState() {
         YosPlaybackService.instance?.saveDataNow()
     }
@@ -375,23 +474,45 @@ object MediaController {
                     val index = target.currentMediaItemIndex
                     val current = queue.getOrNull(index) ?: return@withLock
                     if (current.uri != target.currentMediaItem?.localConfiguration?.uri) return@withLock
-                    val (updated, tailItems, original) = withContext(Dispatchers.Default) {
-                        val preferred = if (enabled) index else naturalQueueIndex(queue, source, index) { it.uri }
-                        val tail = playbackTail(queue, source, current.uri, enabled, preferred) { it.uri }
-                        val next = listOf(current) + tail
-                        val original = if (enabled) shuffleSource(queue, index) { it.uri } else next
-                        Triple(next, tail.map { it.toMediaItem(loadRemoteTags = false) }, original)
+                    if (enabled) {
+                        val (updated, tailItems, original) = withContext(Dispatchers.Default) {
+                            val tail = playbackTail(queue, source, current.uri, true, index) { it.uri }
+                            val next = listOf(current) + tail
+                            val original = shuffleSource(queue, index) { it.uri }
+                            Triple(next, tail.map { it.toMediaItem(loadRemoteTags = false) }, original)
+                        }
+                        if (commandPlayer() !== target) return@withLock
+                        // Automatic playback can advance while a large shuffle is prepared.
+                        if (target.currentMediaItemIndex != index) continue
+                        if (index > 0) target.moveMediaItem(index, 0)
+                        if (target.mediaItemCount > 1 || tailItems.isNotEmpty()) {
+                            target.replaceMediaItems(1, target.mediaItemCount, tailItems)
+                        }
+                        sourceMusicList = original
+                        playingMusicList.value = updated
+                        currentQueueIndex.intValue = 0
+                    } else {
+                        val (plan, prefixItems, suffixItems) = withContext(Dispatchers.Default) {
+                            val restored = restoreNaturalQueue(queue, source, index) { it.uri }
+                            Triple(
+                                restored,
+                                restored.prefix.map { it.toMediaItem(loadRemoteTags = false) },
+                                restored.suffix.map { it.toMediaItem(loadRemoteTags = false) }
+                            )
+                        }
+                        if (commandPlayer() !== target) return@withLock
+                        if (target.currentMediaItemIndex != index) continue
+                        if (index > 0 || prefixItems.isNotEmpty()) {
+                            target.replaceMediaItems(0, index, prefixItems)
+                        }
+                        val tailStart = plan.currentIndex + 1
+                        if (target.mediaItemCount > tailStart || suffixItems.isNotEmpty()) {
+                            target.replaceMediaItems(tailStart, target.mediaItemCount, suffixItems)
+                        }
+                        sourceMusicList = plan.queue
+                        playingMusicList.value = plan.queue
+                        currentQueueIndex.intValue = plan.currentIndex
                     }
-                    if (commandPlayer() !== target) return@withLock
-                    // Automatic playback can advance while a large shuffle is prepared.
-                    if (target.currentMediaItemIndex != index) continue
-                    if (index > 0) target.moveMediaItem(index, 0)
-                    if (target.mediaItemCount > 1 || tailItems.isNotEmpty()) {
-                        target.replaceMediaItems(1, target.mediaItemCount, tailItems)
-                    }
-                    sourceMusicList = original
-                    playingMusicList.value = updated
-                    currentQueueIndex.intValue = 0
                     break
                 }
                 shuffleEnabled.value = enabled

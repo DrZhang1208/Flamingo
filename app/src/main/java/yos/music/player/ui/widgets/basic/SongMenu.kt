@@ -6,7 +6,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
@@ -29,6 +28,7 @@ import yos.music.player.ui.pages.library.playlists.PlaylistCatalog
 import yos.music.player.ui.pages.library.playlists.PlaylistPreview
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Favorite
@@ -122,7 +122,8 @@ fun SongMenuIcon(
     showArtistMenuItem: Boolean = true,
     showAlbumMenuItem: Boolean = true,
     showRemoveFromPlaylist: Boolean = false,
-    forceDarkMenu: Boolean? = null
+    forceDarkMenu: Boolean? = null,
+    onRemoveFromQueue: (() -> Unit)? = null
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var activeDialogPage by remember { mutableStateOf<SongDialogPage?>(null) }
@@ -172,7 +173,8 @@ fun SongMenuIcon(
             showAlbumMenuItem,
             artists,
             hasMultipleArtists,
-            navController
+            navController,
+            onRemoveFromQueue
         ) {
             buildList {
                 add(
@@ -192,6 +194,17 @@ fun SongMenuIcon(
                         onClick = {
                             MediaController.playNext(music) {
                                 Toast.makeText(context, "已添加到下一首播放", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                )
+                add(
+                    FloatingMenuItem(
+                        label = "添加到队尾",
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                        onClick = {
+                            MediaController.playLast(music) {
+                                Toast.makeText(context, "已添加到播放队列末尾", Toast.LENGTH_SHORT).show()
                             }
                         }
                     )
@@ -279,13 +292,24 @@ fun SongMenuIcon(
                     )
                 )
 
+                if (onRemoveFromQueue != null) {
+                    add(
+                        FloatingMenuItem(
+                            label = "从队列移除",
+                            icon = Icons.Outlined.Delete,
+                            isDestructive = true,
+                            dividerBefore = true,
+                            onClick = onRemoveFromQueue
+                        )
+                    )
+                }
                 if (targetPlaylistId != null) {
                     add(
                         FloatingMenuItem(
                             label = "从歌单删除",
                             icon = Icons.Outlined.Delete,
                             isDestructive = true,
-                            dividerBefore = true,
+                            dividerBefore = onRemoveFromQueue == null,
                             onClick = {
                                 PlayListLibrary.edit { removeMusic(targetPlaylistId, music) }
                                 Toast.makeText(context, "已从「$playlistTitle」删除", Toast.LENGTH_SHORT).show()
@@ -411,7 +435,7 @@ internal fun playlistPickerDialogPage(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        Modifier.size(32.dp).clip(RoundedCornerShape(4.dp))
+                        Modifier.size(32.dp).clip(YosRoundedCornerShape(4.dp))
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -449,7 +473,7 @@ internal fun playlistPickerDialogPage(
                             AsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current).data(coverUri).size(64).build(),
                                 contentDescription = null, contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(4.dp))
+                                modifier = Modifier.size(32.dp).clip(YosRoundedCornerShape(4.dp))
                             )
                         } else {
                             Image(

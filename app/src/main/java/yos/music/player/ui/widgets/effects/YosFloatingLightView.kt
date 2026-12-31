@@ -287,7 +287,10 @@ internal fun rememberFrostedBackdrop(backgroundState: () -> NowPlayingBackground
                     texture.config == Bitmap.Config.RGBA_F16)
                     texture.copy(Bitmap.Config.ARGB_8888, false) ?: texture else texture
                 val small = Bitmap.createScaledBitmap(software, 24, 24, true)
-                Toolkit.blur(Toolkit.blur(small, 6), 6).asImageBitmap()
+                val firstPass = Toolkit.blur(small, 6)
+                if (small !== software && small !== texture) small.recycle()
+                if (software !== texture) software.recycle()
+                Toolkit.blur(firstPass, 6).also { firstPass.recycle() }.asImageBitmap()
             }.getOrNull()
         }
     }
@@ -332,36 +335,3 @@ internal fun prepareFlowTexture(source: Bitmap): Bitmap {
 private fun toSoftware(bitmap: Bitmap): Bitmap =
     if (Build.VERSION.SDK_INT >= 26 && bitmap.config == Bitmap.Config.HARDWARE)
         bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
-
-// region === Home.kt 兼容 ===
-
-/**
- * 首页背景模糊（保留兼容）。原始实现，供 Home.kt 等非播放页场景使用。
- */
-fun imageResolve(image: Bitmap, moreLight: Boolean = false): Bitmap {
-    var resizedBitmap = image.copy(Bitmap.Config.ARGB_8888, true)
-    android.graphics.Canvas(resizedBitmap).let { canvas ->
-        val paint = Paint().apply {
-            isAntiAlias = true
-            isFilterBitmap = true
-            isDither = true
-            val matrix = ColorMatrix()
-            matrix.setSaturation(1.5f)
-            colorFilter = ColorMatrixColorFilter(matrix)
-        }
-        canvas.drawBitmap(resizedBitmap, 0f, 0f, paint)
-        if (moreLight) {
-            canvas.drawColor((0x1AFFFFFF).toInt())
-            canvas.drawColor((0xFFFFFFFF).toInt(), PorterDuff.Mode.OVERLAY)
-            canvas.drawColor((0x52FFFFFF).toInt())
-            canvas.drawColor((0xBFFFFFFF).toInt(), PorterDuff.Mode.OVERLAY)
-        } else {
-            canvas.drawColor((0x33000000).toInt(), PorterDuff.Mode.OVERLAY)
-            canvas.drawColor((0x40000000).toInt())
-        }
-    }
-    resizedBitmap = Toolkit.blur(Toolkit.blur(resizedBitmap, 25), 25)
-    return resizedBitmap
-}
-
-// endregion

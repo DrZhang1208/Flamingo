@@ -125,38 +125,18 @@ internal fun buildSuperellipseOctantCubics(
     return out
 }
 
-/**
- * Appends an exact Impeller / Apple `RSuperellipse` rounded rectangle into [this] path.
- * When `radiusPx >= min(width, height) * 0.5f`, produces a true half-circle smooth pill
- * whose short edges are pure semicircular arcs and whose long-edge shoulders blend smoothly
- * into the straight sides with zero self-intersection or shader-vs-clip drift.
- */
-internal fun Path.addSuperellipseRoundRect(
-    rect: Rect,
-    radiusPx: Float
-) {
-    val width = rect.width
-    val height = rect.height
-    if (width <= 0f || height <= 0f) return
-
-    val halfW = width * 0.5
-    val halfH = height * 0.5
-    val maxR = min(halfW, halfH)
-    val r = radiusPx.toDouble().coerceIn(0.0, maxR)
-    if (r <= 0.001) {
-        addRect(rect)
-        return
-    }
-
+internal fun buildSuperellipseQuad(
+    halfW: Double,
+    halfH: Double,
+    r: Double
+): FloatArray? {
+    if (r <= 0.001) return null
     val along = buildSuperellipseOctantCubics(halfW, r)
     val across = if (halfH == halfW) along else buildSuperellipseOctantCubics(halfH, r)
     val alongSegs = along.size / FLOATS_PER_CUBIC
     val acrossSegs = across.size / FLOATS_PER_CUBIC
     val totalSegs = alongSegs + acrossSegs
-    if (totalSegs == 0) {
-        addRect(rect)
-        return
-    }
+    if (totalSegs == 0) return null
 
     val c = (halfW - halfH).toFloat()
     val quad = FloatArray(totalSegs * FLOATS_PER_CUBIC)
@@ -188,7 +168,33 @@ internal fun Path.addSuperellipseRoundRect(
         quad[qOff++] = across[base + 1] + c
         quad[qOff++] = across[base]
     }
+    return quad
+}
 
+/**
+ * Appends an exact Impeller / Apple `RSuperellipse` rounded rectangle into [this] path.
+ * When `radiusPx >= min(width, height) * 0.5f`, produces a true half-circle smooth pill
+ * whose short edges are pure semicircular arcs and whose long-edge shoulders blend smoothly
+ * into the straight sides with zero self-intersection or shader-vs-clip drift.
+ */
+fun Path.addSuperellipseRoundRect(
+    rect: Rect,
+    radiusPx: Float
+) {
+    val width = rect.width
+    val height = rect.height
+    if (width <= 0f || height <= 0f) return
+
+    val halfW = width * 0.5
+    val halfH = height * 0.5
+    val maxR = min(halfW, halfH)
+    val r = radiusPx.toDouble().coerceIn(0.0, maxR)
+    val quad = buildSuperellipseQuad(halfW, halfH, r)
+    if (quad == null) {
+        addRect(rect)
+        return
+    }
+    val totalSegs = quad.size / FLOATS_PER_CUBIC
     val cx = rect.left + halfW.toFloat()
     val cy = rect.top + halfH.toFloat()
 
@@ -234,6 +240,124 @@ internal fun Path.addSuperellipseRoundRect(
             cx - quad[b + 2], cy - quad[b + 3],
             cx - quad[b], cy - quad[b + 1]
         )
+    }
+
+    close()
+}
+
+/**
+ * Per-corner variant of Impeller / Apple `RSuperellipse` rounded rectangle.
+ * Reuses quadrant cubic arrays when corners share the same radius.
+ */
+fun Path.addSuperellipseRoundRect(
+    rect: Rect,
+    topLeftPx: Float,
+    topRightPx: Float,
+    bottomRightPx: Float,
+    bottomLeftPx: Float
+) {
+    val width = rect.width
+    val height = rect.height
+    if (width <= 0f || height <= 0f) return
+
+    val halfW = width * 0.5
+    val halfH = height * 0.5
+    val maxR = min(halfW, halfH)
+    val tl = topLeftPx.toDouble().coerceIn(0.0, maxR)
+    val tr = topRightPx.toDouble().coerceIn(0.0, maxR)
+    val br = bottomRightPx.toDouble().coerceIn(0.0, maxR)
+    val bl = bottomLeftPx.toDouble().coerceIn(0.0, maxR)
+
+    if (tl <= 0.001 && tr <= 0.001 && br <= 0.001 && bl <= 0.001) {
+        addRect(rect)
+        return
+    }
+    if (tl == tr && tr == br && br == bl) {
+        addSuperellipseRoundRect(rect, tl.toFloat())
+        return
+    }
+
+    val trQuad = buildSuperellipseQuad(halfW, halfH, tr)
+    val brQuad = if (br == tr) trQuad else buildSuperellipseQuad(halfW, halfH, br)
+    val blQuad = when (bl) {
+        br -> brQuad
+        tr -> trQuad
+        else -> buildSuperellipseQuad(halfW, halfH, bl)
+    }
+    val tlQuad = when (tl) {
+        tr -> trQuad
+        bl -> blQuad
+        br -> brQuad
+        else -> buildSuperellipseQuad(halfW, halfH, tl)
+    }
+
+    val cx = rect.left + halfW.toFloat()
+    val cy = rect.top + halfH.toFloat()
+
+    moveTo(cx, rect.top)
+
+    // Top-Right (forward): (qx, qy) -> (cx + qx, cy - qy)
+    if (trQuad != null) {
+        var idx = 0
+        while (idx < trQuad.size) {
+            cubicTo(
+                cx + trQuad[idx + 2], cy - trQuad[idx + 3],
+                cx + trQuad[idx + 4], cy - trQuad[idx + 5],
+                cx + trQuad[idx + 6], cy - trQuad[idx + 7]
+            )
+            idx += FLOATS_PER_CUBIC
+        }
+    } else {
+        lineTo(rect.right, rect.top)
+        lineTo(rect.right, cy)
+    }
+
+    // Bottom-Right (reverse): (qx, qy) -> (cx + qx, cy + qy)
+    if (brQuad != null) {
+        val segs = brQuad.size / FLOATS_PER_CUBIC
+        for (s in segs - 1 downTo 0) {
+            val b = s * FLOATS_PER_CUBIC
+            cubicTo(
+                cx + brQuad[b + 4], cy + brQuad[b + 5],
+                cx + brQuad[b + 2], cy + brQuad[b + 3],
+                cx + brQuad[b], cy + brQuad[b + 1]
+            )
+        }
+    } else {
+        lineTo(rect.right, rect.bottom)
+        lineTo(cx, rect.bottom)
+    }
+
+    // Bottom-Left (forward): (qx, qy) -> (cx - qx, cy + qy)
+    if (blQuad != null) {
+        var idx = 0
+        while (idx < blQuad.size) {
+            cubicTo(
+                cx - blQuad[idx + 2], cy + blQuad[idx + 3],
+                cx - blQuad[idx + 4], cy + blQuad[idx + 5],
+                cx - blQuad[idx + 6], cy + blQuad[idx + 7]
+            )
+            idx += FLOATS_PER_CUBIC
+        }
+    } else {
+        lineTo(rect.left, rect.bottom)
+        lineTo(rect.left, cy)
+    }
+
+    // Top-Left (reverse): (qx, qy) -> (cx - qx, cy - qy)
+    if (tlQuad != null) {
+        val segs = tlQuad.size / FLOATS_PER_CUBIC
+        for (s in segs - 1 downTo 0) {
+            val b = s * FLOATS_PER_CUBIC
+            cubicTo(
+                cx - tlQuad[b + 4], cy - tlQuad[b + 5],
+                cx - tlQuad[b + 2], cy - tlQuad[b + 3],
+                cx - tlQuad[b], cy - tlQuad[b + 1]
+            )
+        }
+    } else {
+        lineTo(rect.left, rect.top)
+        lineTo(cx, rect.top)
     }
 
     close()

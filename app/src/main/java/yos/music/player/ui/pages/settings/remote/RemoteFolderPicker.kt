@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MusicNote
@@ -51,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.Folder
 import yos.music.player.data.libraries.MusicLibrary
@@ -336,9 +336,9 @@ private fun BreadcrumbCapsule(
         modifier = Modifier
             .height(36.dp)
             .widthIn(min = 30.dp, max = 180.dp)
-            .clip(CircleShape)
+            .clip(SmoothPillShape)
             .background(containerColor)
-            .then(if (isCurrent) Modifier.border(0.5.dp, borderColor, CircleShape) else Modifier)
+            .then(if (isCurrent) Modifier.border(0.5.dp, borderColor, SmoothPillShape) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center

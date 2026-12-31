@@ -35,3 +35,10 @@ data class YosUIConfig(
     val currentMainTextAlpha: Float = 0.9f,
     val currentSubTextAlpha: Float = 0.6f
 )
+
+/**
+ * YosLyricView 媒体事件接口
+ */
+interface YosMediaEvent {
+    fun onSeek(position: Int)
+}

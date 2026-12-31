@@ -1,6 +1,7 @@
 package yos.music.player.ui.pages.library.artists
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +22,9 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import yos.music.player.ui.pages.library.albums.loadAlbumSample
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -41,6 +45,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import yos.music.player.R
 import yos.music.player.data.libraries.LibraryIndexCache
+import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.library.rememberCatalogRows
 import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.data.libraries.ArtistLibraryEntry
@@ -54,8 +59,10 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.SearchTextField
 import androidx.compose.ui.geometry.Rect
+import yos.music.player.ui.widgets.basic.AlphabetIndexBar
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.buildAlphabetIndexMap
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
@@ -72,6 +79,8 @@ fun LocalArtists(
         /*.statusBarsPadding()*/
     ) {
         val librarySongs = MusicLibrary.songs
+        val context = LocalContext.current.applicationContext
+        val scope = rememberCoroutineScope()
         val listState = rememberTransitionListState()
         val searchText = remember { mutableStateOf("") }
         val showSort = remember { mutableStateOf(false) }
@@ -120,6 +129,13 @@ fun LocalArtists(
                 query.isBlank() || entry.name.contains(query, ignoreCase = true)
             }
 
+            val showIndexBar = searchText.value.isBlank() && list.size >= 24 && mode == ArtistSort.NAME
+            val indexSections = remember(LibraryRef(list), showIndexBar) {
+                if (!showIndexBar) emptyMap()
+                else buildAlphabetIndexMap(list) { it.name }
+            }
+
+            Box(Modifier.fillMaxSize()) {
             Title(
                 title = stringResource(id = R.string.page_library_artists), onBack = onBack,
                 state = listState,
@@ -164,6 +180,9 @@ fun LocalArtists(
                     contentType = { _, _ -> "artist" }
                 ) { index, artist ->
                     ArtistItem(entry = artist) {
+                        artist.songs.firstOrNull()?.thumb?.let { uri ->
+                            scope.launch { loadAlbumSample(context, uri) }
+                        }
                         if (onOpenArtist != null) {
                             onOpenArtist(artist.name)
                         } else {
@@ -174,6 +193,14 @@ fun LocalArtists(
 
                     if (index < list.lastIndex) LibraryDivider(start = 84.dp)
                 }
+            }
+            if (showIndexBar) {
+                AlphabetIndexBar(
+                    sections = indexSections,
+                    listState = listState,
+                    headerItemCount = 2
+                )
+            }
             }
         }
     }

@@ -20,6 +20,10 @@ import yos.music.player.code.utils.lrc.LocalLyricsLoader
 import yos.music.player.code.utils.lrc.LyricSource
 import yos.music.player.code.utils.lrc.LyricsController
 import yos.music.player.code.utils.lrc.chooseLyricCandidate
+import yos.music.player.code.utils.player.ReplayGainController
+import yos.music.player.code.utils.player.ReplayGainTags
+import yos.music.player.code.utils.player.extractReplayGainFromExoMetadata
+import yos.music.player.code.utils.player.extractReplayGainFromPropertyMap
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.MusicLibrary.toMediaItem
 import yos.music.player.data.libraries.MusicLibrary.toYosMediaItem
@@ -64,6 +68,7 @@ internal class RemoteTrackMetadataSync(
         var samplingRate = 0
         var bitrate = 0
         var haveJOC = false
+        var replayGainTags: ReplayGainTags? = null
 
         for (i in tracks.groups) {
             for (j in 0 until i.length) {
@@ -72,8 +77,14 @@ internal class RemoteTrackMetadataSync(
                 samplingRate = trackFormat.sampleRate
                 bitrate = AudioMetadataUtils.normalizeBitrateKbps(trackFormat.bitrate)
                 haveJOC = trackFormat.sampleMimeType?.contains("-joc", ignoreCase = true) ?: false
+                trackFormat.metadata?.let { meta ->
+                    if (replayGainTags == null) replayGainTags = extractReplayGainFromExoMetadata(meta)
+                }
                 break
             }
+        }
+        if (replayGainTags != null) {
+            ReplayGainController.updateTrackTags(replayGainTags)
         }
 
         val playerDuration = player.duration
@@ -103,6 +114,21 @@ internal class RemoteTrackMetadataSync(
             onPrefetchNextTrack(capturedUri)
             serviceScope.launch(Dispatchers.IO) {
                 runCatching {
+                    if (replayGainTags == null) {
+                        val file = File(thisPath)
+                        if (file.isFile) {
+                            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                                val props = com.kyant.taglib.TagLib.getMetadata(pfd.dup().detachFd(), false)?.propertyMap
+                                if (props != null) {
+                                    extractReplayGainFromPropertyMap(props)?.let { rg ->
+                                        if (player.currentMediaItem?.localConfiguration?.uri?.toString() == capturedUri) {
+                                            ReplayGainController.updateTrackTags(rg)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (samplingRate == 0 || bitrate == 0) {
                         val audioInfo = AudioMetadataUtils.getQualityInfos(thisPath)
                         withContext(PlaybackThread.dispatcher) {

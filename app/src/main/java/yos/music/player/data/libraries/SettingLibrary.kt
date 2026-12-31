@@ -72,6 +72,10 @@ object SettingsLibrary {
             Codec
             HardwareAudioTrackPlayBackParams
             AudioFloatOutput
+            ReplayGainMode
+            CrossfadeDurationSec
+            CrossfadeDisableForAlbum
+            RecentSearchQueries
             RemoteCacheSizeMB
             EnableExcludeSongsUnderOneMinute
             DebugLyricEnableHighlight
@@ -609,6 +613,44 @@ object SettingsLibrary {
         key = "debug_lyric_enable_ema_glow",
         initialValue = true
     )
+
+    /** 音量均衡 (ReplayGain)：Off / Track / Album，立即生效 */
+    var ReplayGainMode by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_audio_replay_gain_mode",
+        initialValue = "Off"
+    )
+
+    /** 切歌平滑过渡时长（秒）：0 表示关闭 */
+    var CrossfadeDurationSec by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_audio_crossfade_sec",
+        initialValue = 0
+    )
+
+    /** 整张专辑顺序播放时自动关闭平滑过渡（对齐 Apple Music 27） */
+    var CrossfadeDisableForAlbum by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_audio_crossfade_disable_for_album",
+        initialValue = true
+    )
+
+    /** 搜索页最近搜索词（换行分隔，最多保留 6 条） */
+    var RecentSearchQueries by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "library_recent_search_queries",
+        initialValue = ""
+    )
+}
+
+internal fun parseRecentSearches(raw: String): List<String> =
+    raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(6).toList()
+
+internal fun appendRecentSearch(raw: String, query: String, limit: Int = 6): String {
+    val clean = query.trim().replace("\n", " ").replace("\r", " ")
+    if (clean.isEmpty()) return raw
+    val existing = parseRecentSearches(raw).filterNot { it.equals(clean, ignoreCase = true) }
+    return (listOf(clean) + existing).take(limit).joinToString("\n")
 }
 
 @Stable

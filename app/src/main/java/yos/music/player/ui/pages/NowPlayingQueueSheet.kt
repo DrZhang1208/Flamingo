@@ -29,16 +29,30 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import kotlin.math.roundToInt
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -78,6 +92,7 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.rememberAdaptive
 import yos.music.player.ui.widgets.basic.ImageQuality
@@ -143,7 +158,9 @@ internal fun PlayingList(
     val wanderMode = MediaController.wanderMode.value
     val shuffleMode = MediaController.shuffleEnabled.value && !wanderMode
     val repeatMode = MediaViewModelObject.repeatMode.intValue
-    val hide = wanderMode || trackCount == 0 || shuffleMode
+    val currentQueueIdx = MediaController.currentQueueIndex.intValue
+    val canClearUpcoming = !wanderMode && currentQueueIdx >= 0 && currentQueueIdx < trackCount - 1
+    val hide = wanderMode || trackCount == 0
 
     YosWrapper {
         Column(modifier.clipToBounds()) {
@@ -166,10 +183,14 @@ internal fun PlayingList(
                         fontWeight = FontWeight.Bold
                     )
                     if (!wanderMode) Text(
-                        text = stringResource(
-                            id = R.string.page_library_playlists_music_total,
-                            trackCount
-                        ),
+                        text = if (shuffleMode) {
+                            "随机播放 · ${stringResource(id = R.string.page_library_playlists_music_total, trackCount)}"
+                        } else {
+                            stringResource(
+                                id = R.string.page_library_playlists_music_total,
+                                trackCount
+                            )
+                        },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         // 入场淡入期间 Plus 混合层无法与真实背景合成，动画结束瞬间
@@ -182,8 +203,32 @@ internal fun PlayingList(
 
                 Row(
                     modifier = Modifier
-                        .alpha(if (wanderMode) 0.35f else 0.95f)
+                        .alpha(if (wanderMode) 0.35f else 0.95f),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (canClearUpcoming) {
+                        Box(
+                            modifier = Modifier
+                                .clickable(
+                                    onClick = {
+                                        Vibrator.click(context)
+                                        MediaController.clearUpcomingQueue()
+                                    },
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() }
+                                )
+                                .size(40.dp)
+                                .semantics { contentDescription = "清空后续" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ClearAll,
+                                contentDescription = "清空后续",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                     val shuffleLabel = stringResource(R.string.normal_button_shuffle)
                     val repeatLabel = stringResource(
                         if (repeatMode == REPEAT_MODE_ONE) R.string.playback_repeat_one else R.string.playback_repeat
@@ -290,54 +335,124 @@ internal fun PlayingList(
                     }
                 }
             } else {
-                val musicIndex = remember {
-                    MediaController.currentQueueIndex.intValue.coerceIn(0, trackCount - 1)
+                val sourceList = playingMusicList.value.orEmpty()
+                val musicIndex = remember(trackCount) {
+                    MediaController.currentQueueIndex.intValue.coerceIn(0, (trackCount - 1).coerceAtLeast(0))
                 }
                 val state = rememberLazyListState(
                     initialFirstVisibleItemIndex = musicIndex + 1,
                     initialFirstVisibleItemScrollOffset = -15
                 )
+                var lastShuffleMode by remember { mutableStateOf(shuffleMode) }
+                LaunchedEffect(shuffleMode, LibraryRef(sourceList)) {
+                    if (shuffleMode != lastShuffleMode) {
+                        lastShuffleMode = shuffleMode
+                        if (sourceList.isNotEmpty()) {
+                            val target = MediaController.currentQueueIndex.intValue
+                                .coerceIn(0, sourceList.lastIndex)
+                            state.scrollToItem(target + 1, -15)
+                        }
+                    }
+                }
+                val rowHeightPx = with(LocalDensity.current) { 66.dp.toPx() }
+                var draggingIndex by remember { mutableIntStateOf(-1) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                val targetIndex = if (draggingIndex < 0) -1
+                    else (draggingIndex + (dragOffsetY / rowHeightPx).roundToInt())
+                        .coerceIn(0, (sourceList.size - 1).coerceAtLeast(0))
+
+                LaunchedEffect(targetIndex) {
+                    if (draggingIndex >= 0 && targetIndex >= 0 && targetIndex != draggingIndex) {
+                        Vibrator.click(context)
+                    }
+                }
 
                 YosWrapper {
                     CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
 
-                        LazyColumn(state = state, modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            .drawWithCache {
-                                // 渐变只在尺寸变化时重建一次；颜色列表与 Brush 都挪到
-                                // onDrawWithContent 外部，避免 120Hz 滚动时每帧重新分配
-                                val fadeBrush = Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    1f / 15f to Color.Black,
-                                    14f / 15f to Color.Black,
-                                    1f to Color.Transparent
-                                )
-                                onDrawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = fadeBrush,
-                                        blendMode = BlendMode.DstIn
-                                    )
+                        LazyColumn(
+                            state = state,
+                            userScrollEnabled = draggingIndex == -1,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    compositingStrategy = CompositingStrategy.Offscreen
                                 }
-                            }
-                            .overScrollVertical()
+                                .drawWithCache {
+                                    // 渐变只在尺寸变化时重建一次；颜色列表与 Brush 都挪到
+                                    // onDrawWithContent 外部，避免 120Hz 滚动时每帧重新分配
+                                    val fadeBrush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        1f / 15f to Color.Black,
+                                        14f / 15f to Color.Black,
+                                        1f to Color.Transparent
+                                    )
+                                    onDrawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = fadeBrush,
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                    }
+                                }
+                                .overScrollVertical()
                         ) {
                             item("blank_before") {
                                 Spacer(modifier = Modifier.height(12.dp))
                             }
                             itemsIndexed(
-                                playingMusicList.value.orEmpty(),
+                                sourceList,
                                 contentType = { _, _ -> "track" }
                             ) { index, music ->
+                                val isDragging = draggingIndex == index
+                                val rawShift = when {
+                                    draggingIndex < 0 || isDragging -> 0f
+                                    draggingIndex < targetIndex && index in (draggingIndex + 1)..targetIndex -> -rowHeightPx
+                                    draggingIndex > targetIndex && index in targetIndex until draggingIndex -> rowHeightPx
+                                    else -> 0f
+                                }
+                                val animatedShift by animateFloatAsState(rawShift, label = "queueShift")
+                                val rowTranslationY = if (isDragging) dragOffsetY
+                                    else if (draggingIndex >= 0) animatedShift else 0f
                                 // Only visible rows need a track key. Reset a menu or marquee
                                 // if this index gets a different song after an insertion.
                                 key(music.uri ?: music.mediaId) {
-                                    SmallMusicListItem(index, music, navController) {
-                                        MediaController.playQueueItem(index, music)
-                                    }
+                                    SmallMusicListItem(
+                                        index = index,
+                                        music = music,
+                                        navController = navController,
+                                        isDragging = isDragging,
+                                        dragOffsetY = rowTranslationY,
+                                        canDrag = sourceList.size > 1,
+                                        onDragStart = {
+                                            draggingIndex = index
+                                            dragOffsetY = 0f
+                                            Vibrator.click(context)
+                                        },
+                                        onDragDelta = { deltaY ->
+                                            if (draggingIndex < 0) return@SmallMusicListItem
+                                            val minOffset = -(draggingIndex * rowHeightPx)
+                                            val maxOffset = (sourceList.lastIndex - draggingIndex) * rowHeightPx
+                                            dragOffsetY = (dragOffsetY + deltaY).coerceIn(minOffset, maxOffset)
+                                        },
+                                        onDragEnd = {
+                                            val from = draggingIndex
+                                            val to = targetIndex
+                                            draggingIndex = -1
+                                            dragOffsetY = 0f
+                                            if (from >= 0 && to >= 0 && from != to) {
+                                                MediaController.moveQueueItem(from, to)
+                                            }
+                                        },
+                                        onRemove = if (sourceList.size > 1) {
+                                            { MediaController.removeQueueItem(index, music) }
+                                        } else null,
+                                        itemClick = {
+                                            if (draggingIndex == -1) {
+                                                MediaController.playQueueItem(index, music)
+                                            }
+                                        }
+                                    )
                                 }
                             }
                             item("blank_after") {
@@ -354,20 +469,49 @@ internal fun PlayingList(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LazyItemScope.SmallMusicListItem(index: Int, music: YosMediaItem, navController: NavController? = null, itemClick: () -> Unit) {
+private fun LazyItemScope.SmallMusicListItem(
+    index: Int,
+    music: YosMediaItem,
+    navController: NavController? = null,
+    isDragging: Boolean = false,
+    dragOffsetY: Float = 0f,
+    canDrag: Boolean = false,
+    onDragStart: () -> Unit = {},
+    onDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onRemove: (() -> Unit)? = null,
+    itemClick: () -> Unit
+) {
     val isPlaying by remember(index) {
         derivedStateOf(structuralEqualityPolicy()) { MediaController.currentQueueIndex.intValue == index }
     }
     val normalColor = Color.White
     val selection = remember { YosRoundedCornerShape(14.dp) }
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
     Row(
         modifier = Modifier
             .height(66.dp)
             .fillMaxWidth()
+            .zIndex(if (isDragging) 1f else 0f)
+            .graphicsLayer {
+                translationY = dragOffsetY
+                val scale = if (isDragging) 1.02f else 1f
+                scaleX = scale
+                scaleY = scale
+            }
             .padding(horizontal = rememberAdaptive(20))
             .semantics { selected = isPlaying }
-            .background(if (isPlaying) Color.White.copy(alpha = 0.14f) else Color.Transparent, selection)
+            .background(
+                when {
+                    isDragging -> Color.White.copy(alpha = 0.22f)
+                    isPlaying -> Color.White.copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                },
+                selection
+            )
             .songMenuTrigger(onClick = itemClick, onLongClick = {})
             .padding(horizontal = rememberAdaptive(10)),
         verticalAlignment = Alignment.CenterVertically
@@ -407,6 +551,27 @@ private fun LazyItemScope.SmallMusicListItem(index: Int, music: YosMediaItem, na
                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal
             )
         }
-        SongMenuIcon(music, navController, forceDarkMenu = true)
+        SongMenuIcon(music, navController, forceDarkMenu = true, onRemoveFromQueue = onRemove)
+        if (canDrag) {
+            Icon(
+                imageVector = Icons.Rounded.DragHandle,
+                contentDescription = "拖动排序",
+                tint = Color.White.copy(alpha = if (isDragging) 0.95f else 0.55f),
+                modifier = Modifier
+                    .size(34.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { latestOnDragStart() },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                latestOnDragDelta(dragAmount)
+                            },
+                            onDragEnd = { latestOnDragEnd() },
+                            onDragCancel = { latestOnDragEnd() }
+                        )
+                    }
+                    .padding(6.dp)
+            )
+        }
     }
 }

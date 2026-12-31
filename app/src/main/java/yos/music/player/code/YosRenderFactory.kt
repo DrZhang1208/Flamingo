@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import yos.music.player.code.utils.player.AudioSinkReadinessTracker
+import yos.music.player.code.utils.player.ReplayGainAudioProcessor
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.logic.mss.MssAudioProcessor
 import java.nio.ByteBuffer
@@ -45,7 +46,7 @@ class YosRenderFactory(context: Context) : DefaultRenderersFactory(context) {
                     )
                     .build()
             )
-            .setAudioProcessors(arrayOf(MssAudioProcessor(appContext)))
+            .setAudioProcessors(arrayOf(MssAudioProcessor(appContext), ReplayGainAudioProcessor()))
             .build()
     )
 

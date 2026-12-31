@@ -10,8 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
-import com.blankj.utilcode.util.AppUtils
 import yos.music.player.R
+import yos.music.player.appVersionName
 import yos.music.player.ui.pages.settings.DefaultItem
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.LabelItem
@@ -37,7 +37,7 @@ fun About(navController: NavController, onBack: (() -> Unit)? = null) =
                         ListHeader(content = stringResource(id = R.string.settings_others_about_info))
                         val appVersion = produceState("") {
                             value = withContext(Dispatchers.IO) {
-                                runCatching { AppUtils.getAppVersionName() }.getOrNull().orEmpty()
+                                context.appVersionName()
                             }
                         }
 

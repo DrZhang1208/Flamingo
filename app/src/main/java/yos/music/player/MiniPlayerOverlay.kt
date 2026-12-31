@@ -9,6 +9,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -50,7 +51,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
@@ -588,6 +588,19 @@ internal fun MiniPlayerOverlay(
                                 ) {
                                     // The mini artwork endpoint stays fixed during sheet expansion.
                                     // Only dock travel changes its resting position.
+                                    val swipeOffsetX = remember { Animatable(0f) }
+                                    val swipeMaxPx = with(density) { 72.dp.toPx() }
+                                    val swipeWanderRightMaxPx = with(density) { 18.dp.toPx() }
+                                    val swipeThresholdPx = with(density) { 52.dp.toPx() }
+                                    val swipeVelocityThreshold = 650f * density.density
+                                    val swipeDragState = rememberDraggableState { delta ->
+                                        val isWander = MediaController.wanderMode.value
+                                        val maxRight = if (isWander) swipeWanderRightMaxPx else swipeMaxPx
+                                        val next = (swipeOffsetX.value + delta * 0.65f).coerceIn(-swipeMaxPx, maxRight)
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            swipeOffsetX.snapTo(next)
+                                        }
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -601,6 +614,31 @@ internal fun MiniPlayerOverlay(
                                                 end = if (isLandscapeNow) landscapeContentEndInset else 0.dp
                                             )
                                             .height(miniPlayerHeight)
+                                            .draggable(
+                                                orientation = Orientation.Horizontal,
+                                                enabled = sheetState.progress < 0.05f && MediaController.musicPlaying.value != null,
+                                                state = swipeDragState,
+                                                onDragStopped = { velocity ->
+                                                    val offset = swipeOffsetX.value
+                                                    when {
+                                                        offset < -swipeThresholdPx || velocity < -swipeVelocityThreshold -> {
+                                                            Vibrator.click(context)
+                                                            MediaController.skipToNext()
+                                                        }
+                                                        !MediaController.wanderMode.value &&
+                                                            (offset > swipeThresholdPx || velocity > swipeVelocityThreshold) -> {
+                                                            Vibrator.click(context)
+                                                            MediaController.skipToPrevious()
+                                                        }
+                                                    }
+                                                    scope.launch {
+                                                        swipeOffsetX.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.78f, stiffness = 480f)
+                                                        )
+                                                    }
+                                                }
+                                            )
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
@@ -625,7 +663,10 @@ internal fun MiniPlayerOverlay(
                                             Row(
                                                 Modifier
                                                     .height(miniPlayerHeight)
-                                                    .weight(1f),
+                                                    .weight(1f)
+                                                    .graphicsLayer {
+                                                        translationX = swipeOffsetX.value * 0.55f
+                                                    },
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 val thumbSize = rememberAdaptive(if (useGlassMiniPlayer) 40 else 47)

@@ -12,10 +12,12 @@ import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -38,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
@@ -50,7 +53,6 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +62,8 @@ import androidx.navigation.NavController
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.outlined.CalendarBadgePlus
 import io.github.alexzhirkevich.cupertino.icons.outlined.ClockArrowCirclepath
+import io.github.alexzhirkevich.cupertino.icons.outlined.Shuffle
+import io.github.alexzhirkevich.cupertino.icons.outlined.Star
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
@@ -77,12 +81,17 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.settings.SettingsChevron
 import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
+
+private val HomeCardShape = YosRoundedCornerShape(16.dp)
 
 // Let clickable create the interaction source and animation only on first use.
 internal fun Modifier.musicPress(onClick: () -> Unit): Modifier =
@@ -112,12 +121,38 @@ private data object MusicPress : IndicationNodeFactory {
 }
 
 @Composable
-internal fun MusicSectionTitle(text: String) {
-    Text(
-        text = text, fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 26.sp,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current,
-            top = 24.dp, bottom = 10.dp).semantics { heading() }
+internal fun MusicSectionTitle(text: String, onClick: (() -> Unit)? = null) {
+    val paddingModifier = Modifier.padding(
+        start = 20.dp,
+        end = 20.dp + LocalLandscapeEndInset.current,
+        top = 24.dp,
+        bottom = 10.dp
     )
+    if (onClick == null) {
+        Text(
+            text = text, fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 26.sp,
+            modifier = paddingModifier.semantics { heading() }
+        )
+    } else {
+        Row(
+            modifier = paddingModifier
+                .clip(YosRoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = text, fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 26.sp,
+                modifier = Modifier.semantics { heading() }
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp).size(22.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -138,6 +173,14 @@ internal fun MusicEmptyState(text: String, action: String? = null, onAction: () 
     }
 }
 
+private data class QuickEntryData(
+    val painter: Painter,
+    val title: String,
+    val subtitle: String,
+    val highlighted: Boolean = false,
+    val onClick: () -> Unit
+)
+
 @Composable
 internal fun HomeQuickEntries(navController: NavController, songs: List<YosMediaItem>, stats: ListenStatsUiData?) {
     val scope = rememberCoroutineScope()
@@ -152,41 +195,67 @@ internal fun HomeQuickEntries(navController: NavController, songs: List<YosMedia
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current)) {
-        val showCounts = maxWidth >= 520.dp
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            QuickEntry(
-                painterResource(R.drawable.button_icon_shuffle), stringResource(R.string.home_quick_shuffle),
-                stringResource(R.string.home_quick_shuffle_desc), showCounts, Modifier.weight(1f), highlighted = true
-            ) { scope.launch(Dispatchers.IO) { MediaController.startWander() } }
-            QuickEntry(
-                painterResource(R.drawable.ic_nowplaying_favorited), stringResource(R.string.home_quick_favorites),
-                stringResource(R.string.home_entry_songs_count, favorites), showCounts, Modifier.weight(1f)
-            ) {
-                LibraryObject.setTargetListWithTitle(context.getString(R.string.page_library_playlists_fav_title),
-                    emptyList(), LibraryListKind.PLAYLIST)
-                navController.toUI(UI.NormalMusic)
-            }
-            QuickEntry(
-                rememberVectorPainter(CupertinoIcons.Outlined.ClockArrowCirclepath),
-                stringResource(R.string.listen_stats_recent_songs),
-                stringResource(R.string.home_entry_songs_count, stats?.recentSongCount ?: 0), showCounts, Modifier.weight(1f)
-            ) {
-                openList(context.getString(R.string.listen_stats_recent_songs), LibraryListKind.RECENT_PLAYED) {
-                    val recent = ListenStatsLibrary.getRecentUris(200)
-                    if (recent.isEmpty()) emptyList() else {
-                        val byUri = MusicLibrary.indexSongs(MusicLibrary.songs)
-                        recent.mapNotNull { byUri[Uri.parse(it)] }
-                    }
+    val entries = listOf(
+        QuickEntryData(
+            painter = rememberVectorPainter(CupertinoIcons.Outlined.Shuffle),
+            title = stringResource(R.string.home_quick_shuffle),
+            subtitle = stringResource(R.string.home_quick_shuffle_desc),
+            highlighted = true
+        ) { scope.launch(Dispatchers.IO) { MediaController.startWander() } },
+        QuickEntryData(
+            painter = rememberVectorPainter(CupertinoIcons.Outlined.Star),
+            title = stringResource(R.string.home_quick_favorites),
+            subtitle = stringResource(R.string.home_entry_songs_count, favorites)
+        ) {
+            LibraryObject.setTargetListWithTitle(
+                context.getString(R.string.page_library_playlists_fav_title),
+                emptyList(),
+                LibraryListKind.PLAYLIST
+            )
+            navController.toUI(UI.NormalMusic)
+        },
+        QuickEntryData(
+            painter = rememberVectorPainter(CupertinoIcons.Outlined.ClockArrowCirclepath),
+            title = stringResource(R.string.listen_stats_recent_songs),
+            subtitle = stringResource(R.string.home_entry_songs_count, stats?.recentSongCount ?: 0)
+        ) {
+            openList(context.getString(R.string.listen_stats_recent_songs), LibraryListKind.RECENT_PLAYED) {
+                val recent = ListenStatsLibrary.getRecentUris(200)
+                if (recent.isEmpty()) emptyList() else {
+                    val byUri = MusicLibrary.indexSongs(MusicLibrary.songs)
+                    recent.mapNotNull { byUri[Uri.parse(it)] }
                 }
             }
-            QuickEntry(
-                rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
-                stringResource(R.string.home_quick_recent_added), stringResource(R.string.home_entry_songs_count, songs.size),
-                showCounts, Modifier.weight(1f)
-            ) {
-                openList(context.getString(R.string.home_quick_recent_added), LibraryListKind.RECENT_ADDED) {
-                    MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
+        },
+        QuickEntryData(
+            painter = rememberVectorPainter(CupertinoIcons.Outlined.CalendarBadgePlus),
+            title = stringResource(R.string.home_quick_recent_added),
+            subtitle = stringResource(R.string.home_entry_songs_count, songs.size)
+        ) {
+            openList(context.getString(R.string.home_quick_recent_added), LibraryListKind.RECENT_ADDED) {
+                MusicLibrary.songs.sortedByDescending { it.addDate ?: 0L }
+            }
+        }
+    )
+
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current, top = 2.dp)
+    ) {
+        if (maxWidth >= 640.dp) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                entries.forEach { entry ->
+                    QuickEntryCard(entry, Modifier.weight(1f))
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickEntryCard(entries[0], Modifier.weight(1f))
+                    QuickEntryCard(entries[1], Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickEntryCard(entries[2], Modifier.weight(1f))
+                    QuickEntryCard(entries[3], Modifier.weight(1f))
                 }
             }
         }
@@ -194,47 +263,103 @@ internal fun HomeQuickEntries(navController: NavController, songs: List<YosMedia
 }
 
 @Composable
-private fun QuickEntry(
-    painter: Painter, title: String, subtitle: String, showCounts: Boolean,
-    modifier: Modifier, highlighted: Boolean = false, onClick: () -> Unit
-) {
+private fun QuickEntryCard(entry: QuickEntryData, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    Column(
-        modifier.musicPress(onClick).semantics { if (!showCounts) stateDescription = subtitle }.padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    val cardBackground = if (entry.highlighted) {
+        colors.primary.copy(alpha = 0.10f) withNight colors.primary.copy(alpha = 0.18f)
+    } else {
+        colors.surfaceVariant
+    }
+    val badgeBackground = if (entry.highlighted) {
+        colors.primary.copy(alpha = 0.14f) withNight colors.primary.copy(alpha = 0.24f)
+    } else {
+        Color.White withNight Color(0xFF2C2C2E)
+    }
+    Row(
+        modifier
+            .musicPress(entry.onClick)
+            .clip(HomeCardShape)
+            .background(cardBackground)
+            .heightIn(min = 62.dp)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            painter = painter, contentDescription = null,
-            tint = if (highlighted) Color.White else colors.primary,
-            modifier = Modifier.size(48.dp)
-                .background(if (highlighted) colors.primary else colors.surfaceVariant, CircleShape)
-                .padding(12.dp)
-        )
-        Text(title, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 7.dp))
-        if (showCounts) Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+        Box(
+            Modifier.size(34.dp).background(badgeBackground, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = entry.painter,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Text(
+                text = entry.title,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = colors.onSurface
+            )
+            Text(
+                text = entry.subtitle,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
     }
 }
 
 @Composable
 internal fun HomeListenStatsCard(navController: NavController, stats: ListenStatsUiData) {
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current,
-        top = 24.dp, bottom = 10.dp).musicPress { navController.toUI(UI.ListenStats) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.listen_stats_title), fontSize = 21.sp, lineHeight = 26.sp,
-                fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.primary)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current, top = 24.dp, bottom = 10.dp)
+            .musicPress { navController.toUI(UI.ListenStats) }
+            .clip(HomeCardShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(16.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                stringResource(R.string.listen_stats_title),
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() }
+            )
+            SettingsChevron()
         }
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 AnimatedListenDurationText(stats.totalDurationMs, fontSize = 26.sp)
-                Text(stringResource(R.string.listen_stats_week_and_plays,
-                    formatHoursMinutes(LocalContext.current, stats.weekDurationMs), stats.weekPlays),
-                    fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp))
+                Text(
+                    stringResource(
+                        R.string.listen_stats_week_and_plays,
+                        formatHoursMinutes(LocalContext.current, stats.weekDurationMs),
+                        stats.weekPlays
+                    ),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
-            ListenBarsChart(stats.weekDaily, Modifier.width(100.dp), barHeight = 46.dp, barWidth = 8.dp, animate = false)
+            ListenBarsChart(stats.weekDaily, Modifier.width(104.dp), barHeight = 46.dp, barWidth = 8.dp, animate = false)
         }
     }
 }
@@ -268,6 +393,15 @@ internal fun HomeSongsSection(navController: NavController, songs: List<YosMedia
                                 MediaController.prepare(song, songs, queueIndex = i * 3 + row)
                             }
                         }
+                        if (row < column.lastIndex) {
+                            Spacer(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 64.dp)
+                                    .height(0.5.dp)
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                            )
+                        }
                     }
                 }
             }
@@ -293,7 +427,7 @@ private fun RecentSongItem(song: YosMediaItem, navController: NavController, onC
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
             Text(
                 text = song.title ?: defaultTitle, fontSize = 16.sp, lineHeight = 20.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = if (isPlaying) colors.primary else colors.onSurface
             )
             Text(

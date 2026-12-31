@@ -3,15 +3,17 @@ package yos.music.player.data.remote
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import jcifs.smb.SmbException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import okhttp3.OkHttpClient
 import java.io.InputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import yos.music.player.SharedGson
 import yos.music.player.data.libraries.MusicLibrary
 
 enum class ServerType { WEBDAV, SMB, ALIST }
@@ -83,17 +85,24 @@ internal fun commitServerConfig(
 object RemoteServerManager {
     private const val CRED_PREFS_NAME = "remote_servers_creds"
 
-    private val gson = Gson()
+    private val gson get() = SharedGson
     private val credLock = Any()
+
+    internal val sharedHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val configLock = Any()
     @Volatile private var configsLoaded = false
     @Volatile private var configCache: List<ServerConfig> = emptyList()
     @Volatile private var credPrefs: android.content.SharedPreferences? = null
 
-    private val webDavTransport = WebDavTransport()
+    private val webDavTransport by lazy { WebDavTransport(baseClient = sharedHttpClient) }
     private val smbTransport = SmbTransport()
-    private val alistTransport = AlistTransport()
+    private val alistTransport by lazy { AlistTransport(baseClient = sharedHttpClient) }
     private val transports get() = listOf<RemoteTransport>(webDavTransport, smbTransport, alistTransport)
 
     private val _connectionStates = MutableStateFlow<Map<String, RemoteConnectionState>>(emptyMap())

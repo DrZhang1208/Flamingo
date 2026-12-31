@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material3.Icon
@@ -43,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 
@@ -70,7 +70,7 @@ fun SearchTextField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
         interactionSource = interaction,
         modifier = modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .background(colors.surfaceVariant, CircleShape).border(1.dp, outline, CircleShape),
+            .background(colors.surfaceVariant, SmoothPillShape).border(1.dp, outline, SmoothPillShape),
         cursorBrush = SolidColor(colors.primary),
         decorationBox = { editor ->
             Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {

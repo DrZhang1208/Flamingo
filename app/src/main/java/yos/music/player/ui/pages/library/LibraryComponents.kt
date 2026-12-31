@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.R
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.defaultArtistsName
@@ -55,7 +55,7 @@ internal fun LibraryPlaybackActions(enabled: Boolean, onPlay: () -> Unit, onShuf
                 else Modifier.alpha(0.48f).semantics { disabled() }
             Row(
                 Modifier.weight(1f).height(48.dp).then(action)
-                    .clip(CircleShape).background(if (play) primary else primary.copy(alpha = 0.11f))
+                    .clip(SmoothPillShape).background(if (play) primary else primary.copy(alpha = 0.11f))
                     .padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically

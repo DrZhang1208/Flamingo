@@ -2,9 +2,9 @@ package yos.music.player.data.remote
 
 import android.content.Context
 import android.net.Uri
-import com.google.gson.Gson
 import com.tencent.mmkv.MMKV
 import java.io.File
+import yos.music.player.SharedGson
 import yos.music.player.code.AudioMetadataUtils
 import yos.music.player.data.libraries.YosMediaItem
 
@@ -39,15 +39,29 @@ data class CachedTags(
 object RemoteTagDatabase {
     private const val MMKV_ID = "remote_tags"
     private const val REMOTE_COVER_DIR = "remote_covers"
+    private const val KEY_COVERS_MIGRATED = "__meta_covers_migrated"
+    private const val KEY_LAST_CLEANUP_MS = "__meta_last_cleanup_ms"
+    private const val MAX_MEMORY_CACHE = 256
     private val mmkv by lazy { MMKV.mmkvWithID(MMKV_ID) }
-    private val gson = Gson()
+    private val gson get() = SharedGson
+    private val memoryCache = object : LinkedHashMap<String, CachedTags>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedTags>) =
+            size > MAX_MEMORY_CACHE
+    }
     @Volatile private var appContext: Context? = null
+
+    private fun isMetaKey(key: String) = key.startsWith("__meta_")
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        // 封面迁移涉及目录枚举与 MMKV 重写，放到后台 IO 线程避免阻塞冷启动主线程
-        java.util.concurrent.Executors.newSingleThreadExecutor().execute {
+        if (mmkv.decodeBool(KEY_COVERS_MIGRATED, false)) return
+        // 一次性迁移完成后退出线程，不再保留常驻空闲 Executor 线程
+        Thread({
             runCatching { migrateCoversToFilesDir() }
+            mmkv.encode(KEY_COVERS_MIGRATED, true)
+        }, "RemoteCoverMigrate").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -86,6 +100,7 @@ object RemoteTagDatabase {
             // 重写 MMKV 中所有 coverPath，把指向旧目录的路径替换为新目录
             val allKeys = mmkv.allKeys() ?: emptyArray()
             for (key in allKeys) {
+                if (isMetaKey(key)) continue
                 val json = mmkv.decodeString(key) ?: continue
                 val tags = runCatching { gson.fromJson(json, CachedTags::class.java) }.getOrNull() ?: continue
                 val cp = tags.coverPath ?: continue
@@ -93,7 +108,9 @@ object RemoteTagDatabase {
                 if (!cp.startsWith(oldPrefix)) continue
                 val fileName = cp.removePrefix(oldPrefix).removePrefix("/")
                 val newCoverPath = Uri.fromFile(File(newDir, fileName)).toString()
-                mmkv.encode(key, gson.toJson(tags.copy(coverPath = newCoverPath)))
+                val updated = tags.copy(coverPath = newCoverPath)
+                mmkv.encode(key, gson.toJson(updated))
+                synchronized(memoryCache) { memoryCache[key] = updated }
             }
         }
         // 清理空旧目录
@@ -101,11 +118,9 @@ object RemoteTagDatabase {
     }
 
     fun get(uri: String): CachedTags? {
-        val json = mmkv.decodeString(uri) ?: return null
-        return try {
-            gson.fromJson(json, CachedTags::class.java)
-                ?.let { it.copy(bitrate = AudioMetadataUtils.reliableBitrateKbps(it.bitrate, it.fileSize, it.duration)) }
-        } catch (_: Exception) { null }
+        return getRaw(uri)?.let {
+            it.copy(bitrate = AudioMetadataUtils.reliableBitrateKbps(it.bitrate, it.fileSize, it.duration))
+        }
     }
 
     /** Both first attempts and retries persist on the extraction worker. */
@@ -139,6 +154,7 @@ object RemoteTagDatabase {
     fun put(uri: String, tags: CachedTags) {
         val updated = tags.copy(updatedAt = System.currentTimeMillis() / 1000)
         mmkv.encode(uri, gson.toJson(updated))
+        synchronized(memoryCache) { memoryCache[uri] = updated }
         touchCover(updated.coverPath)
     }
 
@@ -160,25 +176,37 @@ object RemoteTagDatabase {
 
     fun delete(uri: String) {
         getRaw(uri)?.coverPath?.let { deleteCover(it) }
+        synchronized(memoryCache) { memoryCache.remove(uri) }
         mmkv.removeValueForKey(uri)
     }
 
     fun count(): Int {
-        return mmkv.allKeys()?.size ?: 0
+        return mmkv.allKeys()?.count { !isMetaKey(it) } ?: 0
+    }
+
+    fun cleanupIfDue(maxDays: Int = 30, minIntervalMs: Long = 24L * 60 * 60 * 1000L) {
+        val now = System.currentTimeMillis()
+        val last = mmkv.decodeLong(KEY_LAST_CLEANUP_MS, 0L)
+        if (last > 0L && now - last in 0L until minIntervalMs) return
+        cleanup(maxDays)
+        mmkv.encode(KEY_LAST_CLEANUP_MS, now)
     }
 
     fun cleanup(maxDays: Int = 30) {
         val cutoff = System.currentTimeMillis() / 1000 - maxDays * 86400L
         val allKeys = mmkv.allKeys() ?: emptyArray()
         for (key in allKeys) {
+            if (isMetaKey(key)) continue
             val json = mmkv.decodeString(key) ?: continue
             try {
                 val tags = gson.fromJson(json, CachedTags::class.java)
                 if (tags.updatedAt < cutoff) {
                     deleteCover(tags.coverPath)
+                    synchronized(memoryCache) { memoryCache.remove(key) }
                     mmkv.removeValueForKey(key)
                 }
             } catch (_: Exception) {
+                synchronized(memoryCache) { memoryCache.remove(key) }
                 mmkv.removeValueForKey(key)
             }
         }
@@ -188,15 +216,20 @@ object RemoteTagDatabase {
     fun clearAll() {
         val allKeys = mmkv.allKeys() ?: emptyArray()
         for (key in allKeys) {
+            if (isMetaKey(key)) continue
             getRaw(key)?.coverPath?.let { deleteCover(it) }
             mmkv.removeValueForKey(key)
         }
+        synchronized(memoryCache) { memoryCache.clear() }
         clearCoverFiles()
     }
 
     private fun getRaw(uri: String): CachedTags? {
+        synchronized(memoryCache) { memoryCache[uri] }?.let { return it }
         val json = mmkv.decodeString(uri) ?: return null
-        return runCatching { gson.fromJson(json, CachedTags::class.java) }.getOrNull()
+        val parsed = runCatching { gson.fromJson(json, CachedTags::class.java) }.getOrNull() ?: return null
+        synchronized(memoryCache) { memoryCache[uri] = parsed }
+        return parsed
     }
 
     private fun touchCover(coverPath: String?) {

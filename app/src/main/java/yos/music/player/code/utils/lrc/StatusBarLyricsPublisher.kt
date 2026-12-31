@@ -2,7 +2,7 @@ package yos.music.player.code.utils.lrc
 
 import android.content.Context
 import android.content.Intent
-import com.blankj.utilcode.util.ResourceUtils.getDrawable
+import androidx.core.content.ContextCompat
 import cn.lyric.getter.api.API
 import cn.lyric.getter.api.data.ExtraData
 import cn.lyric.getter.api.tools.Tools
@@ -47,7 +47,7 @@ class StatusBarLyricsPublisher(
         job = scope.launch {
             val lyricApi = runCatching { API() }.getOrNull()
             val icon = runCatching {
-                Tools.drawableToBase64(getDrawable(R.drawable.flamingo_icon_notification)!!)
+                Tools.drawableToBase64(ContextCompat.getDrawable(context, R.drawable.flamingo_icon_notification)!!)
             }.getOrDefault("")
             var hooked = false
             var superLyricHooked = false

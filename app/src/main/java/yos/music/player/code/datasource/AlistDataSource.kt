@@ -48,7 +48,9 @@ class AlistDataSource(
         response = resp
         responseHeadersMap = resp.headers.toMultimap()
         val stream = body.byteStream()
-        val contentLength = body.contentLength()
+        val contentLength = body.contentLength().takeIf { it >= 0L }
+            ?: resp.header("Content-Length")?.trim()?.toLongOrNull()
+            ?: -1L
 
         try {
             if (resp.code == 200 && rangeStart > 0) {
@@ -95,6 +97,24 @@ class AlistDataSource(
             throw t
         }
 
+        val totalLength = parseTotalLengthFromContentRange(responseHeadersMap).takeIf { it > 0L }
+            ?: if (resp.code == 200 && contentLength > 0L) contentLength else 0L
+        val resolvedTotal = if (totalLength > 0L) totalLength else {
+            runCatching { RemoteServerManager.getFileSize(serverConfig.id, remotePath) }.getOrDefault(0L)
+        }
+        if (bytesRemaining == Media3C.LENGTH_UNSET.toLong() && resolvedTotal > 0L) {
+            val available = (resolvedTotal - rangeStart).coerceAtLeast(0L)
+            bytesRemaining = if (dataSpec.length != Media3C.LENGTH_UNSET.toLong()) {
+                minOf(available, dataSpec.length)
+            } else {
+                available
+            }
+        }
+        if (resolvedTotal > 0L) {
+            responseHeadersMap = withSynthesizedContentRange(
+                responseHeadersMap, rangeStart, bytesRemaining, resolvedTotal
+            )
+        }
         inputStream = stream
         openedUri = dataSpec.uri
         return bytesRemaining

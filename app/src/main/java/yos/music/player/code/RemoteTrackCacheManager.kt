@@ -26,6 +26,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import yos.music.player.code.MediaController.musicPlaying
 import yos.music.player.code.datasource.PLAYBACK_CACHE_WINDOW_BYTES
+import yos.music.player.code.datasource.inferTotalLengthFromOpen
 import yos.music.player.code.datasource.shouldRouteToPlaybackCache
 import yos.music.player.code.utils.player.CacheCompletionUtils
 import yos.music.player.data.download.OfflineDownloadManager
@@ -293,12 +294,14 @@ internal class RemoteTrackCacheManager(
 
     fun prefetchAudioHead(uriString: String) {
         if (uriString == musicPlaying.value?.uri?.toString()) return
+        if (isWebDavSequentialRead(uriString)) return
         val cache = playbackCache ?: return
         val upstream = cacheWarmUpstreamFactory ?: return
         audioPrefetchJob?.cancel()
         audioPrefetchJob = serviceScope.launch(Dispatchers.IO) {
             runCatching {
                 if (OfflineDownloadManager.isDownloaded(uriString)) return@launch
+                if (isWebDavSequentialRead(uriString)) return@launch
                 val cacheDataSource = CacheDataSource.Factory()
                     .setCache(cache)
                     .setUpstreamDataSourceFactory(upstream)
@@ -308,8 +311,26 @@ internal class RemoteTrackCacheManager(
                     .setPosition(0)
                     .setLength(RemoteTrackCacheStore.AUDIO_PREFETCH_HEAD_BYTES)
                     .build()
+                fun persistKnownLength(opened: Long) {
+                    if (RemoteTrackCacheStore.cachedContentLength(uriString) > 0L) return
+                    val inferred = inferTotalLengthFromOpen(
+                        responseHeaders = cacheDataSource.responseHeaders,
+                        currentPos = 0L,
+                        requestedWindowLen = RemoteTrackCacheStore.AUDIO_PREFETCH_HEAD_BYTES,
+                        openedLen = opened
+                    )
+                    if (inferred > 0L) {
+                        runCatching {
+                            val mutations = ContentMetadataMutations()
+                            ContentMetadataMutations.setContentLength(mutations, inferred)
+                            cache.applyContentMetadataMutations(uriString, mutations)
+                        }
+                    }
+                }
+                var openedLen = -1L
                 try {
-                    cacheDataSource.open(dataSpec)
+                    openedLen = cacheDataSource.open(dataSpec)
+                    persistKnownLength(openedLen)
                     val buffer = ByteArray(32 * 1024)
                     var totalRead = 0L
                     while (totalRead < RemoteTrackCacheStore.AUDIO_PREFETCH_HEAD_BYTES &&
@@ -321,6 +342,7 @@ internal class RemoteTrackCacheManager(
                         totalRead += read
                     }
                 } finally {
+                    persistKnownLength(openedLen)
                     runCatching { cacheDataSource.close() }
                 }
             }

@@ -55,6 +55,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.SettingsLibrary
@@ -64,6 +65,7 @@ import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.library.albums.loadAlbumSample
 import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.toUI
@@ -156,18 +158,18 @@ fun ListenStatsPage(navController: NavController) {
 private fun ListenRangeSelector(weekMode: Boolean, onSelect: (Boolean) -> Unit) {
     Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current)) {
         BoxWithConstraints(
-            Modifier.widthIn(max = 420.dp).fillMaxWidth().height(44.dp).clip(CircleShape)
+            Modifier.widthIn(max = 420.dp).fillMaxWidth().height(44.dp).clip(SmoothPillShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant).padding(3.dp)
         ) {
             val half = maxWidth / 2
             val x by animateDpAsState(if (weekMode) 0.dp else half, spring(dampingRatio = 0.85f,
                 stiffness = 480f), label = "ListeningRange")
             Box(Modifier.offset { IntOffset(x.roundToPx(), 0) }.width(half).fillMaxHeight()
-                .background(MaterialTheme.colorScheme.background, CircleShape))
+                .background(MaterialTheme.colorScheme.background, SmoothPillShape))
             Row(Modifier.fillMaxSize().selectableGroup()) {
                 for (week in listOf(true, false)) {
                     val active = weekMode == week
-                    Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(SmoothPillShape)
                         .selectable(active, role = Role.Tab, onClick = { onSelect(week) }),
                         contentAlignment = Alignment.Center) {
                         Text(stringResource(if (week) R.string.listen_stats_week else R.string.listen_stats_all),
@@ -297,7 +299,9 @@ private fun TopSongRow(entry: TopSongEntry, rank: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TopArtistRow(navController: NavController, artists: List<TopArtistEntry>) {
+internal fun TopArtistRow(navController: NavController, artists: List<TopArtistEntry>) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
     val playing = MediaController.musicPlaying.value?.artists
     val active = remember(playing) { MediaController.musicPlaying.value?.artistsList.orEmpty() }
     LazyRow(
@@ -306,7 +310,10 @@ private fun TopArtistRow(navController: NavController, artists: List<TopArtistEn
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         itemsIndexed(artists, key = { _, entry -> entry.name }) { _, entry ->
-            Column(Modifier.width(96.dp).musicPress { navController.openArtist(entry.name) },
+            Column(Modifier.width(96.dp).musicPress {
+                entry.thumb?.let { uri -> scope.launch { loadAlbumSample(context, uri) } }
+                navController.openArtist(entry.name)
+            },
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 ArtistCircleAvatar(entry.thumb, 94.dp)
                 Text(entry.name, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1,
@@ -323,7 +330,7 @@ private fun TopArtistRow(navController: NavController, artists: List<TopArtistEn
 private fun ArtistCircleAvatar(thumb: Uri?, diameter: Dp) {
     val context = LocalContext.current
     val request = remember(context, thumb) {
-        ImageRequest.Builder(context).data(thumb).size(256).precision(Precision.INEXACT)
+        ImageRequest.Builder(context).data(thumb).size(400).precision(Precision.INEXACT)
             .error(R.drawable.songcredits_monogram_person)
             .placeholder(R.drawable.songcredits_monogram_person)
             .fallback(R.drawable.songcredits_monogram_person)
@@ -335,21 +342,26 @@ private fun ArtistCircleAvatar(thumb: Uri?, diameter: Dp) {
 
 @Composable
 internal fun TopAlbumRow(navController: NavController, albums: List<TopAlbumEntry>, showPlays: Boolean) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
     val endInset = LocalLandscapeEndInset.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = (maxWidth - 40.dp - endInset).coerceAtLeast(1.dp)
-        val card = ((available - 24.dp) * 0.5f).coerceIn(96.dp, 194.dp)
+        val card = ((available - 28.dp) * 0.44f).coerceIn(112.dp, 164.dp)
         LazyRow(
             state = rememberTransitionListState(nestedCount = 3),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             itemsIndexed(albums, key = { _, entry -> entry.name }) { _, entry ->
-                Column(Modifier.width(card).musicPress { navController.openAlbum(entry.name) }) {
+                Column(Modifier.width(card).musicPress {
+                    entry.representative.thumb?.let { uri -> scope.launch { loadAlbumSample(context, uri) } }
+                    navController.openAlbum(entry.name)
+                }) {
                     ShadowImageWithCache({ entry.representative.thumb }, null,
                         Modifier.size(card), cornerRadius = 12.dp, shadowAlpha = 0f, imageQuality = ImageQuality.HIGH)
-                    Text(entry.name, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+                    Text(entry.name, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
                     Text(if (showPlays) stringResource(R.string.listen_stats_plays_count, entry.plays)
                         else entry.representative.artistsName ?: defaultArtistsName,
                         fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,

@@ -142,7 +142,7 @@ internal fun AlbumHero(
     }
 }
 
-private fun Modifier.albumCoverSize(extra: Float = 0f): Modifier = fillMaxWidth().layout { measurable, constraints ->
+internal fun Modifier.albumCoverSize(extra: Float = 0f): Modifier = fillMaxWidth().layout { measurable, constraints ->
     val side = minOf(constraints.maxWidth, AlbumCoverLimit.roundToPx())
     val height = minOf(albumBackdropHeight(side, extra), constraints.maxHeight)
     val image = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))

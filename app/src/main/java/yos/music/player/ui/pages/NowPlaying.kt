@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -92,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
-import com.blankj.utilcode.util.TimeUtils
 import com.cormor.overscroll.core.overScrollVertical
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
@@ -120,6 +118,7 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.pages.NowPlayingPage.Album
 import yos.music.player.ui.pages.NowPlayingPage.Lyric
 import yos.music.player.ui.pages.NowPlayingPage.PlayingList
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.rememberAdaptive
 import yos.music.player.ui.theme.withNight
@@ -355,7 +354,7 @@ fun NowPlaying(
                     val time = 2500L
                     delay(time)
                     withContext(Dispatchers.Main) {
-                        if (TimeUtils.getNowMills() - lastClickTime.longValue >= time && nowPageLambda() == Lyric
+                        if (System.currentTimeMillis() - lastClickTime.longValue >= time && nowPageLambda() == Lyric
                             && isPlayingStatusLambda()) {
                             showControl.value = false
                         }
@@ -427,7 +426,7 @@ fun NowPlaying(
             fun keepControlsVisible() {
                 if (!splitWindow) {
                     showControl.value = true
-                    lastClickTime.longValue = TimeUtils.getNowMills()
+                    lastClickTime.longValue = System.currentTimeMillis()
                 }
             }
 
@@ -766,8 +765,8 @@ fun NowPlaying(
                                     width = 32.dp,
                                     height = 4.5.dp
                                 )
-                                .background(Color(0x4DFFFFFF), RoundedCornerShape(2.25.dp))
-                                .clip(RoundedCornerShape(2.25.dp))
+                                .background(Color(0x4DFFFFFF), SmoothPillShape)
+                                .clip(SmoothPillShape)
                         )
                     }
                 }
@@ -1045,7 +1044,7 @@ fun NowPlaying(
                                             {
                                                 SettingsLibrary.NowPlayingTranslation = it
                                                 Vibrator.click(context)
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                                lastClickTime.longValue = System.currentTimeMillis()
                                             },
                                             hazeState = playerHazeState
                                         )
@@ -1059,7 +1058,7 @@ fun NowPlaying(
                                             context = context,
                                             onSlider = {
                                                 showControl.value = true
-                                                lastClickTime.longValue = TimeUtils.getNowMills()
+                                                lastClickTime.longValue = System.currentTimeMillis()
                                             },
                                             hazeState = playerHazeState
                                         )

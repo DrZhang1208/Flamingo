@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,6 +45,7 @@ import yos.music.liquidglass.LiquidGlassBox
 import yos.music.liquidglass.LiquidGlassShadow
 import yos.music.liquidglass.LiquidGlassStyle
 import yos.music.liquidglass.LocalLiquidGlassConfig
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.MainTabState
 import yos.music.player.ui.pages.library.albums.albumHighlight
@@ -240,7 +240,7 @@ internal fun MusicTabBar(
         LiquidGlassBox(backdrop, style, Modifier.align(Alignment.CenterEnd)
             .width(side + travel * field).height(side), shadows = shadows) {
             Row(
-                Modifier.fillMaxSize().clip(CircleShape)
+                Modifier.fillMaxSize().clip(SmoothPillShape)
                     .then(if (!dock.searching) Modifier.clickable(role = Role.Tab, onClick = onSearch) else Modifier),
                 verticalAlignment = Alignment.CenterVertically
             ) {

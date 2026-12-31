@@ -21,9 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +45,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -55,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
+import io.github.alexzhirkevich.cupertino.icons.filled.Star
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -68,17 +73,22 @@ import yos.music.player.data.libraries.LibrarySearch
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.PlayList
 import yos.music.player.data.libraries.PlayListLibrary
+import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
+import yos.music.player.data.libraries.appendRecentSearch
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.defaultAlbum
 import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.matchesSong
+import yos.music.player.data.libraries.parseRecentSearches
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.ui.UI
 import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
@@ -86,14 +96,24 @@ import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.Title
 
-private enum class SearchSection(val label: Int, val icon: Int, val tint: Color, val route: String) {
+private enum class SearchSection(
+    val label: Int,
+    val icon: Int,
+    val tint: Color,
+    val route: String,
+    val vectorIcon: ImageVector? = null
+) {
     Songs(R.string.page_library_songs, R.drawable.ic_library_link_icon_songs, Color(0xFFB3204E), UI.NormalMusic),
     Albums(R.string.page_library_albums, R.drawable.ic_library_link_icon_album, Color(0xFF4B42AB), UI.LocalAlbums),
     Artists(R.string.page_library_artists, R.drawable.ic_library_link_icon_artists, Color(0xFF126879), UI.LocalArtists),
     Playlists(R.string.page_library_playlists, R.drawable.ic_library_link_icon_playlists, Color(0xFFAD4622), UI.PlayLists),
-    Favorites(R.string.page_library_playlists_fav_title, R.drawable.ic_nowplaying_favorited, Color(0xFF922B7C), UI.NormalMusic),
+    Favorites(R.string.page_library_playlists_fav_title, 0, Color(0xFF922B7C), UI.NormalMusic, vectorIcon = CupertinoIcons.Filled.Star),
     Downloads(R.string.page_library_downloads, R.drawable.ic_library_link_icon_downloads, Color(0xFF25559B), UI.Downloads)
 }
+
+@Composable
+private fun SearchSection.painter(): Painter =
+    vectorIcon?.let { rememberVectorPainter(it) } ?: painterResource(icon)
 
 private val searchSections = listOf(SearchSection.Songs, SearchSection.Albums, SearchSection.Artists, SearchSection.Playlists)
 private const val PREVIEW_COUNT = 3
@@ -199,13 +219,22 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
     // Only use local cover references from a bounded sample. Opening search
     // must not build a URI index or read audio from a private server.
     val artwork = remember(songs) {
-        songs.source.asSequence().take(96).distinctBy { it.album }.mapNotNull { it.thumb }
-            .distinct().take(3).toList()
+        songs.source.asSequence().take(128).distinctBy { it.album }.mapNotNull { it.thumb }
+            .distinct().take(6).toList()
+    }
+    val recentSearches = remember(SettingsLibrary.RecentSearchQueries) {
+        parseRecentSearches(SettingsLibrary.RecentSearchQueries)
+    }
+    val recordSearch: (String) -> Unit = { term ->
+        if (term.isNotBlank()) {
+            SettingsLibrary.RecentSearchQueries = appendRecentSearch(SettingsLibrary.RecentSearchQueries, term)
+        }
     }
     val matches = results?.takeIf { it.query == needle && it.section == selected }
 
     fun open(section: SearchSection, label: String, hit: SearchLink? = null) {
         keyboard?.hide()
+        if (hit != null && needle.isNotEmpty()) recordSearch(needle)
         when (section) {
             SearchSection.Songs -> LibraryObject.setTargetListWithTitle(label, songs.source)
             SearchSection.Albums -> if (hit != null) LibraryObject.setTargetAlbumName(hit.title)
@@ -232,11 +261,68 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
             if (wide) {
                 item("field") {
                     SearchTextField(query.value, stringResource(R.string.search_hint), onQueryChange,
-                        onSearch = { keyboard?.hide() },
+                        onSearch = {
+                            recordSearch(needle)
+                            keyboard?.hide()
+                        },
                         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + endInset, bottom = 8.dp))
                 }
             }
             if (needle.isEmpty()) {
+                if (recentSearches.isNotEmpty()) {
+                    item("recent_searches") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + endInset, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("最近搜索", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                "清除",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(SmoothPillShape)
+                                    .clickable { SettingsLibrary.RecentSearchQueries = "" }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                .padding(start = 20.dp, end = 20.dp + endInset, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            recentSearches.forEach { term ->
+                                Row(
+                                    Modifier
+                                        .musicPress {
+                                            recordSearch(term)
+                                            onQueryChange(term)
+                                        }
+                                        .background(MaterialTheme.colorScheme.surfaceVariant, SmoothPillShape)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = term,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 item("browse") {
                     MusicSectionTitle(stringResource(R.string.search_browse))
                 }
@@ -286,6 +372,7 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
                                     val song = matches.songs[index]
                                     MusicList(song, navController,
                                         isDownloaded = song.serverId != null && song.uri?.toString() in downloaded) {
+                                        recordSearch(needle)
                                         keyboard?.hide()
                                         scope.launch(Dispatchers.IO) {
                                             MediaController.prepare(song, matches.songs, queueIndex = index)
@@ -321,13 +408,13 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
 @Composable
 private fun BrowseCard(section: SearchSection, label: String, cover: Uri?, modifier: Modifier, onClick: () -> Unit) {
     val brush = remember(section) { Brush.linearGradient(listOf(section.tint, section.tint.copy(alpha = 0.78f))) }
-    Box(modifier.height(106.dp).musicPress(onClick).clip(RoundedCornerShape(14.dp)).background(brush)) {
+    Box(modifier.height(106.dp).musicPress(onClick).clip(YosRoundedCornerShape(14.dp)).background(brush)) {
         val tile = Modifier.align(Alignment.BottomEnd).offset(x = 9.dp, y = 17.dp).rotate(14f).size(80.dp)
         if (cover != null) {
             ShadowImageWithCache({ cover }, null, tile, cornerRadius = 9.dp, shadowAlpha = 0f,
-                imageQuality = ImageQuality.LOW)
+                imageQuality = ImageQuality.HIGH)
         } else {
-            Icon(painterResource(section.icon), null, tint = Color.White.copy(alpha = 0.44f), modifier = tile)
+            Icon(section.painter(), null, tint = Color.White.copy(alpha = 0.44f), modifier = tile)
         }
         // A light cover must never wash out a two-line category name.
         Spacer(Modifier.fillMaxSize().drawWithCache {
@@ -352,7 +439,7 @@ private fun SearchFilters(current: SearchSection?, select: (SearchSection?) -> U
             Text(stringResource(section?.label ?: R.string.search_all), fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp, color = tint,
                 modifier = Modifier.semantics { selected = active }.musicPress { select(section) }
-                    .background(fill, CircleShape).padding(horizontal = 14.dp, vertical = 10.dp))
+                    .background(fill, SmoothPillShape).padding(horizontal = 14.dp, vertical = 10.dp))
         }
     }
 }
@@ -361,13 +448,14 @@ private fun SearchFilters(current: SearchSection?, select: (SearchSection?) -> U
 private fun SearchLinkRow(section: SearchSection, hit: SearchLink, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 20.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        val shape = if (section == SearchSection.Artists) CircleShape else RoundedCornerShape(10.dp)
+        val shape = if (section == SearchSection.Artists) CircleShape else YosRoundedCornerShape(10.dp)
         if (hit.cover != null) {
             ShadowImageWithCache({ hit.cover }, null, Modifier.size(48.dp).clip(shape), shadowAlpha = 0f,
                 cornerRadius = 10.dp, imageQuality = ImageQuality.LOW)
         } else {
-            Icon(painterResource(section.icon), null, Modifier.size(48.dp).clip(shape)
-                .background(section.tint.copy(alpha = 0.13f)).padding(3.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(section.painter(), null, Modifier.size(48.dp).clip(shape)
+                .background(section.tint.copy(alpha = 0.13f)).padding(if (section.vectorIcon != null) 10.dp else 3.dp),
+                tint = MaterialTheme.colorScheme.primary)
         }
         Text(hit.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp,
             modifier = Modifier.weight(1f).padding(horizontal = 14.dp))

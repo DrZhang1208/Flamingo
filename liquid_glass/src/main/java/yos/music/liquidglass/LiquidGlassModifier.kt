@@ -8,7 +8,6 @@ import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -72,7 +71,7 @@ import kotlin.math.min
 fun Modifier.liquidGlass(
     backdrop: LiquidGlassBackdropState?,
     style: LiquidGlassStyle,
-    shape: Shape = RoundedCornerShape(50),
+    shape: Shape = SmoothPillShape,
     rim: LiquidGlassRim? = null,
     glow: LiquidGlassGlow = LiquidGlassGlow.None,
     shadows: List<LiquidGlassShadow> = emptyList(),

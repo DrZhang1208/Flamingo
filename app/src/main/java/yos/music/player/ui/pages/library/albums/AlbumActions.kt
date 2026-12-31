@@ -2,7 +2,6 @@ package yos.music.player.ui.pages.library.albums
 
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Check
@@ -37,12 +35,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import yos.music.liquidglass.SmoothPillShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -68,19 +68,28 @@ import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.library.rememberBatchDownload
 import yos.music.player.ui.pages.library.shuffleLibrarySongs
 
+internal fun sameQueueTracks(a: List<YosMediaItem>, b: List<YosMediaItem>): Boolean =
+    a.size == b.size && a.isNotEmpty() &&
+        a.groupingBy { it.uri }.eachCount() == b.groupingBy { it.uri }.eachCount()
+
 // Metadata refreshes replace the list, and a shuffle changes its order. A matching title or
 // just the current track would also match unrelated queues, including the entire library.
 @Composable
-private fun isAlbumQueue(songs: List<YosMediaItem>): Boolean? {
+private fun isAlbumQueue(
+    songs: List<YosMediaItem>,
+    precomputedQueue: List<YosMediaItem>? = null,
+    precomputedMatch: Boolean? = null
+): Boolean? {
     val queue = MediaController.playingMusicList.value ?: return false
     if (MediaController.wanderMode.value || songs.isEmpty() || queue.size != songs.size) return false
     if (songs === queue || songs === MediaController.sourceMusicList) return true
+    val initial = if (precomputedMatch != null && queue === precomputedQueue) precomputedMatch else null
     return key(LibraryRef(songs), LibraryRef(queue)) {
-        fun matches() = songs.groupingBy { it.uri }.eachCount() == queue.groupingBy { it.uri }.eachCount()
+        if (initial != null) initial
         // Keep play/pause continuous on an ordinary album. Very large, untagged collections
         // are checked off the UI thread with the actions disabled until the result arrives.
-        if (songs.size <= 64) remember { matches() }
-        else produceState<Boolean?>(null) { value = withContext(Dispatchers.Default) { matches() } }.value
+        else if (songs.size <= 64) remember { sameQueueTracks(songs, queue) }
+        else produceState<Boolean?>(null) { value = withContext(Dispatchers.Default) { sameQueueTracks(songs, queue) } }.value
     }
 }
 
@@ -109,9 +118,12 @@ internal class AlbumCommands(
 }
 
 @Composable
-internal fun rememberAlbumCommands(songs: List<YosMediaItem>): AlbumCommands {
+internal fun rememberAlbumCommands(
+    songs: List<YosMediaItem>,
+    downloadTitle: String = "下载整张专辑"
+): AlbumCommands {
     val scope = rememberCoroutineScope()
-    val download = rememberBatchDownload("下载整张专辑") {
+    val download = rememberBatchDownload(downloadTitle) {
         val records = OfflineDownloadManager.records.value
         songs.filter { it.serverId != null && it.uri != null && records[it.uri.toString()]?.isActive != true }
             .distinctBy { it.uri }
@@ -124,10 +136,12 @@ internal fun AlbumActions(
     commands: AlbumCommands,
     foreground: Color,
     surface: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    precomputedQueue: List<YosMediaItem>? = null,
+    precomputedQueueMatch: Boolean? = null
 ) {
     val songs = commands.songs
-    val current = isAlbumQueue(songs)
+    val current = isAlbumQueue(songs, precomputedQueue, precomputedQueueMatch)
     val starting = commands.starting
     val enabled = songs.isNotEmpty() && current != null && !starting
     val shuffled = current == true && MediaController.shuffleEnabled.value
@@ -136,8 +150,9 @@ internal fun AlbumActions(
     val label = stringResource(if (playing) R.string.download_action_pause else R.string.normal_button_play)
     val secondary = foreground.copy(alpha = 0.085f).compositeOver(surface)
     Layout(modifier = modifier.fillMaxWidth().height(56.dp), content = {
-        val shuffleColor by animateColorAsState(if (shuffled) foreground else secondary, label = "shuffle")
-        val shuffleInk by animateColorAsState(if (shuffled) surface else foreground, label = "shuffleInk")
+        val shuffleActive by animateFloatAsState(if (shuffled) 1f else 0f, label = "shuffleActive")
+        val shuffleColor = lerp(secondary, foreground, shuffleActive)
+        val shuffleInk = lerp(foreground, surface, shuffleActive)
         AlbumButton(stringResource(R.string.normal_button_shuffle), shuffleColor, enabled, shuffled,
             onClick = { if (current == true) MediaController.toggleShuffle() else commands.start(true) }) {
             Icon(painterResource(R.drawable.button_icon_shuffle), null, Modifier.size(27.dp), tint = shuffleInk)
@@ -188,7 +203,7 @@ private fun AlbumButton(
         spring(dampingRatio = 0.68f, stiffness = 720f), label = "albumPress")
     Box(
         Modifier.graphicsLayer { scaleX = zoom; scaleY = zoom }
-            .clip(CircleShape).background(fill)
+            .clip(SmoothPillShape).background(fill)
             .semantics {
                 contentDescription = label
                 if (active != null) selected = active
@@ -278,7 +293,7 @@ private fun AlbumDownloadButton(
         }
     }.value
     if (state == null) {
-        Box(Modifier.fillMaxSize().clip(CircleShape).background(fill))
+        Box(Modifier.fillMaxSize().clip(SmoothPillShape).background(fill))
         return
     }
     AlbumButton(state.label, fill, enabled = state.status != DownloadStatus.COMPLETED, onClick = {

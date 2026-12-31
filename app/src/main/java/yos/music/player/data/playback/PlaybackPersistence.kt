@@ -4,14 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.room.withTransaction
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import com.tencent.mmkv.MMKV
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import yos.music.player.UriTypeAdapter
 import yos.music.player.data.libraries.PlayListV1
 import yos.music.player.data.libraries.PlayStatus
 import yos.music.player.data.libraries.YosMediaItem
@@ -40,9 +37,7 @@ class RoomPlaybackPersistence internal constructor(
     )
 
     private val dao = database.playbackDao()
-    private val gson: Gson = GsonBuilder()
-        .registerTypeAdapter(Uri::class.java, UriTypeAdapter())
-        .create()
+    private val gson get() = yos.music.player.SharedGson
     private val writeMutex = Mutex()
 
     // The controller publishes immutable list snapshots. A status tick and a

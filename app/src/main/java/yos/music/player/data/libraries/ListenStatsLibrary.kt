@@ -1,12 +1,13 @@
 package yos.music.player.data.libraries
 
+import androidx.annotation.Keep
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.tencent.mmkv.MMKV
+import yos.music.player.SharedGson
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -27,8 +28,16 @@ import java.util.concurrent.ConcurrentHashMap
 object ListenStatsLibrary {
 
     /** 一次有效播放记录 */
+    @Keep
     @Stable
     data class ListenRecord(val uri: String, val timestamp: Long)
+
+    @Keep
+    data class ListenStatsBackup(
+        val history: List<ListenRecord> = emptyList(),
+        val durations: Map<String, Long> = emptyMap(),
+        val daily: Map<String, Long> = emptyMap()
+    )
 
     private const val mmkvID = "yos_listen_stats"
     private const val legacyHistoryKey = "listen_history"
@@ -47,7 +56,7 @@ object ListenStatsLibrary {
         private set
 
     private val lock = Any()
-    private val gson by lazy { Gson() }
+    private val gson get() = SharedGson
     private val mmkv by lazy { MMKV.mmkvWithID(mmkvID) }
     // 兼容 minSdk 23（ThreadLocal.withInitial 需 API 26+）
     private val dayKeyFormat = object : ThreadLocal<SimpleDateFormat>() {
@@ -208,6 +217,54 @@ object ListenStatsLibrary {
             persist(includeHistory = true)
         }
         runCatching { future.get(1, java.util.concurrent.TimeUnit.SECONDS) }
+    }
+
+    fun exportBackup(): ListenStatsBackup = synchronized(lock) {
+        ListenStatsBackup(
+            history = history.recent.toList(),
+            durations = getDurationSnapshot(),
+            daily = dailyMap.toMap()
+        )
+    }
+
+    fun importBackup(backup: ListenStatsBackup): Int {
+        var added = 0
+        synchronized(lock) {
+            val existingRecords = history.recent.map { it.uri to it.timestamp }.toHashSet()
+            val mergedRecords = (history.recent + backup.history.filter { (it.uri to it.timestamp) !in existingRecords })
+                .sortedBy { it.timestamp }
+                .takeLast(MAX_HISTORY)
+            history.recent.clear()
+            history.days.clear()
+            history.hours.fill(0)
+            mergedRecords.forEach { record ->
+                history.add(record)
+            }
+            added += (mergedRecords.size - existingRecords.size).coerceAtLeast(0)
+
+            for ((uri, ms) in backup.durations) {
+                val prev = durationMap[uri] ?: 0L
+                if (ms > prev) {
+                    durationMap[uri] = ms
+                    added++
+                }
+            }
+            val cutoff = dayKey(daysAgo(MAX_DAILY_DAYS - 1))
+            for ((day, ms) in backup.daily) {
+                if (day < cutoff) continue
+                val prev = dailyMap[day] ?: 0L
+                if (ms > prev) {
+                    dailyMap[day] = ms
+                    added++
+                }
+            }
+            accumulatedMs = null
+            totalLocked()
+            historyWritePending = true
+            persist(includeHistory = true)
+        }
+        bumpVersion()
+        return added
     }
 
     private fun dailyUriSnapshot(): Map<String, Map<String, Long>> =

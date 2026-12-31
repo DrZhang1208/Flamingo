@@ -55,19 +55,64 @@ internal fun parseTotalLengthFromContentRange(headers: Map<String, List<String>>
     return if (total > 0L) total else C.LENGTH_UNSET.toLong()
 }
 
+internal fun inferTotalLengthFromOpen(
+    responseHeaders: Map<String, List<String>>,
+    currentPos: Long,
+    requestedWindowLen: Long,
+    openedLen: Long
+): Long {
+    val fromHeader = parseTotalLengthFromContentRange(responseHeaders)
+    return when {
+        fromHeader > 0L -> fromHeader
+        openedLen in 0L until requestedWindowLen -> currentPos + openedLen
+        else -> C.LENGTH_UNSET.toLong()
+    }
+}
+
+internal fun resolvePlaybackTotalLength(
+    cachedLength: Long,
+    inferredFromWindow: Long,
+    fallbackLength: () -> Long
+): Long {
+    if (cachedLength > 0L) return cachedLength
+    if (inferredFromWindow > 0L) return inferredFromWindow
+    val fallback = fallbackLength()
+    return if (fallback > 0L) fallback else C.LENGTH_UNSET.toLong()
+}
+
+internal fun withSynthesizedContentRange(
+    headers: Map<String, List<String>>,
+    rangeStart: Long,
+    bytesRemaining: Long,
+    totalLength: Long
+): Map<String, List<String>> {
+    if (totalLength <= 0L || parseTotalLengthFromContentRange(headers) > 0L) return headers
+    val safeStart = rangeStart.coerceAtLeast(0L)
+    val end = if (bytesRemaining > 0L) {
+        (safeStart + bytesRemaining - 1L).coerceAtMost(totalLength - 1L)
+    } else {
+        safeStart.coerceAtMost(totalLength - 1L)
+    }
+    return LinkedHashMap(headers).apply {
+        put("Content-Range", listOf("bytes $safeStart-$end/$totalLength"))
+    }
+}
+
 internal const val PLAYBACK_CACHE_WINDOW_BYTES = 2L * 1024 * 1024
 
 internal class CacheRoutingDataSourceFactory(
     private val directFactory: DataSource.Factory,
     private val cachedFactory: DataSource.Factory,
     private val cache: Cache? = null,
-    private val downloadedFileResolver: (String?) -> File? = { OfflineDownloadManager.getDownloadedFile(it) }
+    private val downloadedFileResolver: (String?) -> File? = { OfflineDownloadManager.getDownloadedFile(it) },
+    private val contentLengthFallback: ((String) -> Long)? = null
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource = CacheRoutingDataSource(
         directFactory.createDataSource(),
         cachedFactory.createDataSource(),
         cache,
-        downloadedFileResolver
+        downloadedFileResolver,
+        contentLengthFallback
     )
 }
 
@@ -84,7 +129,8 @@ private class CacheRoutingDataSource(
     private val direct: DataSource,
     private val cached: DataSource,
     private val cache: Cache?,
-    private val downloadedFileResolver: (String?) -> File?
+    private val downloadedFileResolver: (String?) -> File?,
+    private val contentLengthFallback: ((String) -> Long)?
 ) : DataSource {
     private var active: DataSource? = null
     private var windowed = false
@@ -128,7 +174,27 @@ private class CacheRoutingDataSource(
         if (!canWindow) {
             windowed = false
             active = cached
-            return cached.open(dataSpec)
+            val opened = cached.open(dataSpec)
+            if (dataSpec.length == C.LENGTH_UNSET.toLong() && opened == C.LENGTH_UNSET.toLong()) {
+                val key = dataSpec.key ?: rawUri
+                val fromCache = cache?.let {
+                    runCatching { ContentMetadata.getContentLength(it.getContentMetadata(key)) }
+                        .getOrDefault(C.LENGTH_UNSET.toLong())
+                } ?: C.LENGTH_UNSET.toLong()
+                val total = resolvePlaybackTotalLength(
+                    cachedLength = fromCache,
+                    inferredFromWindow = parseTotalLengthFromContentRange(cached.responseHeaders),
+                    fallbackLength = {
+                        runCatching { contentLengthFallback?.invoke(rawUri) ?: C.LENGTH_UNSET.toLong() }
+                            .getOrDefault(C.LENGTH_UNSET.toLong())
+                    }
+                )
+                if (total > 0L) {
+                    persistTotalLength(key, total)
+                    return (total - dataSpec.position).coerceAtLeast(0L)
+                }
+            }
+            return opened
         }
 
         windowed = true
@@ -148,10 +214,31 @@ private class CacheRoutingDataSource(
         }
 
         openNextWindow()
+        if (knownTotalLength <= 0L && active === cached) {
+            val fallback = runCatching { contentLengthFallback?.invoke(rawUri) ?: C.LENGTH_UNSET.toLong() }
+                .getOrDefault(C.LENGTH_UNSET.toLong())
+            if (fallback > 0L) {
+                knownTotalLength = fallback
+                if (windowed) {
+                    currentWindowLen = minOf(currentWindowLen, (knownTotalLength - currentPos).coerceAtLeast(0L))
+                }
+                cacheKey?.let { persistTotalLength(it, fallback) }
+            }
+        }
         return if (knownTotalLength > 0L) {
             (knownTotalLength - currentPos).coerceAtLeast(0L)
         } else {
             C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    private fun persistTotalLength(key: String, total: Long) {
+        val target = cache ?: return
+        if (total <= 0L) return
+        runCatching {
+            val mutations = ContentMetadataMutations()
+            ContentMetadataMutations.setContentLength(mutations, total)
+            target.applyContentMetadataMutations(key, mutations)
         }
     }
 
@@ -197,21 +284,15 @@ private class CacheRoutingDataSource(
         windowBytesRead = 0L
 
         if (knownTotalLength <= 0L) {
-            val fromHeader = parseTotalLengthFromContentRange(cached.responseHeaders)
-            val inferred = when {
-                fromHeader > 0L -> fromHeader
-                openedLen in 0L until windowLen -> currentPos + openedLen
-                else -> C.LENGTH_UNSET.toLong()
-            }
+            val inferred = inferTotalLengthFromOpen(
+                responseHeaders = cached.responseHeaders,
+                currentPos = currentPos,
+                requestedWindowLen = windowLen,
+                openedLen = openedLen
+            )
             if (inferred > 0L) {
                 knownTotalLength = inferred
-                cacheKey?.let { key ->
-                    runCatching {
-                        val mutations = ContentMetadataMutations()
-                        ContentMetadataMutations.setContentLength(mutations, inferred)
-                        cache?.applyContentMetadataMutations(key, mutations)
-                    }
-                }
+                cacheKey?.let { persistTotalLength(it, inferred) }
             }
         }
         return true

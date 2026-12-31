@@ -52,7 +52,9 @@ class WebDavDataSource(
         response = resp
         responseHeadersMap = resp.headers.toMultimap()
         val stream = body.byteStream()
-        val contentLength = body.contentLength()
+        val contentLength = body.contentLength().takeIf { it >= 0L }
+            ?: resp.header("Content-Length")?.trim()?.toLongOrNull()
+            ?: -1L
 
         try {
             if (resp.code == 200 && rangeStart > 0) {
@@ -100,6 +102,11 @@ class WebDavDataSource(
             throw t
         }
 
+        if (resp.code == 200 && contentLength > 0L) {
+            responseHeadersMap = withSynthesizedContentRange(
+                responseHeadersMap, rangeStart, bytesRemaining, contentLength
+            )
+        }
         inputStream = stream
         openedUri = Uri.parse("webdav://${serverId}/$remotePath")
         return bytesRemaining

@@ -72,6 +72,44 @@ internal fun <T, K> playbackTail(
     return tail
 }
 
+internal data class RestoredNaturalQueue<T>(
+    val queue: List<T>,
+    val currentIndex: Int,
+    val prefix: List<T>,
+    val suffix: List<T>
+)
+
+/**
+ * Restore the original queue order when turning shuffle off, keeping the
+ * active track at its natural index instead of rotating it to position 0.
+ */
+internal inline fun <T, K> restoreNaturalQueue(
+    queue: List<T>,
+    source: List<T>,
+    index: Int,
+    key: (T) -> K
+): RestoredNaturalQueue<T> {
+    val current = queue[index]
+    val natural = naturalQueueIndex(queue, source, index, key)
+    if (natural !in source.indices) {
+        return RestoredNaturalQueue(
+            queue = listOf(current) + source,
+            currentIndex = 0,
+            prefix = emptyList(),
+            suffix = source
+        )
+    }
+    val restored = if (source[natural] === current) source else {
+        source.toMutableList().apply { this[natural] = current }
+    }
+    return RestoredNaturalQueue(
+        queue = restored,
+        currentIndex = natural,
+        prefix = restored.subList(0, natural),
+        suffix = restored.subList(natural + 1, restored.size)
+    )
+}
+
 /** Choose uniformly without allocating a filtered copy of the library on every skip. */
 internal inline fun <T> pickUnplayed(
     songs: List<T>, random: Random = Random.Default, played: (T) -> Boolean
@@ -87,4 +125,24 @@ internal inline fun <T> pickUnplayed(
         if (!played(song) && random.nextInt(++count) == 0) choice = song
     }
     return choice
+}
+
+internal fun <T> moveListItem(list: List<T>, fromIndex: Int, toIndex: Int): List<T> {
+    if (fromIndex == toIndex || fromIndex !in list.indices || toIndex !in list.indices) return list
+    val copy = list.toMutableList()
+    val item = copy.removeAt(fromIndex)
+    copy.add(toIndex, item)
+    return copy
+}
+
+internal fun <T> removeListItem(list: List<T>, index: Int): List<T> {
+    if (index !in list.indices) return list
+    val copy = list.toMutableList()
+    copy.removeAt(index)
+    return copy
+}
+
+internal fun <T> clearAfterIndex(list: List<T>, currentIndex: Int): List<T> {
+    if (currentIndex < 0 || currentIndex >= list.lastIndex) return list
+    return list.subList(0, currentIndex + 1).toList()
 }

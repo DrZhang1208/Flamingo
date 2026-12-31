@@ -19,6 +19,16 @@ internal fun playbackIsWaiting(
     stalled: Boolean = false
 ): Boolean = playWhenReady && !pausePending && (buffering || networkRetry || stalled)
 
+internal fun bufferingIndicatorDelayMs(
+    isLocalOrDownloaded: Boolean,
+    networkRetry: Boolean,
+    stalled: Boolean
+): Long = when {
+    networkRetry || stalled -> 0L
+    isLocalOrDownloaded -> 450L
+    else -> 200L
+}
+
 /** Retry transport failures only, not missing files, HTTP errors or bad decoders. */
 internal fun retryableNetworkPlaybackFailure(code: Int, scheme: String?, cause: Throwable?): Boolean {
     if (scheme !in setOf("http", "https", "webdav", "smb", "alist")) return false

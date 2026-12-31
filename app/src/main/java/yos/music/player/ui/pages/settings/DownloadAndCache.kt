@@ -67,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.YosPlaybackService
@@ -337,7 +338,7 @@ fun DownloadAndCache(
                             ?: "${selectedLimitMb} MB"
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(SmoothPillShape)
                                 .background(audioColor.copy(alpha = if (isDark) 0.18f else 0.10f))
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
@@ -357,7 +358,7 @@ fun DownloadAndCache(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
-                            .clip(CircleShape)
+                            .clip(SmoothPillShape)
                             .drawBehind {
                                 drawRect(trackBgColor)
                                 val barW = size.width
@@ -465,7 +466,7 @@ fun DownloadAndCache(
                         if (pendingCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(SmoothPillShape)
                                     .background(DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.14f))
                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
@@ -530,7 +531,7 @@ fun DownloadAndCache(
                         if (completedCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(SmoothPillShape)
                                     .background(DownloadAccentColor.copy(alpha = if (isDark) 0.22f else 0.12f))
                                     .clickable {
                                         Vibrator.click(context)
@@ -607,7 +608,7 @@ fun DownloadAndCache(
                             val selected = selectedLimitMb == option.sizeMb
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(SmoothPillShape)
                                     .background(
                                         if (selected) audioColor
                                         else (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.10f else 0.06f)

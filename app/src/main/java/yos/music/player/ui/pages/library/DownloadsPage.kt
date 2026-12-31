@@ -63,6 +63,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.utils.others.Vibrator
@@ -323,7 +324,7 @@ private fun LazyListScope.downloadedTabContent(
                     Spacer(Modifier.height(14.dp))
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .clip(SmoothPillShape)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                             .clickable(onClick = onSwitchToActive)
                             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -545,7 +546,7 @@ private fun QueueControlChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(CircleShape)
+            .clip(SmoothPillShape)
             .background(tint.copy(alpha = if (isDark) 0.18f else 0.10f))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)

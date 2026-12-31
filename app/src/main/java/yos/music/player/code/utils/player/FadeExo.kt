@@ -99,6 +99,12 @@ object FadeExo {
             return
         }
         val currentVolume = this.volume
+        if (currentVolume >= 0.99f) {
+            cancelAnimator()
+            this.volume = 1f
+            this.play()
+            return
+        }
         this.play()
         fadeVolume(this, currentVolume, 1f, fadeAnimationDuration, 1)
     }

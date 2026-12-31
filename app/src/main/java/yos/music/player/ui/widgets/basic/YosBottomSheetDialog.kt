@@ -109,6 +109,7 @@ import yos.music.liquidglass.FlClashMotionSpecs
 import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.liquidglass.LiquidGlassOverlayPortal
 import yos.music.liquidglass.LocalLiquidGlassBackdrop
+import yos.music.liquidglass.SmoothPillShape
 import yos.music.liquidglass.SheetFloatInsetDp
 import yos.music.liquidglass.SheetKeyboardUnfloatDp
 import yos.music.liquidglass.computeSheetCornerRadii
@@ -816,7 +817,7 @@ private fun FlClashFloatingDialogHost(
                                     modifier = Modifier
                                         .width(34.dp)
                                         .height(4.dp)
-                                        .clip(CircleShape)
+                                        .clip(SmoothPillShape)
                                         .background(handleColor)
                                 )
                             }

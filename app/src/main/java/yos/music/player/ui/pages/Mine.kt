@@ -56,13 +56,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import com.blankj.utilcode.util.AppUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import yos.music.liquidglass.LiquidGlassRenderMode
 import yos.music.player.R
+import yos.music.player.appVersionName
 import yos.music.player.code.MediaController
 import yos.music.player.code.SleepTimerManager
 import yos.music.player.code.utils.others.Vibrator
@@ -297,8 +297,9 @@ private fun MineDownloads(onClick: () -> Unit) {
 private fun MinePreferences(navController: NavController, totalPlays: Int?, openTimer: () -> Unit) {
     val glass = if (SettingsLibrary.liquidGlassRenderMode == LiquidGlassRenderMode.GLASS_ULTRA)
         R.string.settings_performance_ui_glass_mode_ultra else R.string.settings_performance_ui_glass_mode_standard
+    val context = LocalContext.current
     val version by produceState("") {
-        value = withContext(Dispatchers.IO) { runCatching { AppUtils.getAppVersionName() }.getOrNull().orEmpty() }
+        value = withContext(Dispatchers.IO) { context.appVersionName() }
     }
     MineSection(stringResource(R.string.mine_playback_preferences)) {
         MineTimer(openTimer)
