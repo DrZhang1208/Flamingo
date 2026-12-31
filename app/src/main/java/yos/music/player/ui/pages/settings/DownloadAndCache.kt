@@ -9,8 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,16 +17,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Subtitles
@@ -52,6 +49,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -82,15 +80,19 @@ import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
+import yos.music.player.ui.widgets.basic.FloatingMenuItem
+import yos.music.player.ui.widgets.basic.FloatingPopupMenu
 import yos.music.player.ui.widgets.basic.OptionDialog
+import yos.music.player.ui.widgets.basic.PopupTriggerScrollDelayMs
 import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
+import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
+import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 import java.io.File
 import java.util.Locale
 
 private val StorageHeroCardShape = YosRoundedCornerShape(16.dp)
 private val StorageHeroBadgeShape = YosRoundedCornerShape(12.dp)
-private val CacheLimitCardShape = YosRoundedCornerShape(16.dp)
 private val CacheRowIconShape = YosRoundedCornerShape(9.dp)
 private val DownloadAccentColor = Color(0xFF10B981)
 private val CoverAccentColor = Color(0xFF5E5CE6)
@@ -209,7 +211,7 @@ private enum class CacheClearTarget {
     AUDIO, TAGS_AND_COVERS, LYRICS, ALL, DOWNLOADS
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadAndCache(
     navController: NavController,
@@ -233,6 +235,9 @@ fun DownloadAndCache(
         )
     }
     var selectedLimitMb by remember { mutableIntStateOf(SettingsLibrary.RemoteCacheSizeMB) }
+    var showCacheLimitMenu by remember { mutableStateOf(false) }
+    var cacheLimitAnchor by remember { mutableStateOf(Rect.Zero) }
+    val cacheLimitMenuController = rememberFloatingPopupMenuController()
     var clearConfirm by remember { mutableStateOf<CacheClearTarget?>(null) }
 
     LaunchedEffect(refreshKey, downloadSummary.totalDownloadedBytes, downloadSummary.completedCount) {
@@ -336,17 +341,32 @@ fun DownloadAndCache(
                         }
                         val limitLabel = CACHE_LIMIT_OPTIONS.firstOrNull { it.sizeMb == selectedLimitMb }?.label
                             ?: "${selectedLimitMb} MB"
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .clip(SmoothPillShape)
                                 .background(audioColor.copy(alpha = if (isDark) 0.18f else 0.10f))
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .floatingPopupMenuTrigger(
+                                    controller = cacheLimitMenuController,
+                                    isOpen = { showCacheLimitMenu },
+                                    onAnchorBounds = { cacheLimitAnchor = it },
+                                    onOpen = { showCacheLimitMenu = true },
+                                    holdDelayMs = PopupTriggerScrollDelayMs
+                                )
+                                .padding(start = 11.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "缓存上限 $limitLabel",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = audioColor
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "调整音频缓存上限",
+                                tint = audioColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -449,7 +469,7 @@ fun DownloadAndCache(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = "下载列表",
+                                text = "正在下载",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -581,57 +601,6 @@ fun DownloadAndCache(
                 }
             }
 
-            item("cache_limit_section") {
-                GroupSpacer()
-                ListHeader("音频缓存上限")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .clip(CacheLimitCardShape)
-                        .background(cardSurface)
-                        .padding(14.dp)
-                ) {
-                    Text(
-                        text = "播放远程 SMB / WebDAV / AList 歌曲时将自动边听边缓存，超出上限会自动清理最早未播曲目（不影响离线音乐）。",
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    FlowRow(
-                        modifier = Modifier.selectableGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CACHE_LIMIT_OPTIONS.forEach { option ->
-                            val selected = selectedLimitMb == option.sizeMb
-                            Box(
-                                modifier = Modifier
-                                    .clip(SmoothPillShape)
-                                    .background(
-                                        if (selected) audioColor
-                                        else (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.10f else 0.06f)
-                                    )
-                                    .selectable(selected, role = Role.RadioButton) {
-                                        Vibrator.click(context)
-                                        selectedLimitMb = option.sizeMb
-                                        SettingsLibrary.RemoteCacheSizeMB = option.sizeMb
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             item("cleanup_actions") {
                 GroupSpacer()
                 ListHeader("存储与缓存清理")
@@ -698,6 +667,37 @@ fun DownloadAndCache(
             }
         }
     )
+
+    if (showCacheLimitMenu) {
+        FloatingPopupMenu(
+            anchorBounds = cacheLimitAnchor,
+            items = CACHE_LIMIT_OPTIONS.map { option ->
+                val isSelected = selectedLimitMb == option.sizeMb
+                FloatingMenuItem(
+                    label = option.label,
+                    isSelected = isSelected,
+                    trailingIcon = if (isSelected) Icons.Rounded.Check else null,
+                    onClick = {
+                        Vibrator.click(context)
+                        selectedLimitMb = option.sizeMb
+                        SettingsLibrary.RemoteCacheSizeMB = option.sizeMb
+                    }
+                )
+            },
+            controller = cacheLimitMenuController,
+            onDismissRequest = { showCacheLimitMenu = false },
+            header = {
+                Text(
+                    text = "音频缓存上限",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .alpha(0.55f)
+                        .padding(horizontal = 2.dp, vertical = 1.dp)
+                )
+            }
+        )
+    }
 
     clearConfirm?.let { target ->
         val (dialogTitle, dialogSubtitle) = when (target) {

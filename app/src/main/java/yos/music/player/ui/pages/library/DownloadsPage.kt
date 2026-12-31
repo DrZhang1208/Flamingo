@@ -2,7 +2,6 @@ package yos.music.player.ui.pages.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Pause
@@ -38,8 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,13 +68,11 @@ import yos.music.player.data.download.DownloadStatus
 import yos.music.player.data.download.OfflineDownloadManager
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.ui.UI
 import yos.music.player.ui.pages.settings.formatStorageSize
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
 import yos.music.player.ui.widgets.basic.SearchTextField
@@ -87,23 +81,6 @@ import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.floatingPopupMenuTrigger
 import yos.music.player.ui.widgets.basic.rememberFloatingPopupMenuController
 
-enum class DownloadsTab {
-    DOWNLOADED,
-    ACTIVE
-}
-
-internal fun resolveInitialDownloadsTab(
-    requestedTab: DownloadsTab?,
-    pendingTaskCount: Int,
-    completedCount: Int
-): DownloadsTab = when {
-    requestedTab != null -> requestedTab
-    pendingTaskCount > 0 && completedCount == 0 -> DownloadsTab.ACTIVE
-    else -> DownloadsTab.DOWNLOADED
-}
-
-private val DownloadsSegmentContainerShape = YosRoundedCornerShape(12.dp)
-private val DownloadsSegmentPillShape = YosRoundedCornerShape(9.5.dp)
 private val QueueCoverShape = YosRoundedCornerShape(10.dp)
 private val DownloadsDangerColor = Color(0xFFE53935)
 
@@ -111,25 +88,9 @@ private val DownloadsDangerColor = Color(0xFFE53935)
 @Composable
 fun DownloadsPage(
     navController: NavController,
-    initialTab: DownloadsTab? = null,
     onBack: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isDark = isFlamingoInDarkMode()
-    val summary by OfflineDownloadManager.summary.collectAsState()
-    val pendingCount = summary.activeCount + summary.pausedCount + summary.failedCount
-
-    var selectedTab by rememberSaveable {
-        mutableStateOf(
-            resolveInitialDownloadsTab(
-                requestedTab = initialTab,
-                pendingTaskCount = pendingCount,
-                completedCount = summary.completedCount
-            )
-        )
-    }
-
     val offlineItems by OfflineDownloadManager.offlineMediaItems.collectAsState()
     val searchText = remember("DownloadsPage_searchText") { mutableStateOf("") }
     val sortValue = SettingsLibrary.DownloadsSongSort
@@ -139,38 +100,10 @@ fun DownloadsPage(
     val sortAnchor = remember { mutableStateOf(Rect.Zero) }
     val sortMenuController = rememberFloatingPopupMenuController()
 
-    val sortedDownloadedList = if (selectedTab == DownloadsTab.DOWNLOADED) {
-        rememberDisplayedSongs(offlineItems, sortValue, sortDescending, searchText)
-    } else emptyList()
-
-    val pendingTasks = if (selectedTab == DownloadsTab.ACTIVE) {
-        OfflineDownloadManager.pendingTasks.collectAsState().value
-    } else {
-        emptyList()
-    }
-    val onToggleTask = remember(context) {
-        { task: DownloadRecord ->
-            Vibrator.click(context)
-            when (task.status) {
-                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED ->
-                    OfflineDownloadManager.pause(task.uri)
-                DownloadStatus.PAUSED ->
-                    OfflineDownloadManager.resume(task.uri)
-                DownloadStatus.FAILED ->
-                    OfflineDownloadManager.retry(task.uri)
-                DownloadStatus.COMPLETED -> Unit
-            }
-        }
-    }
-    val onCancelTask = remember(context) {
-        { task: DownloadRecord ->
-            Vibrator.click(context)
-            OfflineDownloadManager.cancel(task.uri)
-        }
-    }
+    val sortedDownloadedList = rememberDisplayedSongs(offlineItems, sortValue, sortDescending, searchText)
 
     Box(Modifier.fillMaxSize()) {
-        if (showSortDialog.value && selectedTab == DownloadsTab.DOWNLOADED) {
+        if (showSortDialog.value) {
             val sortOptions = remember {
                 listOf(
                     SettingsLibrary.SongSortEnum.ORIGINAL_ORDER.ordinal to "下载时间",
@@ -199,8 +132,8 @@ fun DownloadsPage(
         Title(
             title = stringResource(id = R.string.page_library_downloads),
             onBack = onBack,
-            rightBarIcon = {
-                if (selectedTab == DownloadsTab.DOWNLOADED && offlineItems.isNotEmpty()) {
+            rightBarIcon = if (offlineItems.isNotEmpty()) {
+                {
                     TitleBarIcon(
                         modifier = Modifier.floatingPopupMenuTrigger(
                             controller = sortMenuController,
@@ -212,80 +145,94 @@ fun DownloadsPage(
                         icon = Icons.AutoMirrored.Rounded.Sort,
                         onBack = { showSortDialog.value = true }
                     )
-                    Spacer(Modifier.width(8.dp))
                 }
-                TitleBarIcon(
-                    icon = Icons.Rounded.CloudDownload,
-                    onBack = { navController.toUI(UI.Settings.DownloadAndCache) }
-                )
-            }
+            } else null
         ) {
-            item("downloads_tab_bar") {
-                DownloadsSegmentedBar(
-                    selectedTab = selectedTab,
-                    downloadedCount = summary.completedCount,
-                    pendingCount = pendingCount,
-                    isDark = isDark,
-                    onSelect = { tab ->
-                        if (selectedTab != tab) {
-                            Vibrator.click(context)
-                            selectedTab = tab
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 6.dp, bottom = 10.dp)
-                        .padding(end = LocalLandscapeEndInset.current)
-                )
-            }
-
-            if (selectedTab == DownloadsTab.DOWNLOADED) {
-                downloadedTabContent(
-                    navController = navController,
-                    items = sortedDownloadedList,
-                    hasAnyOffline = offlineItems.isNotEmpty(),
-                    pendingCount = pendingCount,
-                    searchText = searchText,
-                    onSwitchToActive = { selectedTab = DownloadsTab.ACTIVE },
-                    onPlay = { index, all ->
+            downloadedTabContent(
+                navController = navController,
+                items = sortedDownloadedList,
+                hasAnyOffline = offlineItems.isNotEmpty(),
+                searchText = searchText,
+                onPlay = { index, all ->
+                    val targets = all.ifEmpty { offlineItems }
+                    if (targets.isNotEmpty()) {
+                        val safeIndex = index.coerceIn(0, targets.lastIndex)
                         scope.launch(Dispatchers.IO) {
-                            MediaController.prepare(all[index], all, queueIndex = index)
-                        }
-                    },
-                    onShuffle = { all ->
-                        scope.launch(Dispatchers.IO) {
-                            shuffleLibrarySongs(all)
+                            MediaController.prepare(targets[safeIndex], targets, queueIndex = safeIndex)
                         }
                     }
-                )
-            } else {
-                activeQueueTabContent(
-                    tasks = pendingTasks,
-                    hasActiveTasks = summary.activeCount > 0,
-                    failedCount = summary.failedCount,
-                    isDark = isDark,
-                    onPauseAll = {
-                        Vibrator.click(context)
-                        OfflineDownloadManager.pauseAll()
-                    },
-                    onResumeAll = {
-                        Vibrator.click(context)
-                        OfflineDownloadManager.resumeAll()
-                    },
-                    onRetryAllFailed = {
-                        Vibrator.click(context)
-                        OfflineDownloadManager.retryAllFailed()
-                    },
-                    onCancelAll = {
-                        Vibrator.click(context)
-                        OfflineDownloadManager.cancelAllActive()
-                    },
-                    onToggleTask = onToggleTask,
-                    onCancelTask = onCancelTask
-                )
+                },
+                onShuffle = { all ->
+                    val targets = all.ifEmpty { offlineItems }
+                    if (targets.isNotEmpty()) {
+                        scope.launch(Dispatchers.IO) {
+                            shuffleLibrarySongs(targets)
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun DownloadQueuePage(
+    onBack: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val isDark = isFlamingoInDarkMode()
+    val summary by OfflineDownloadManager.summary.collectAsState()
+    val pendingTasks by OfflineDownloadManager.pendingTasks.collectAsState()
+
+    val onToggleTask = remember(context) {
+        { task: DownloadRecord ->
+            Vibrator.click(context)
+            when (task.status) {
+                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED ->
+                    OfflineDownloadManager.pause(task.uri)
+                DownloadStatus.PAUSED ->
+                    OfflineDownloadManager.resume(task.uri)
+                DownloadStatus.FAILED ->
+                    OfflineDownloadManager.retry(task.uri)
+                DownloadStatus.COMPLETED -> Unit
             }
         }
+    }
+    val onCancelTask = remember(context) {
+        { task: DownloadRecord ->
+            Vibrator.click(context)
+            OfflineDownloadManager.cancel(task.uri)
+        }
+    }
+
+    Title(
+        title = "正在下载",
+        onBack = onBack
+    ) {
+        activeQueueTabContent(
+            tasks = pendingTasks,
+            hasActiveTasks = summary.activeCount > 0,
+            failedCount = summary.failedCount,
+            isDark = isDark,
+            onPauseAll = {
+                Vibrator.click(context)
+                OfflineDownloadManager.pauseAll()
+            },
+            onResumeAll = {
+                Vibrator.click(context)
+                OfflineDownloadManager.resumeAll()
+            },
+            onRetryAllFailed = {
+                Vibrator.click(context)
+                OfflineDownloadManager.retryAllFailed()
+            },
+            onCancelAll = {
+                Vibrator.click(context)
+                OfflineDownloadManager.cancelAllActive()
+            },
+            onToggleTask = onToggleTask,
+            onCancelTask = onCancelTask
+        )
     }
 }
 
@@ -293,9 +240,7 @@ private fun LazyListScope.downloadedTabContent(
     navController: NavController,
     items: List<YosMediaItem>,
     hasAnyOffline: Boolean,
-    pendingCount: Int,
     searchText: androidx.compose.runtime.MutableState<String>,
-    onSwitchToActive: () -> Unit,
     onPlay: (Int, List<YosMediaItem>) -> Unit,
     onShuffle: (List<YosMediaItem>) -> Unit
 ) {
@@ -320,23 +265,6 @@ private fun LazyListScope.downloadedTabContent(
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
-                if (pendingCount > 0) {
-                    Spacer(Modifier.height(14.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(SmoothPillShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                            .clickable(onClick = onSwitchToActive)
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = "查看正在下载 ($pendingCount)",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
             }
         }
         return
@@ -361,9 +289,9 @@ private fun LazyListScope.downloadedTabContent(
 
     item("downloads_options") {
         LibraryPlaybackActions(
-            enabled = items.isNotEmpty(),
-            onPlay = { if (items.isNotEmpty()) onPlay(0, items) },
-            onShuffle = { if (items.isNotEmpty()) onShuffle(items) }
+            enabled = items.isNotEmpty() || searchText.value.isEmpty(),
+            onPlay = { onPlay(0, items) },
+            onShuffle = { onShuffle(items) }
         )
     }
 
@@ -481,59 +409,6 @@ private fun LazyListScope.activeQueueTabContent(
             onToggleTask = onToggleTask,
             onCancelTask = onCancelTask
         )
-    }
-}
-
-@Composable
-private fun DownloadsSegmentedBar(
-    selectedTab: DownloadsTab,
-    downloadedCount: Int,
-    pendingCount: Int,
-    isDark: Boolean,
-    onSelect: (DownloadsTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val trackColor = (Color.Black withNight Color.White).copy(alpha = if (isDark) 0.14f else 0.06f)
-    val selectedBg = if (isDark) Color(0xFF2C2C2E) else Color.White
-    val activeText = MaterialTheme.colorScheme.onSurface
-    val inactiveText = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
-
-    Row(
-        modifier = modifier
-            .height(40.dp)
-            .clip(DownloadsSegmentContainerShape)
-            .background(trackColor)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        val tabs = listOf(
-            DownloadsTab.DOWNLOADED to if (downloadedCount > 0) "已完成 ($downloadedCount)" else "已完成",
-            DownloadsTab.ACTIVE to if (pendingCount > 0) "下载中 ($pendingCount)" else "下载中"
-        )
-        tabs.forEach { (tab, label) ->
-            val selected = selectedTab == tab
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(DownloadsSegmentPillShape)
-                    .background(if (selected) selectedBg else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelect(tab) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) activeText else inactiveText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
     }
 }
 

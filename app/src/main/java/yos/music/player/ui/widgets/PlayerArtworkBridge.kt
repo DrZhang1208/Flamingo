@@ -208,7 +208,7 @@ internal fun PlayerArtworkBridgeOverlay(
                 )
                 val visible = if (mini != null) playerArtworkBounds(mini, fullRect, progress) else fullRect
                 val scale = (visible.width / size.width).coerceAtLeast(0.00001f)
-                val radius = 6.dp.toPx() / scale * (1f - progress) + size.minDimension * 0.04f * progress
+                val radius = 7.dp.toPx() / scale * (1f - progress) + size.minDimension * 0.04f * progress
                 shadowBitmap?.let { mask ->
                     drawPlayerArtworkShadow(mask, size, progress * 0.5f * shadowOpacity.value)
                 }

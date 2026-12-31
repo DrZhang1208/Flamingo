@@ -208,12 +208,9 @@ fun Settings(
                                 )
                                 UI.Downloads -> yos.music.player.ui.pages.library.DownloadsPage(
                                     navController = navController,
-                                    initialTab = yos.music.player.ui.pages.library.DownloadsTab.DOWNLOADED,
                                     onBack = popPane
                                 )
-                                UI.DownloadQueue -> yos.music.player.ui.pages.library.DownloadsPage(
-                                    navController = navController,
-                                    initialTab = yos.music.player.ui.pages.library.DownloadsTab.ACTIVE,
+                                UI.DownloadQueue -> yos.music.player.ui.pages.library.DownloadQueuePage(
                                     onBack = popPane
                                 )
                                 UI.Settings.LyricSetting -> LyricSetting(navController)

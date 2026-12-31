@@ -57,6 +57,7 @@ import yos.music.player.R
 import yos.music.player.rememberAlbumBarColors
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
+import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.defaultAlbum
@@ -68,6 +69,9 @@ import yos.music.player.data.libraries.defaultArtists
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.data.objects.MediaViewModelObject
+import yos.music.player.ui.widgets.basic.FavoriteTrackStar
+import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SongMenuIcon
 import yos.music.player.ui.widgets.basic.Title
@@ -331,19 +335,30 @@ private fun AlbumSongsItem(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp),
+            .padding(start = 6.dp, end = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val numberColor = if (isPlaying) highlightColor else normalColor
-        Text(
-            text = music.trackNumber?.toString() ?: "-",
-            fontSize = 16.sp,
-            modifier = Modifier.width(24.dp),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = numberColor.copy(alpha = numberColor.alpha * 0.4f)
+        FavoriteTrackStar(
+            isFavorite = FavPlayListLibrary.isFavorite(music),
+            tint = normalColor.copy(alpha = 0.68f)
         )
+        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
+            if (isPlaying) {
+                NowPlayingAudioBars(
+                    isActivelyPlaying = MediaViewModelObject.isPlaying.value,
+                    color = normalColor
+                )
+            } else {
+                Text(
+                    text = music.trackNumber?.toString() ?: "-",
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = normalColor.copy(alpha = normalColor.alpha * 0.45f)
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(10.dp))
 
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
@@ -372,7 +387,7 @@ private fun AlbumSongsItem(
                 )
             }
         }
-        if (isDownloaded) OfflineDownloadedBadge()
+        if (isDownloaded) OfflineDownloadedBadge(Modifier.padding(start = 6.dp, end = 2.dp))
         SongMenuIcon(music, showArtistMenuItem = false, showAlbumMenuItem = false)
     }
 }

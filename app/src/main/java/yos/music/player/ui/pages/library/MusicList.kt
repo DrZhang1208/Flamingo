@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -53,7 +54,11 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.data.objects.MediaViewModelObject
+import yos.music.player.ui.theme.YosRoundedCornerShape
+import yos.music.player.ui.widgets.basic.FavoriteTrackStar
 import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
@@ -172,14 +177,31 @@ fun MusicList(
                     }
                 )
                 .clickable(onClick = itemClick)
-                .padding(horizontal = 20.dp),
+                .padding(start = 6.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ShadowImageWithCache(
-                dataLambda = { music.thumb }, contentDescription = null,
-                modifier = Modifier.size(50.dp), cornerRadius = 10.dp,
-                shadowAlpha = 0f, imageQuality = ImageQuality.LOW
-            )
+            FavoriteTrackStar(isFavorite = isFav, tint = highlightColor)
+            Box(Modifier.size(50.dp), contentAlignment = Alignment.Center) {
+                ShadowImageWithCache(
+                    dataLambda = { music.thumb }, contentDescription = null,
+                    modifier = Modifier.size(50.dp), cornerRadius = 10.dp,
+                    shadowAlpha = 0f, imageQuality = ImageQuality.LOW
+                )
+                if (isPlaying) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clip(YosRoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.42f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        NowPlayingAudioBars(
+                            isActivelyPlaying = MediaViewModelObject.isPlaying.value,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(
                     text = music.title ?: defaultTitle,
@@ -194,11 +216,7 @@ fun MusicList(
                     fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium,
                     color = if (isPlaying) highlightColor else normalColor
                 )
-                if (subtitleText.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isDownloaded) {
-                        OfflineDownloadedBadge()
-                        Spacer(Modifier.width(4.dp))
-                    }
+                if (subtitleText.isNotEmpty()) {
                     Text(
                         text = subtitleText,
                         modifier = Modifier
@@ -213,7 +231,7 @@ fun MusicList(
                     )
                 }
             }
-            if (isDownloaded && subtitleText.isEmpty()) OfflineDownloadedBadge()
+            if (isDownloaded) OfflineDownloadedBadge(Modifier.padding(start = 6.dp, end = 2.dp))
             SongMenuIcon(
                 music, navController, showArtistMenuItem = artistContext == null,
                 showAlbumMenuItem = artistContext == null, showRemoveFromPlaylist = showRemoveFromPlaylist

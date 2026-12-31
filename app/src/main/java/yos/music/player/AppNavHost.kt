@@ -71,8 +71,8 @@ import yos.music.player.ui.pages.ListenStatsPage
 import yos.music.player.ui.pages.PlayCountStatsPage
 import yos.music.player.ui.pages.MainTabIndex
 import yos.music.player.ui.pages.MainTabState
+import yos.music.player.ui.pages.library.DownloadQueuePage
 import yos.music.player.ui.pages.library.DownloadsPage
-import yos.music.player.ui.pages.library.DownloadsTab
 import yos.music.player.ui.pages.library.Library
 import yos.music.player.ui.pages.library.LibrarySectionPane
 import yos.music.player.ui.pages.library.NormalMusic
@@ -186,16 +186,11 @@ internal fun SharedTransitionScope.AppNavHost(
                     initialPane = LibrarySectionPane.Downloads
                 ) else DownloadsPage(
                     navController = navController,
-                    initialTab = DownloadsTab.DOWNLOADED,
                     onBack = safeBack
                 )
             }
             composable(UI.DownloadQueue) {
-                DownloadsPage(
-                    navController = navController,
-                    initialTab = DownloadsTab.ACTIVE,
-                    onBack = safeBack
-                )
+                DownloadQueuePage(onBack = safeBack)
             }
 
             composable(UI.NormalMusic) {

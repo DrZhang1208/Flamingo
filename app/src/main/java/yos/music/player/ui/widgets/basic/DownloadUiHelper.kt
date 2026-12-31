@@ -2,9 +2,17 @@ package yos.music.player.ui.widgets.basic
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -16,9 +24,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
+import io.github.alexzhirkevich.cupertino.icons.filled.ArrowDownCircle
+import io.github.alexzhirkevich.cupertino.icons.filled.Star
 import yos.music.player.data.download.DownloadRecord
 import yos.music.player.data.download.DownloadStatus
 import yos.music.player.data.download.EnqueueOutcome
@@ -180,9 +196,105 @@ internal fun BatchDownloadConfirmDialog(
 @Composable
 fun OfflineDownloadedBadge(modifier: Modifier = Modifier) {
     Icon(
-        imageVector = Icons.Rounded.ArrowCircleDown,
+        imageVector = CupertinoIcons.Filled.ArrowDownCircle,
         contentDescription = "可离线播放",
-        tint = LocalContentColor.current.copy(alpha = 0.38f),
-        modifier = modifier.size(12.dp)
+        tint = LocalContentColor.current.copy(alpha = 0.44f),
+        modifier = modifier.size(15.dp)
     )
+}
+
+@Composable
+fun FavoriteTrackStar(
+    isFavorite: Boolean,
+    tint: Color = LocalContentColor.current.copy(alpha = 0.68f),
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier.width(14.dp), contentAlignment = Alignment.Center) {
+        if (isFavorite) {
+            Icon(
+                imageVector = CupertinoIcons.Filled.Star,
+                contentDescription = "已收藏",
+                tint = tint,
+                modifier = Modifier.size(9.dp)
+            )
+        }
+    }
+}
+
+private val AudioBarDurationsMs = intArrayOf(460, 380, 520, 420, 490)
+private val AudioBarMinFractions = floatArrayOf(0.24f, 0.34f, 0.22f, 0.30f, 0.24f)
+private val AudioBarMaxFractions = floatArrayOf(0.86f, 1.00f, 0.72f, 0.94f, 0.68f)
+
+@Composable
+fun NowPlayingAudioBars(
+    isActivelyPlaying: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val barModifier = modifier.size(width = 16.dp, height = 14.dp)
+    if (!isActivelyPlaying) {
+        Canvas(barModifier) {
+            val count = AudioBarDurationsMs.size
+            val barW = 2.dp.toPx()
+            val gap = (size.width - barW * count) / (count - 1).coerceAtLeast(1)
+            val corner = CornerRadius(barW / 2f, barW / 2f)
+            val h = size.height * 0.24f
+            val y = (size.height - h) / 2f
+            for (i in 0 until count) {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(i * (barW + gap), y),
+                    size = Size(barW, h),
+                    cornerRadius = corner
+                )
+            }
+        }
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "NowPlayingBars")
+    val bar0 by transition.animateFloat(
+        initialValue = AudioBarMinFractions[0],
+        targetValue = AudioBarMaxFractions[0],
+        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[0], easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bar0"
+    )
+    val bar1 by transition.animateFloat(
+        initialValue = AudioBarMaxFractions[1],
+        targetValue = AudioBarMinFractions[1],
+        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[1], easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bar1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = AudioBarMinFractions[2],
+        targetValue = AudioBarMaxFractions[2],
+        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[2], easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bar2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = AudioBarMaxFractions[3],
+        targetValue = AudioBarMinFractions[3],
+        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[3], easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bar3"
+    )
+    val bar4 by transition.animateFloat(
+        initialValue = AudioBarMinFractions[4],
+        targetValue = AudioBarMaxFractions[4],
+        animationSpec = infiniteRepeatable(tween(AudioBarDurationsMs[4], easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bar4"
+    )
+    Canvas(barModifier) {
+        val barW = 2.dp.toPx()
+        val gap = (size.width - barW * 5) / 4f
+        val corner = CornerRadius(barW / 2f, barW / 2f)
+        val heights = floatArrayOf(bar0, bar1, bar2, bar3, bar4)
+        for (i in 0 until 5) {
+            val h = size.height * heights[i]
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(i * (barW + gap), (size.height - h) / 2f),
+                size = Size(barW, h),
+                cornerRadius = corner
+            )
+        }
+    }
 }

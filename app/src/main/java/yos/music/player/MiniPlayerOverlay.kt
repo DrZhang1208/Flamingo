@@ -656,8 +656,8 @@ internal fun MiniPlayerOverlay(
                                                 .height(miniPlayerHeight)
                                                 .fillMaxWidth()
                                                 .padding(
-                                                    start = if (useGlassMiniPlayer) 13.dp else 10.dp,
-                                                    end = if (useGlassMiniPlayer) 14.dp else 10.dp
+                                                    start = if (useGlassMiniPlayer) rememberAdaptive(20) else 10.dp,
+                                                    end = if (useGlassMiniPlayer) rememberAdaptive(14) else 10.dp
                                                 )
                                         ) {
                                             Row(
@@ -669,7 +669,7 @@ internal fun MiniPlayerOverlay(
                                                     },
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                val thumbSize = rememberAdaptive(if (useGlassMiniPlayer) 40 else 47)
+                                                val thumbSize = rememberAdaptive(if (useGlassMiniPlayer) 37 else 47)
                                                 YosWrapper {
                                                     Spacer(
                                                         Modifier
@@ -683,7 +683,7 @@ internal fun MiniPlayerOverlay(
                                                 val artistSubtitle = currentTrack?.artistsName?.takeIf { it.isNotBlank() }
                                                 Column(
                                                     Modifier.padding(
-                                                        start = if (useGlassMiniPlayer) 11.dp else 10.dp,
+                                                        start = 10.dp,
                                                         end = 6.dp
                                                     )
                                                 ) {

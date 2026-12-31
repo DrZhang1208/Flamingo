@@ -95,6 +95,7 @@ import yos.music.liquidglass.rememberLiquidGlassBackdropState
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
+import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.LibraryIndexCache
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
@@ -106,6 +107,7 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.libraries.artistsList
 import yos.music.player.data.libraries.sortArtistTracks
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.rememberAlbumBarColors
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.library.LibraryRef
@@ -124,12 +126,15 @@ import yos.music.player.ui.pages.library.albums.loadAlbumSample
 import yos.music.player.ui.pages.library.albums.rememberAlbumCommands
 import yos.music.player.ui.rememberTransitionListState
 import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.FloatingMenuItem
 import yos.music.player.ui.widgets.basic.FloatingPopupMenu
+import yos.music.player.ui.widgets.basic.FavoriteTrackStar
 import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
@@ -409,17 +414,37 @@ fun ArtistInfo(
                                             MediaController.prepare(music, topSongs, queueIndex = index)
                                         }
                                     }
-                                    .padding(horizontal = 20.dp),
+                                    .padding(start = 6.dp, end = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ShadowImageWithCache(
-                                    dataLambda = { music.thumb },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(48.dp),
-                                    cornerRadius = 10.dp,
-                                    shadowAlpha = 0f,
-                                    imageQuality = ImageQuality.LOW
+                                FavoriteTrackStar(
+                                    isFavorite = FavPlayListLibrary.isFavorite(music),
+                                    tint = ink.copy(alpha = 0.68f)
                                 )
+                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                    ShadowImageWithCache(
+                                        dataLambda = { music.thumb },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(48.dp),
+                                        cornerRadius = 10.dp,
+                                        shadowAlpha = 0f,
+                                        imageQuality = ImageQuality.LOW
+                                    )
+                                    if (isPlaying) {
+                                        Box(
+                                            Modifier
+                                                .matchParentSize()
+                                                .clip(YosRoundedCornerShape(10.dp))
+                                                .background(Color.Black.copy(alpha = 0.42f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            NowPlayingAudioBars(
+                                                isActivelyPlaying = MediaViewModelObject.isPlaying.value,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
                                 Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
                                     Text(
                                         text = music.title ?: defaultTitle,
@@ -432,23 +457,17 @@ fun ArtistInfo(
                                         modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                                     )
                                     if (subtitle.isNotEmpty()) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (downloaded) {
-                                                OfflineDownloadedBadge()
-                                                Spacer(Modifier.width(4.dp))
-                                            }
-                                            Text(
-                                                text = subtitle,
-                                                color = ink.copy(alpha = 0.66f),
-                                                fontSize = 13.sp,
-                                                lineHeight = 18.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        Text(
+                                            text = subtitle,
+                                            color = ink.copy(alpha = 0.66f),
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
-                                if (downloaded && subtitle.isEmpty()) OfflineDownloadedBadge()
+                                if (downloaded) OfflineDownloadedBadge(Modifier.padding(start = 6.dp, end = 2.dp))
                                 SongMenuIcon(
                                     music = music,
                                     navController = navController,
@@ -644,7 +663,7 @@ private fun ArtistTopBar(
         FloatingPopupMenu(
             anchorBounds = anchor,
             items = listOf(
-                FloatingMenuItem("下载管理", Icons.Rounded.Download) { nav.toUI(UI.DownloadQueue) }
+                FloatingMenuItem("下载管理", Icons.Rounded.Download) { nav.toUI(UI.Settings.DownloadAndCache) }
             ),
             onDismissRequest = { expanded = false }
         )

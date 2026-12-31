@@ -118,6 +118,7 @@ import yos.music.player.data.libraries.matchesSong
 import yos.music.player.data.libraries.sortSongs
 import yos.music.player.data.objects.LibraryListKind
 import yos.music.player.data.objects.LibraryObject
+import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.AlbumBarColors
 import yos.music.player.rememberAlbumBarColors
 import yos.music.player.ui.LocalTransitionWork
@@ -146,8 +147,10 @@ import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.AlphabetIndexBar
+import yos.music.player.ui.widgets.basic.FavoriteTrackStar
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.LibrarySortDialog
+import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
@@ -820,17 +823,37 @@ private fun ImmersivePlaylistScreen(
                                         MediaController.prepare(music, displayedSongs, queueIndex = index)
                                     }
                                 }
-                                .padding(horizontal = 20.dp),
+                                .padding(start = 6.dp, end = 20.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ShadowImageWithCache(
-                                dataLambda = { music.thumb },
-                                contentDescription = null,
-                                modifier = Modifier.size(48.dp),
-                                cornerRadius = 10.dp,
-                                shadowAlpha = 0f,
-                                imageQuality = ImageQuality.LOW
+                            FavoriteTrackStar(
+                                isFavorite = FavPlayListLibrary.isFavorite(music),
+                                tint = ink.copy(alpha = 0.68f)
                             )
+                            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                ShadowImageWithCache(
+                                    dataLambda = { music.thumb },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(48.dp),
+                                    cornerRadius = 10.dp,
+                                    shadowAlpha = 0f,
+                                    imageQuality = ImageQuality.LOW
+                                )
+                                if (isPlaying) {
+                                    Box(
+                                        Modifier
+                                            .matchParentSize()
+                                            .clip(YosRoundedCornerShape(10.dp))
+                                            .background(Color.Black.copy(alpha = 0.42f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        NowPlayingAudioBars(
+                                            isActivelyPlaying = MediaViewModelObject.isPlaying.value,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
                             Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
                                 Text(
                                     text = music.title ?: defaultTitle,
@@ -843,23 +866,17 @@ private fun ImmersivePlaylistScreen(
                                     modifier = if (isPlaying) Modifier.graphicsLayer().basicMarquee(iterations = Int.MAX_VALUE) else Modifier
                                 )
                                 if (subtitle.isNotEmpty()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (downloaded) {
-                                            OfflineDownloadedBadge()
-                                            Spacer(Modifier.width(4.dp))
-                                        }
-                                        Text(
-                                            text = subtitle,
-                                            color = ink.copy(alpha = 0.66f),
-                                            fontSize = 13.sp,
-                                            lineHeight = 18.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = subtitle,
+                                        color = ink.copy(alpha = 0.66f),
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-                            if (downloaded && subtitle.isEmpty()) OfflineDownloadedBadge()
+                            if (downloaded) OfflineDownloadedBadge(Modifier.padding(start = 6.dp, end = 2.dp))
                             SongMenuIcon(
                                 music = music,
                                 navController = navController,

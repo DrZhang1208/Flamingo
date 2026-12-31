@@ -1,6 +1,7 @@
 package yos.music.player.ui.pages
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,6 +42,7 @@ import kotlinx.coroutines.withContext
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.data.download.OfflineDownloadManager
+import yos.music.player.data.libraries.FavPlayListLibrary
 import yos.music.player.data.libraries.ListenStatsLibrary
 import yos.music.player.data.libraries.MusicLibrary
 import yos.music.player.data.libraries.SettingsLibrary
@@ -48,10 +50,13 @@ import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.defaultTitle
+import yos.music.player.data.objects.MediaViewModelObject
 import yos.music.player.ui.pages.library.LibraryRef
 import yos.music.player.ui.pages.library.rememberLibrarySearch
 import yos.music.player.ui.theme.LocalLandscapeEndInset
+import yos.music.player.ui.widgets.basic.FavoriteTrackStar
 import yos.music.player.ui.widgets.basic.ImageQuality
+import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.OfflineDownloadedBadge
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
@@ -327,16 +332,32 @@ private fun PlayCountSongRow(
     Row(
         // SongMenuIcon applies the landscape cutout inset itself.
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
-            .padding(horizontal = 20.dp).heightIn(min = 68.dp),
+            .padding(start = 6.dp, end = 20.dp).heightIn(min = 68.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = entry.rank.toString(),
-            fontSize = if (entry.rank < 100) 16.sp else 13.sp,
-            fontWeight = if (isTopThree) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (isPlaying || isTopThree) colors.primary else colors.onSurfaceVariant,
-            maxLines = 1, modifier = Modifier.widthIn(min = 30.dp).padding(end = 6.dp)
+        FavoriteTrackStar(
+            isFavorite = FavPlayListLibrary.isFavorite(song),
+            tint = colors.primary
         )
+        Box(
+            modifier = Modifier.widthIn(min = 30.dp).padding(end = 6.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (isPlaying) {
+                NowPlayingAudioBars(
+                    isActivelyPlaying = MediaViewModelObject.isPlaying.value,
+                    color = colors.primary
+                )
+            } else {
+                Text(
+                    text = entry.rank.toString(),
+                    fontSize = if (entry.rank < 100) 16.sp else 13.sp,
+                    fontWeight = if (isTopThree) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isTopThree) colors.primary else colors.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
         ShadowImageWithCache(
             dataLambda = { song.thumb },
             contentDescription = null,
@@ -352,18 +373,12 @@ private fun PlayCountSongRow(
                 fontSize = 16.sp, lineHeight = 21.sp,
                 color = if (isPlaying) colors.primary else colors.onSurface
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isDownloaded) {
-                    OfflineDownloadedBadge()
-                    Spacer(Modifier.width(4.dp))
-                }
-                Text(
-                    text = subtitle,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontSize = 13.sp, lineHeight = 18.sp,
-                    color = colors.onSurfaceVariant
-                )
-            }
+            Text(
+                text = subtitle,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 13.sp, lineHeight = 18.sp,
+                color = colors.onSurfaceVariant
+            )
         }
         Text(
             text = stringResource(R.string.play_count_times, entry.playCount),
@@ -371,6 +386,7 @@ private fun PlayCountSongRow(
             color = if (entry.playCount > 0) colors.onSurface else colors.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 90.dp)
         )
+        if (isDownloaded) OfflineDownloadedBadge(Modifier.padding(start = 6.dp, end = 2.dp))
         SongMenuIcon(song, navController)
     }
 }

@@ -107,22 +107,10 @@ internal fun AlbumScreen(
     val glass = mode.isLiquidGlass
     val effects = mode != LiquidGlassRenderMode.OFF
     val blur = AlbumBlurSupported && effects
-    val extend = effects && (AlbumBlurSupported || sample?.legacy != null)
-    if (!wide && statusInset > 0.dp && sample != null) {
-        val middle = with(density) { statusInset.toPx() / 2f }
-        val limit = with(density) { AlbumCoverLimit.toPx() }
-        LaunchedEffect(state, barColors, sample, limit, middle, darkSurface, extend) {
-            try {
-                snapshotFlow {
-                    val height = minOf(state.layoutInfo.viewportSize.width.toFloat(), limit)
-                    if (height <= 0 || state.firstVisibleItemIndex != 0) null
-                    else sample.iconBand((state.firstVisibleItemScrollOffset + middle) / height, extend)
-                }.collect { band ->
-                    barColors.darkStatusIcons = band?.let { sample.darkIcons(it, barColors.darkStatusIcons) } ?: !darkSurface
-                }
-            } finally {
-                barColors.darkStatusIcons = null
-            }
+    if (statusInset > 0.dp) {
+        DisposableEffect(barColors, darkSurface) {
+            barColors.darkStatusIcons = !darkSurface
+            onDispose { barColors.darkStatusIcons = null }
         }
     }
     val topHeight = statusInset + 68.dp
@@ -140,25 +128,17 @@ internal fun AlbumScreen(
                     else Modifier
                 ).background(surface)
             ) {
-                if (!wide) {
-                    val coverModifier = if (effects && !AlbumBlurSupported) {
-                        Modifier.legacyAlbumBlur(sample?.legacy, {
-                            if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset else Int.MAX_VALUE
-                        }, topHeight)
-                    } else Modifier
-                    AlbumBackdrop(state, cover, surface, sample, extend, coverModifier)
-                }
                 LazyColumn(
                     state = state,
                     modifier = Modifier.fillMaxSize().overScrollVertical(controller = overscroll),
                     flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { state },
                     contentPadding = PaddingValues(bottom = bottom + if (wide) 88.dp else 152.dp)
                 ) {
-                    item("albumHero") { AlbumHero(albumName, songs.first(), cover, year) }
+                    item("albumHero") { AlbumHero(albumName, songs.first(), cover, year, sample, statusInset) }
                     item("albumActions") {
                         AlbumActions(
                             commands, ink, surface,
-                            Modifier.padding(top = maxOf(16.dp, statusInset), bottom = 24.dp)
+                            Modifier.padding(top = 18.dp, bottom = 22.dp)
                         )
                     }
                     content(highlight)
@@ -228,7 +208,7 @@ private fun AlbumTopBar(
             if (!artist.isNullOrBlank()) add(FloatingMenuItem("前往艺人", Icons.Rounded.Person) {
                 onOpenArtist(artist)
             })
-            add(FloatingMenuItem("下载管理", Icons.Rounded.Download) { nav.toUI(UI.DownloadQueue) })
+            add(FloatingMenuItem("下载管理", Icons.Rounded.Download) { nav.toUI(UI.Settings.DownloadAndCache) })
         }, onDismissRequest = { expanded = false })
     }
 }

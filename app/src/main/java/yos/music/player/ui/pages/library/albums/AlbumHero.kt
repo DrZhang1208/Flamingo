@@ -6,12 +6,14 @@ import android.graphics.PorterDuff
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.LocalContentColor
@@ -28,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,6 +47,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -55,9 +60,10 @@ import yos.music.player.R
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.defaultArtistsName
 import yos.music.player.data.libraries.displayArtists
+import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isLandscape
-import yos.music.player.ui.widgets.basic.ImageQuality
-import yos.music.player.ui.widgets.basic.ShadowImage
+import yos.music.player.ui.widgets.effects.ShadowType
+import yos.music.player.ui.widgets.effects.dropShadow
 import yos.music.player.ui.widgets.nowPlayingArtworkRequest
 import yos.music.player.ui.widgets.nowPlayingArtworkWidth
 
@@ -94,7 +100,9 @@ internal fun AlbumHero(
     albumName: String,
     firstTrack: YosMediaItem,
     cover: Uri?,
-    year: Int?
+    year: Int?,
+    sample: AlbumSample?,
+    statusInset: Dp
 ) {
     val ink = LocalContentColor.current
     val artist = remember(firstTrack.albumArtists, firstTrack.artists) {
@@ -110,36 +118,72 @@ internal fun AlbumHero(
             .joinToString(" · ")
     }
     val landscape = isLandscape()
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (landscape) {
-            // Leave room for title, actions and mini player on a landscape phone.
-            val available = (LocalConfiguration.current.screenHeightDp - 276).coerceAtLeast(88).dp
-            ShadowImage(
-                dataLambda = { cover }, contentDescription = null,
-                modifier = Modifier.padding(top = 18.dp).widthIn(max = minOf(382.dp, available / 0.55f)).fillMaxWidth(0.55f),
-                cornerRadius = 8.dp, imageQuality = ImageQuality.RAW
-            )
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val coverSize = if (landscape) {
+            val available = (screenHeightDp - 276).coerceAtLeast(88).dp
+            minOf(maxWidth * 0.52f, available, 240.dp)
         } else {
-            Spacer(Modifier.albumCoverSize())
+            minOf(maxWidth * 0.66f, 288.dp)
         }
-        Text(
-            text = albumName, color = ink, fontSize = 21.sp, lineHeight = 27.sp,
-            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp, start = 20.dp, end = 20.dp)
-        )
-        Text(
-            text = artist, color = ink, fontSize = 17.sp, lineHeight = 23.sp,
-            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 3.dp, start = 20.dp, end = 20.dp)
-        )
-        if (caption.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.height(statusInset + if (landscape) 18.dp else 72.dp))
+            AlbumArtworkCard(cover, sample, coverSize)
             Text(
-                text = caption, color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 17.sp,
-                fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
+                text = albumName, color = ink, fontSize = 22.sp, lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 18.dp, start = 20.dp, end = 20.dp)
             )
+            Text(
+                text = artist, color = ink.copy(alpha = 0.88f), fontSize = 17.sp, lineHeight = 23.sp,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp, start = 20.dp, end = 20.dp)
+            )
+            if (caption.isNotEmpty()) {
+                Text(
+                    text = caption, color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, start = 18.dp, end = 18.dp)
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun AlbumArtworkCard(cover: Uri?, sample: AlbumSample?, size: Dp) {
+    val context = LocalContext.current
+    val shape = remember { YosRoundedCornerShape(14.dp) }
+    val request = remember(context, cover) {
+        nowPlayingArtworkRequest(context, cover, nowPlayingArtworkWidth(context))
+    }
+    val preview = remember(sample) {
+        sample?.preview?.get()?.takeUnless { it.isRecycled }?.let { BitmapPainter(it.asImageBitmap()) }
+    } ?: painterResource(R.drawable.placeholder_music_default_artwork)
+    AsyncImage(
+        model = request,
+        placeholder = preview,
+        error = preview,
+        fallback = preview,
+        contentScale = ContentScale.Crop,
+        contentDescription = null,
+        modifier = Modifier
+            .size(size)
+            .dropShadow(shape, 0.22f, ShadowType.Large, false)
+            .graphicsLayer {
+                clip = true
+                this.shape = shape
+            }
+            .drawWithCache {
+                val outline = shape.createOutline(this.size, layoutDirection, this)
+                val border = Color.White.copy(alpha = 0.10f)
+                val stroke = Stroke(width = 0.75.dp.toPx())
+                onDrawWithContent {
+                    drawContent()
+                    drawOutline(outline = outline, color = border, style = stroke)
+                }
+            }
+    )
 }
 
 internal fun Modifier.albumCoverSize(extra: Float = 0f): Modifier = fillMaxWidth().layout { measurable, constraints ->
