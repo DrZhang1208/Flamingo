@@ -137,6 +137,8 @@
     <string name="settings_performance_ui_tab_transition_desc">Choose between crossfade and horizontal slide when switching main bottom tabs.</string>
     <string name="settings_performance_ui_tab_transition_fade">Fade</string>
     <string name="settings_performance_ui_tab_transition_slide">Slide</string>
+    <string name="settings_performance_ui_tab_collapse_on_scroll">Auto-collapse Tab Bar</string>
+    <string name="settings_performance_ui_tab_collapse_on_scroll_desc">Swipe up to collapse the tab bar and down to expand it. Turn this off to keep the bar expanded while scrolling.</string>
     <string name="settings_performance_lyric_style_font_weight_desc">The application needs to be restarted for the settings to take effect.</string>
     <string name="playlist_shuffle_desc">Currently in shuffle play mode.</string>
     <string name="playlist_wander_title">Wander Mode</string>

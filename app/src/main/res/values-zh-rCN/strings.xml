@@ -133,6 +133,8 @@
     <string name="settings_performance_ui_tab_transition_desc">设置切换主页、歌单、资料库与「我的」标签页时的过渡动画样式。</string>
     <string name="settings_performance_ui_tab_transition_fade">渐变</string>
     <string name="settings_performance_ui_tab_transition_slide">平移</string>
+    <string name="settings_performance_ui_tab_collapse_on_scroll">滑动时自动收起底栏</string>
+    <string name="settings_performance_ui_tab_collapse_on_scroll_desc">上滑时收起底栏，下滑时展开。关闭后，滑动列表时底栏保持展开。</string>
     <string name="settings_performance_lyric_style_font_weight_desc">设置后需要重启应用生效。</string>
     <string name="playlist_shuffle_desc">当前正处于随机播放模式。</string>
     <string name="playlist_wander_title">漫游模式</string>

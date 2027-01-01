@@ -53,6 +53,7 @@ object SettingsLibrary {
             NowplayingBackgroundEffect
             liquidGlassRenderMode
             TabTransitionStyle
+            CollapseTabBarOnScroll
             LyricsHideControls
             NotificationEnableIcon
             NotificationSmallerIcon
@@ -409,6 +410,13 @@ object SettingsLibrary {
     fun setTabTransitionMode(mode: TabTransitionMode) {
         TabTransitionStyle = mode.key
     }
+
+    var CollapseTabBarOnScroll by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_collapse_tab_bar_on_scroll",
+        initialValue = true,
+        async = false
+    )
 
     /**
      * 歌词页自动隐藏控制按钮

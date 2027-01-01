@@ -108,6 +108,20 @@ fun UserInterfaceSetting(navController: NavController, onBack: (() -> Unit)? = n
                     GroupSpacerMedium()
                 }
 
+                item("ui_tab_collapse_on_scroll") {
+                    RoundColumn {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_performance_ui_tab_collapse_on_scroll),
+                            onClick = {
+                                SettingsLibrary.CollapseTabBarOnScroll = !SettingsLibrary.CollapseTabBarOnScroll
+                            },
+                            checkedLambda = { SettingsLibrary.CollapseTabBarOnScroll }
+                        )
+                    }
+                    ListHint(content = stringResource(R.string.settings_performance_ui_tab_collapse_on_scroll_desc))
+                    GroupSpacerMedium()
+                }
+
                 item("ui_screen_corner") {
                     RoundColumn {
                         LabelItem(

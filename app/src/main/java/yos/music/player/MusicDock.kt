@@ -46,6 +46,7 @@ import yos.music.liquidglass.LiquidGlassShadow
 import yos.music.liquidglass.LiquidGlassStyle
 import yos.music.liquidglass.LocalLiquidGlassConfig
 import yos.music.liquidglass.SmoothPillShape
+import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.UI
 import yos.music.player.ui.pages.MainTabState
 import yos.music.player.ui.pages.library.albums.albumHighlight
@@ -54,6 +55,7 @@ import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.widgets.basic.LiquidGlassBottomDock
 import yos.music.player.ui.widgets.basic.NavItem
 import yos.music.player.ui.theme.rememberAdaptive
+import kotlin.math.abs
 
 // The parent scales the whole player around its bottom edge. Use its *visible*
 // height for both side buttons and for reserving space inside the player.
@@ -65,28 +67,61 @@ internal fun dockEase(value: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-internal class DockTravel(private val density: Float, private val onFold: (Boolean) -> Unit) : NestedScrollConnection {
+internal class DockTravel(
+    private val density: Float,
+    private val enabled: Boolean = true,
+    private val onFold: (Boolean) -> Unit
+) : NestedScrollConnection {
     private var distance = 0f
+    private var flingY = 0f
+    private var receivedFlingDelta = false
 
     fun reset() {
         distance = 0f
+        flingY = 0f
+        receivedFlingDelta = false
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        reset()
+        if (!enabled || abs(available.y) <= abs(available.x)) {
+            reset()
+        } else {
+            flingY = available.y
+            receivedFlingDelta = false
+        }
         return Velocity.Zero
     }
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        // Observe actual list movement. Ignore horizontal carousels, IME resizes and overscroll.
-        val dy = -consumed.y / density
-        if (dy == 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+        if (!enabled || consumed.y == 0f) return Offset.Zero
+        if (source == NestedScrollSource.UserInput) {
+            if (flingY != 0f) reset() // A new drag interrupted the previous fling.
+        } else {
+            // Only count inertia from this vertical gesture, never a programmatic scroll or rebound.
+            if (consumed.y * flingY <= 0f) return Offset.Zero
+            receivedFlingDelta = true
+        }
+        record(-consumed.y / density)
+        return Offset.Zero
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        if (flingY == 0f) return Velocity.Zero
+        // Detached flings use dispatchRawDelta and report no nested scroll frames.
+        // Project only the first 60 ms of velocity the list actually accepted.
+        if (!receivedFlingDelta && consumed.y * flingY > 0f) {
+            record(-consumed.y / density * 0.06f)
+        }
+        reset()
+        return Velocity.Zero
+    }
+
+    private fun record(dy: Float) {
         if (distance * dy < 0) distance = 0f
         val previous = distance
         distance += dy
         if (previous < 32 && distance >= 32) onFold(true)
         if (previous > -18 && distance <= -18) onFold(false)
-        return Offset.Zero
     }
 }
 
@@ -123,11 +158,12 @@ internal class MusicDock(
 @Composable
 internal fun rememberMusicDock(route: State<String>, tabs: MainTabState, landscape: Boolean): MusicDock {
     val density = LocalDensity.current
-    val canFold = !landscape && LocalConfiguration.current.screenWidthDp >= 320
+    val autoCollapse = SettingsLibrary.CollapseTabBarOnScroll
+    val canFold = autoCollapse && !landscape && LocalConfiguration.current.screenWidthDp >= 320
     val searching by remember(route) { derivedStateOf { route.value == UI.Search } }
-    var folded by rememberSaveable { mutableStateOf(false) }
+    var folded by rememberSaveable(autoCollapse) { mutableStateOf(false) }
     val travel = remember(density, searching, canFold) {
-        DockTravel(density.density) { if (!searching && canFold) folded = it }
+        DockTravel(density.density, enabled = canFold && !searching) { folded = it }
     }
     // The folded state belongs to the app. Only a partial gesture belongs to the page.
     LaunchedEffect(travel, route, tabs) {
@@ -149,7 +185,10 @@ internal fun rememberMusicDock(route: State<String>, tabs: MainTabState, landsca
         }
     }
     return remember(searching, travel, lift) {
-        MusicDock(searching, inline, search, travel, lift) { folded = false }
+        MusicDock(searching, inline, search, travel, lift) {
+            travel.reset()
+            folded = false
+        }
     }
 }
 

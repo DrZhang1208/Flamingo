@@ -108,6 +108,8 @@
     <string name="settings_performance_ui_tab_transition_desc">ホーム・プレイリスト・ライブラリ・マイページのタブ切替時のアニメーションを設定します。</string>
     <string name="settings_performance_ui_tab_transition_fade">フェード</string>
     <string name="settings_performance_ui_tab_transition_slide">スライド</string>
+    <string name="settings_performance_ui_tab_collapse_on_scroll">スクロール時にタブバーを折りたたむ</string>
+    <string name="settings_performance_ui_tab_collapse_on_scroll_desc">上にスワイプするとタブバーが折りたたまれ、下にスワイプすると展開されます。オフにするとスクロール中も展開したままになります。</string>
     <string name="settings_performance_lyric_style_font_weight_desc">設定後、アプリを再起動する必要があります。</string>
     <string name="playlist_shuffle_desc">現在シャッフル再生モードです。</string>
     <string name="playlist_wander_title">ワンダーモード</string>
