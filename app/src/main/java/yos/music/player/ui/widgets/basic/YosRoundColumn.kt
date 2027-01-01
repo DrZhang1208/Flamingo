@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -17,12 +16,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
+import yos.music.player.ui.theme.YosRoundedCornerShape
 
 private val defaultCorner = 16.dp
 private val defaultPadding = 20.dp
-private val DefaultRoundColumnShape = RoundedCornerShape(defaultCorner)
-private val FirstRowShape = RoundedCornerShape(topStart = defaultCorner, topEnd = defaultCorner)
-private val LastRowShape = RoundedCornerShape(bottomStart = defaultCorner, bottomEnd = defaultCorner)
+private val DefaultRoundColumnShape = YosRoundedCornerShape(defaultCorner)
+private val FirstRowShape = YosRoundedCornerShape(topStart = defaultCorner, topEnd = defaultCorner)
+private val LastRowShape = YosRoundedCornerShape(bottomStart = defaultCorner, bottomEnd = defaultCorner)
 
 @Composable
 fun RoundColumn(

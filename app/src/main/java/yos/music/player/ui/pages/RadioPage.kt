@@ -1,6 +1,5 @@
 package yos.music.player.ui.pages
 
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -36,18 +35,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -80,65 +87,297 @@ import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.Title
+import kotlin.math.min
 
 private val FeaturedStationCardShape = YosRoundedCornerShape(22.dp)
-private val FeaturedCoverShape = YosRoundedCornerShape(14.dp)
+private val FeaturedCoverShape = YosRoundedCornerShape(16.dp)
 private val RadioTileShape = YosRoundedCornerShape(18.dp)
 
-private val WanderGradient = Brush.linearGradient(
-    colors = listOf(Color(0xFF424A63), Color(0xFF1F2536)),
-    start = Offset.Zero,
-    end = Offset.Infinite
+private enum class FeaturedArtworkKind { WANDER, FAVORITES }
+
+private data class MeshPalette(
+    val baseTop: Color,
+    val baseBottom: Color,
+    val orbTopRight: Color,
+    val orbBottomLeft: Color,
+    val accentOrb: Color = Color.Transparent
 )
-private val FavoritesGradient = Brush.linearGradient(
-    colors = listOf(Color(0xFF1E4C61), Color(0xFF0E2636)),
-    start = Offset.Zero,
-    end = Offset.Infinite
+
+private val WanderCardPalette = MeshPalette(
+    baseTop = Color(0xFF262447),
+    baseBottom = Color(0xFF14182D),
+    orbTopRight = Color(0xFF6B3AA8).copy(alpha = 0.55f),
+    orbBottomLeft = Color(0xFF244D85).copy(alpha = 0.42f),
+    accentOrb = Color(0xFFDB2777).copy(alpha = 0.22f)
 )
-private val FavoritesStarArtBrush = Brush.linearGradient(
-    colors = listOf(Color(0xFFFF2D55), Color(0xFFFF6482)),
-    start = Offset.Zero,
-    end = Offset.Infinite
+private val FavoritesCardPalette = MeshPalette(
+    baseTop = Color(0xFF46192C),
+    baseBottom = Color(0xFF1D1018),
+    orbTopRight = Color(0xFFBE2F56).copy(alpha = 0.55f),
+    orbBottomLeft = Color(0xFF7C1F43).copy(alpha = 0.40f),
+    accentOrb = Color(0xFFFF6B6B).copy(alpha = 0.20f)
 )
+
+private val WanderArtPalette = MeshPalette(
+    baseTop = Color(0xFFFF2D55),
+    baseBottom = Color(0xFF3B44F6),
+    orbTopRight = Color(0xFFE879F9).copy(alpha = 0.78f),
+    orbBottomLeft = Color(0xFF38BDF8).copy(alpha = 0.70f),
+    accentOrb = Color(0xFFFF6B8B).copy(alpha = 0.65f)
+)
+private val FavoritesArtPalette = MeshPalette(
+    baseTop = Color(0xFFFA233B),
+    baseBottom = Color(0xFF9D174D),
+    orbTopRight = Color(0xFFFF8A65).copy(alpha = 0.80f),
+    orbBottomLeft = Color(0xFFEC4899).copy(alpha = 0.70f),
+    accentOrb = Color(0xFFFDA4AF).copy(alpha = 0.52f)
+)
+
 private val ArtistBottomScrim = Brush.verticalGradient(
     0.32f to Color.Transparent,
     0.72f to Color.Black.copy(alpha = 0.54f),
     1f to Color.Black.copy(alpha = 0.80f)
 )
-private val GenreBrushes: List<Brush> = listOf(
-    listOf(Color(0xFFE03E52), Color(0xFF8E1B3A)),
-    listOf(Color(0xFF2E6CE6), Color(0xFF172F6E)),
-    listOf(Color(0xFF7B42F6), Color(0xFF391D7A)),
-    listOf(Color(0xFF0D9488), Color(0xFF0B3B3E)),
-    listOf(Color(0xFFD97706), Color(0xFF78350F)),
-    listOf(Color(0xFFDB2777), Color(0xFF701A4B))
-).map { colors ->
-    Brush.linearGradient(colors = colors, start = Offset.Zero, end = Offset.Infinite)
-}
-private val DecadeBrushes: List<Brush> = listOf(
-    listOf(Color(0xFF27334A), Color(0xFF131926)),
-    listOf(Color(0xFF3D2B4C), Color(0xFF1D1326)),
-    listOf(Color(0xFF1F3E42), Color(0xFF102022)),
-    listOf(Color(0xFF4A3128), Color(0xFF241712))
-).map { colors ->
-    Brush.linearGradient(colors = colors, start = Offset.Zero, end = Offset.Infinite)
-}
 
-private fun Modifier.smoothBrushBackground(shape: Shape, brush: Brush): Modifier =
-    drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        onDrawBehind {
-            drawOutline(outline = outline, brush = brush)
+private val GenrePalettes: List<MeshPalette> = listOf(
+    MeshPalette(
+        baseTop = Color(0xFFE63757),
+        baseBottom = Color(0xFF8B163B),
+        orbTopRight = Color(0xFFFF85A1).copy(alpha = 0.68f),
+        orbBottomLeft = Color(0xFF5D1132).copy(alpha = 0.55f),
+        accentOrb = Color(0xFFFF6B4A).copy(alpha = 0.36f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF2B6DF5),
+        baseBottom = Color(0xFF152A6E),
+        orbTopRight = Color(0xFF56CCF2).copy(alpha = 0.62f),
+        orbBottomLeft = Color(0xFF1E3A8A).copy(alpha = 0.55f),
+        accentOrb = Color(0xFF818CF8).copy(alpha = 0.42f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF8247F5),
+        baseBottom = Color(0xFF361A78),
+        orbTopRight = Color(0xFFE879F9).copy(alpha = 0.58f),
+        orbBottomLeft = Color(0xFF4C1D95).copy(alpha = 0.52f),
+        accentOrb = Color(0xFF60A5FA).copy(alpha = 0.34f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF0E9E8E),
+        baseBottom = Color(0xFF093A40),
+        orbTopRight = Color(0xFF5EEAD4).copy(alpha = 0.56f),
+        orbBottomLeft = Color(0xFF0E7490).copy(alpha = 0.52f),
+        accentOrb = Color(0xFF34D399).copy(alpha = 0.30f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFFEA7A17),
+        baseBottom = Color(0xFF7D2E0C),
+        orbTopRight = Color(0xFFFCD34D).copy(alpha = 0.58f),
+        orbBottomLeft = Color(0xFFB91C1C).copy(alpha = 0.42f),
+        accentOrb = Color(0xFFFB7185).copy(alpha = 0.34f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFFD9267B),
+        baseBottom = Color(0xFF651348),
+        orbTopRight = Color(0xFFF472B6).copy(alpha = 0.64f),
+        orbBottomLeft = Color(0xFF581C87).copy(alpha = 0.50f),
+        accentOrb = Color(0xFFFB923C).copy(alpha = 0.32f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF4353E8),
+        baseBottom = Color(0xFF1A2060),
+        orbTopRight = Color(0xFF22D3EE).copy(alpha = 0.54f),
+        orbBottomLeft = Color(0xFF4F46E5).copy(alpha = 0.50f),
+        accentOrb = Color(0xFFA78BFA).copy(alpha = 0.40f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFFC8284B),
+        baseBottom = Color(0xFF58132B),
+        orbTopRight = Color(0xFFFB7185).copy(alpha = 0.60f),
+        orbBottomLeft = Color(0xFF6B21A8).copy(alpha = 0.45f),
+        accentOrb = Color(0xFFF59E0B).copy(alpha = 0.28f)
+    )
+)
+
+private val DecadePalettes: List<MeshPalette> = listOf(
+    MeshPalette(
+        baseTop = Color(0xFF27344E),
+        baseBottom = Color(0xFF121826),
+        orbTopRight = Color(0xFF3B82F6).copy(alpha = 0.36f),
+        orbBottomLeft = Color(0xFF1E293B).copy(alpha = 0.50f),
+        accentOrb = Color(0xFF38BDF8).copy(alpha = 0.18f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF3E2B52),
+        baseBottom = Color(0xFF1B1226),
+        orbTopRight = Color(0xFFA855F7).copy(alpha = 0.34f),
+        orbBottomLeft = Color(0xFF312E81).copy(alpha = 0.40f),
+        accentOrb = Color(0xFFEC4899).copy(alpha = 0.20f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF1E4046),
+        baseBottom = Color(0xFF0E1F22),
+        orbTopRight = Color(0xFF14B8A6).copy(alpha = 0.34f),
+        orbBottomLeft = Color(0xFF0F766E).copy(alpha = 0.30f),
+        accentOrb = Color(0xFF2DD4BF).copy(alpha = 0.16f)
+    ),
+    MeshPalette(
+        baseTop = Color(0xFF4D3226),
+        baseBottom = Color(0xFF221510),
+        orbTopRight = Color(0xFFF59E0B).copy(alpha = 0.32f),
+        orbBottomLeft = Color(0xFF7C2D12).copy(alpha = 0.38f),
+        accentOrb = Color(0xFFFB923C).copy(alpha = 0.18f)
+    )
+)
+
+private fun Modifier.meshGradientBackground(
+    shape: Shape,
+    palette: MeshPalette,
+    subtleRim: Boolean = true
+): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val outlinePath = (outline as? Outline.Generic)?.path
+    val base = Brush.linearGradient(
+        colors = listOf(palette.baseTop, palette.baseBottom),
+        start = Offset(0f, 0f),
+        end = Offset(w, h)
+    )
+    val orb1 = Brush.radialGradient(
+        colors = listOf(palette.orbTopRight, Color.Transparent),
+        center = Offset(w * 0.86f, h * 0.18f),
+        radius = min(w, h) * 0.92f
+    )
+    val orb2 = Brush.radialGradient(
+        colors = listOf(palette.orbBottomLeft, Color.Transparent),
+        center = Offset(w * 0.16f, h * 0.92f),
+        radius = min(w, h) * 0.88f
+    )
+    val orb3 = if (palette.accentOrb.alpha > 0f) {
+        Brush.radialGradient(
+            colors = listOf(palette.accentOrb, Color.Transparent),
+            center = Offset(w * 0.56f, h * 0.62f),
+            radius = min(w, h) * 0.72f
+        )
+    } else null
+    val rimStroke = if (subtleRim) Stroke(width = 1.dp.toPx()) else null
+    val rimBrush = if (subtleRim) {
+        Brush.verticalGradient(
+            colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f)),
+            startY = 0f,
+            endY = h
+        )
+    } else null
+
+    onDrawBehind {
+        if (outlinePath != null) {
+            clipPath(outlinePath) {
+                drawRect(base)
+                drawRect(orb1)
+                drawRect(orb2)
+                if (orb3 != null) drawRect(orb3)
+                if (rimBrush != null && rimStroke != null) {
+                    drawPath(outlinePath, brush = rimBrush, style = rimStroke)
+                }
+            }
+        } else {
+            drawOutline(outline = outline, brush = base)
+            drawOutline(outline = outline, brush = orb1)
+            drawOutline(outline = outline, brush = orb2)
+            if (orb3 != null) drawOutline(outline = outline, brush = orb3)
+            if (rimBrush != null && rimStroke != null) {
+                drawOutline(outline = outline, brush = rimBrush, style = rimStroke)
+            }
         }
     }
+}
 
-private fun Modifier.smoothColorBackground(shape: Shape, color: Color): Modifier =
-    drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        onDrawBehind {
-            drawOutline(outline = outline, color = color)
+private fun Modifier.genreGraphicOverlay(shape: Shape, motifIndex: Int): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    val outlinePath = (shape.createOutline(size, layoutDirection, this) as? Outline.Generic)?.path
+    val motif = ((motifIndex % 4) + 4) % 4
+    when (motif) {
+        0 -> {
+            val center = Offset(w * 0.84f, h * 0.22f)
+            val r1 = w * 0.16f
+            val r2 = w * 0.28f
+            val r3 = w * 0.41f
+            val strokeThin = Stroke(width = 2.dp.toPx())
+            val strokeMid = Stroke(width = 3.dp.toPx())
+            onDrawBehind {
+                val drawMotif = {
+                    drawCircle(Color.White.copy(alpha = 0.18f), radius = w * 0.06f, center = center)
+                    drawCircle(Color.White.copy(alpha = 0.16f), radius = r1, center = center, style = strokeMid)
+                    drawCircle(Color.White.copy(alpha = 0.12f), radius = r2, center = center, style = strokeThin)
+                    drawCircle(Color.White.copy(alpha = 0.08f), radius = r3, center = center, style = strokeThin)
+                }
+                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
+            }
+        }
+        1 -> {
+            val barW = 7.dp.toPx()
+            val gap = 5.dp.toPx()
+            val startX = w - 16.dp.toPx() - (5 * barW + 4 * gap)
+            val heights = floatArrayOf(0.20f, 0.34f, 0.46f, 0.28f, 0.18f)
+            val alphas = floatArrayOf(0.12f, 0.18f, 0.22f, 0.16f, 0.12f)
+            val baseline = h * 0.56f
+            val cr = CornerRadius(barW * 0.5f)
+            onDrawBehind {
+                val drawMotif = {
+                    for (i in heights.indices) {
+                        val bh = h * heights[i]
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = alphas[i]),
+                            topLeft = Offset(startX + i * (barW + gap), baseline - bh),
+                            size = Size(barW, bh),
+                            cornerRadius = cr
+                        )
+                    }
+                }
+                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
+            }
+        }
+        2 -> {
+            val center = Offset(w * 0.88f, h * 0.20f)
+            val stroke1 = Stroke(width = 12.dp.toPx())
+            val stroke2 = Stroke(width = 4.dp.toPx())
+            val stroke3 = Stroke(width = 2.dp.toPx())
+            onDrawBehind {
+                val drawMotif = {
+                    drawCircle(Color.White.copy(alpha = 0.11f), radius = w * 0.22f, center = center, style = stroke1)
+                    drawCircle(Color.White.copy(alpha = 0.16f), radius = w * 0.35f, center = center, style = stroke2)
+                    drawCircle(Color.White.copy(alpha = 0.10f), radius = w * 0.46f, center = center, style = stroke3)
+                }
+                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
+            }
+        }
+        else -> {
+            val stroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+            val paths = List(3) { i ->
+                val yBase = h * (0.20f + i * 0.11f)
+                val amp = h * (0.09f - i * 0.015f)
+                Path().apply {
+                    moveTo(w * 0.28f, yBase)
+                    cubicTo(
+                        w * 0.48f, yBase - amp * 1.4f,
+                        w * 0.66f, yBase + amp * 1.5f,
+                        w * 1.04f, yBase - amp * 0.6f
+                    )
+                }
+            }
+            val alphas = floatArrayOf(0.20f, 0.15f, 0.10f)
+            onDrawBehind {
+                val drawMotif = {
+                    for (i in paths.indices) {
+                        drawPath(paths[i], color = Color.White.copy(alpha = alphas[i]), style = stroke)
+                    }
+                }
+                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
+            }
         }
     }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -231,9 +470,8 @@ fun RadioPage(navController: NavController) {
                             FeaturedStationCard(
                                 title = wanderStation.title,
                                 subtitle = wanderStation.subtitle,
-                                cover = resolvedCatalog?.wanderCover,
-                                isFavoriteStyle = false,
-                                background = WanderGradient,
+                                artworkKind = FeaturedArtworkKind.WANDER,
+                                cardPalette = WanderCardPalette,
                                 isActive = activeStation?.id == wanderStation.id,
                                 isPlaying = activeStation?.id == wanderStation.id && isActivelyPlaying,
                                 modifier = Modifier.weight(1f),
@@ -242,9 +480,8 @@ fun RadioPage(navController: NavController) {
                             FeaturedStationCard(
                                 title = favStation.title,
                                 subtitle = favSubtitle,
-                                cover = resolvedCatalog?.favoriteCover,
-                                isFavoriteStyle = resolvedCatalog?.favoriteCover == null,
-                                background = FavoritesGradient,
+                                artworkKind = FeaturedArtworkKind.FAVORITES,
+                                cardPalette = FavoritesCardPalette,
                                 isActive = activeStation?.id == favStation.id,
                                 isPlaying = activeStation?.id == favStation.id && isActivelyPlaying,
                                 modifier = Modifier.weight(1f),
@@ -264,9 +501,8 @@ fun RadioPage(navController: NavController) {
                                 FeaturedStationCard(
                                     title = wanderStation.title,
                                     subtitle = wanderStation.subtitle,
-                                    cover = resolvedCatalog?.wanderCover,
-                                    isFavoriteStyle = false,
-                                    background = WanderGradient,
+                                    artworkKind = FeaturedArtworkKind.WANDER,
+                                    cardPalette = WanderCardPalette,
                                     isActive = activeStation?.id == wanderStation.id,
                                     isPlaying = activeStation?.id == wanderStation.id && isActivelyPlaying,
                                     modifier = Modifier.width(cardWidth),
@@ -277,9 +513,8 @@ fun RadioPage(navController: NavController) {
                                 FeaturedStationCard(
                                     title = favStation.title,
                                     subtitle = favSubtitle,
-                                    cover = resolvedCatalog?.favoriteCover,
-                                    isFavoriteStyle = resolvedCatalog?.favoriteCover == null,
-                                    background = FavoritesGradient,
+                                    artworkKind = FeaturedArtworkKind.FAVORITES,
+                                    cardPalette = FavoritesCardPalette,
                                     isActive = activeStation?.id == favStation.id,
                                     isPlaying = activeStation?.id == favStation.id && isActivelyPlaying,
                                     modifier = Modifier.width(cardWidth),
@@ -340,7 +575,8 @@ fun RadioPage(navController: NavController) {
                             val isActive = activeStation?.id == station.id
                             GenreRadioCard(
                                 entry = entry,
-                                brush = GenreBrushes[index % GenreBrushes.size],
+                                palette = GenrePalettes[index % GenrePalettes.size],
+                                motifIndex = index,
                                 isActive = isActive,
                                 isPlaying = isActive && isActivelyPlaying,
                                 onClick = { triggerStation(station) }
@@ -369,7 +605,7 @@ fun RadioPage(navController: NavController) {
                             val isActive = activeStation?.id == station.id
                             DecadeRadioCard(
                                 entry = entry,
-                                brush = DecadeBrushes[index % DecadeBrushes.size],
+                                palette = DecadePalettes[index % DecadePalettes.size],
                                 isActive = isActive,
                                 isPlaying = isActive && isActivelyPlaying,
                                 onClick = { triggerStation(station) }
@@ -390,9 +626,8 @@ fun RadioPage(navController: NavController) {
 private fun FeaturedStationCard(
     title: String,
     subtitle: String,
-    cover: Uri?,
-    isFavoriteStyle: Boolean,
-    background: Brush,
+    artworkKind: FeaturedArtworkKind,
+    cardPalette: MeshPalette,
     isActive: Boolean,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
@@ -402,7 +637,7 @@ private fun FeaturedStationCard(
         modifier = modifier
             .height(170.dp)
             .musicPress(onClick)
-            .smoothBrushBackground(FeaturedStationCardShape, background)
+            .meshGradientBackground(FeaturedStationCardShape, cardPalette, subtleRim = true)
             .padding(18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -462,28 +697,74 @@ private fun FeaturedStationCard(
             }
         }
 
-        if (isFavoriteStyle) {
+        FeaturedStationArtwork(kind = artworkKind)
+    }
+}
+
+@Composable
+private fun FeaturedStationArtwork(kind: FeaturedArtworkKind) {
+    val palette = if (kind == FeaturedArtworkKind.WANDER) WanderArtPalette else FavoritesArtPalette
+    Box(
+        modifier = Modifier
+            .size(134.dp)
+            .meshGradientBackground(FeaturedCoverShape, palette, subtleRim = true)
+            .drawWithCache {
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                val minDim = min(size.width, size.height)
+                val outlinePath = (FeaturedCoverShape.createOutline(size, layoutDirection, this) as? Outline.Generic)?.path
+                val glow = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.24f), Color.Transparent),
+                    center = center,
+                    radius = minDim * 0.44f
+                )
+                val stroke = Stroke(width = 1.5.dp.toPx())
+                onDrawBehind {
+                    val drawRings = {
+                        drawCircle(brush = glow, radius = minDim * 0.44f, center = center)
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.22f),
+                            radius = minDim * 0.24f,
+                            center = center,
+                            style = stroke
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.13f),
+                            radius = minDim * 0.36f,
+                            center = center,
+                            style = stroke
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.07f),
+                            radius = minDim * 0.48f,
+                            center = center,
+                            style = stroke
+                        )
+                    }
+                    if (outlinePath != null) clipPath(outlinePath) { drawRings() } else drawRings()
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (kind == FeaturedArtworkKind.WANDER) {
             Box(
                 modifier = Modifier
-                    .size(134.dp)
-                    .smoothBrushBackground(FeaturedCoverShape, FavoritesStarArtBrush),
+                    .size(64.dp)
+                    .background(Color.White.copy(alpha = 0.16f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Star,
+                    painter = painterResource(R.drawable.ic_tab_radio),
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(64.dp)
+                    modifier = Modifier.size(46.dp)
                 )
             }
         } else {
-            ShadowImageWithCache(
-                dataLambda = { cover },
+            Icon(
+                imageVector = Icons.Rounded.Star,
                 contentDescription = null,
-                modifier = Modifier.size(134.dp),
-                cornerRadius = 14.dp,
-                shadowAlpha = 0f,
-                imageQuality = ImageQuality.HIGH
+                tint = Color.White,
+                modifier = Modifier.size(58.dp)
             )
         }
     }
@@ -509,13 +790,22 @@ private fun ArtistRadioCard(
             shadowAlpha = 0f,
             imageQuality = ImageQuality.HIGH
         )
-        Spacer(Modifier.matchParentSize().smoothBrushBackground(RadioTileShape, ArtistBottomScrim))
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    val outline = RadioTileShape.createOutline(size, layoutDirection, this)
+                    onDrawBehind {
+                        drawOutline(outline = outline, brush = ArtistBottomScrim)
+                    }
+                }
+        )
         if (isActive) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(12.dp)
-                    .smoothColorBackground(SmoothPillShape, Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.45f), SmoothPillShape)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -567,7 +857,8 @@ private fun ArtistRadioCard(
 @Composable
 private fun GenreRadioCard(
     entry: RadioGenreEntry,
-    brush: Brush,
+    palette: MeshPalette,
+    motifIndex: Int,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit
@@ -576,27 +867,29 @@ private fun GenreRadioCard(
         modifier = Modifier
             .size(156.dp)
             .musicPress(onClick)
-            .smoothBrushBackground(RadioTileShape, brush)
+            .meshGradientBackground(RadioTileShape, palette, subtleRim = true)
+            .genreGraphicOverlay(RadioTileShape, motifIndex)
             .padding(14.dp)
     ) {
-        if (entry.cover != null) {
-            ShadowImageWithCache(
-                dataLambda = { entry.cover },
+        Row(
+            modifier = Modifier.align(Alignment.TopStart),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_tab_radio),
                 contentDescription = null,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(58.dp),
-                cornerRadius = 12.dp,
-                shadowAlpha = 0f,
-                imageQuality = ImageQuality.LOW
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(17.dp)
             )
+            if (isActive) {
+                Spacer(Modifier.width(6.dp))
+                NowPlayingAudioBars(
+                    isActivelyPlaying = isPlaying,
+                    color = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.size(width = 13.dp, height = 11.dp)
+                )
+            }
         }
-        Icon(
-            painter = painterResource(R.drawable.ic_tab_radio),
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.78f),
-            modifier = Modifier.align(Alignment.TopStart).size(18.dp)
-        )
         Row(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
             verticalAlignment = Alignment.Bottom
@@ -605,15 +898,16 @@ private fun GenreRadioCard(
                 Text(
                     text = entry.name,
                     color = Color.White,
-                    fontSize = 17.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    lineHeight = 23.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.3).sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (isActive) (if (isPlaying) "播放中" else "已暂停") else "${entry.count} 首歌曲",
-                    color = Color.White.copy(alpha = 0.80f),
+                    color = Color.White.copy(alpha = 0.84f),
                     fontSize = 12.sp,
                     maxLines = 1,
                     modifier = Modifier.padding(top = 2.dp)
@@ -627,37 +921,55 @@ private fun GenreRadioCard(
 @Composable
 private fun DecadeRadioCard(
     entry: RadioDecadeEntry,
-    brush: Brush,
+    palette: MeshPalette,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
+    val watermark = remember(entry.startYear) {
+        (entry.startYear % 100).toString().padStart(2, '0')
+    }
     Box(
         modifier = Modifier
             .width(156.dp)
             .height(110.dp)
             .musicPress(onClick)
-            .smoothBrushBackground(RadioTileShape, brush)
-            .padding(14.dp)
+            .clip(RadioTileShape)
+            .meshGradientBackground(RadioTileShape, palette, subtleRim = true)
     ) {
         Text(
-            text = "${entry.startYear}s",
-            color = Color.White,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.align(Alignment.TopStart)
+            text = watermark,
+            color = Color.White.copy(alpha = 0.08f),
+            fontSize = 64.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 10.dp)
         )
-        Row(
-            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp)
         ) {
             Text(
-                text = if (isActive) (if (isPlaying) "播放中" else "已暂停") else "${entry.count} 首歌曲",
-                color = Color.White.copy(alpha = 0.80f),
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
+                text = "${entry.startYear}s",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.align(Alignment.TopStart)
             )
-            RadioPlayButton(isPlaying = isPlaying, size = 32.dp)
+            Row(
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isActive) (if (isPlaying) "播放中" else "已暂停") else "${entry.count} 首歌曲",
+                    color = Color.White.copy(alpha = 0.80f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                RadioPlayButton(isPlaying = isPlaying, size = 32.dp)
+            }
         }
     }
 }
@@ -665,7 +977,7 @@ private fun DecadeRadioCard(
 @Composable
 private fun RadioPlayButton(
     isPlaying: Boolean,
-    size: androidx.compose.ui.unit.Dp
+    size: Dp
 ) {
     Box(
         modifier = Modifier

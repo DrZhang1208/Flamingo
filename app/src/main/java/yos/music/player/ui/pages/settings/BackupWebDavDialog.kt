@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -50,6 +49,7 @@ import yos.music.player.data.backup.BackupWebDavConfig
 import yos.music.player.data.backup.BackupWebDavStore
 import yos.music.player.data.backup.normalizeBackupRemotePath
 import yos.music.player.data.backup.normalizeBackupWebDavUrl
+import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.widgets.basic.DialogDismissAction
 import yos.music.player.ui.widgets.basic.DialogHeaderButton
@@ -198,7 +198,7 @@ internal fun BackupWebDavConfigDialog(
                         Modifier
                             .fillMaxWidth()
                             .padding(top = 12.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(YosRoundedCornerShape(18.dp))
                             .background(Color.White withNight Color(0xFF2C2C30))
                     ) {
                         SwitchItem(

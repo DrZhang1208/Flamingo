@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.shape.RoundedCornerShape
 import yos.music.player.ui.pages.rememberMainTabState
 import yos.music.player.ui.pages.library.albums.albumInk
 import androidx.compose.ui.graphics.Color
@@ -406,9 +405,8 @@ class MainActivity : ComponentActivity() {
                             visibleRoutes.value.size > 1
                     }
                     YosWrapper {
-                        // 使用硬件 clipRRect 快路径圆角，避免展开首帧对整屏背景跑 56 段贝塞尔路径裁剪
                         val mainCardShape = remember(screenCorner) {
-                            RoundedCornerShape(screenCorner.dp)
+                            YosRoundedCornerShape(screenCorner.dp)
                         }
                         val mainCardCornered = remember(sheetState) {
                             derivedStateOf { sheetState.thisShowCorner && !sheetState.RTCorner }

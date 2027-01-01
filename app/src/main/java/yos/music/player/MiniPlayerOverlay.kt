@@ -496,8 +496,11 @@ internal fun MiniPlayerOverlay(
                                                 scaleY = scaleNow
                                             )
                                         },
+                                        // Keep the glass layer fully opaque while NowPlaying fades in over it
+                                        // (0..0.28) so unblurred backdrop content never bleeds through, then stop
+                                        // drawing glass once NowPlaying is 100% opaque at progress >= 0.28.
                                         glassAlphaProvider = {
-                                            (1f - sheetState.progress / 0.28f).coerceIn(0f, 1f)
+                                            if (sheetState.progress < 0.28f) 1f else 0f
                                         },
                                         clipContentProvider = { sheetState.barShowCorner }
                                     )

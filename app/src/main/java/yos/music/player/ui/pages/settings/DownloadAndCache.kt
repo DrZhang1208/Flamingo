@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -101,7 +100,7 @@ import java.util.Locale
 private val StorageHeroCardShape = YosRoundedCornerShape(16.dp)
 private val StorageHeroBadgeShape = YosRoundedCornerShape(12.dp)
 private val CacheRowIconShape = YosRoundedCornerShape(9.dp)
-private val ProgressBarCapsuleShape = RoundedCornerShape(50)
+private val ProgressBarCapsuleShape = SmoothPillShape
 private val DownloadAccentColor = Color(0xFF10B981)
 private val CoverAccentColor = Color(0xFF5E5CE6)
 private val DangerAccentColor = Color(0xFFE53935)

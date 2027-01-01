@@ -189,7 +189,10 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
     val playlists = LibraryRef(PlayListLibrary.playList)
     val favorites = stringResource(R.string.page_library_playlists_fav_title)
     val needle = query.value.trim()
-    var selected by rememberSaveable { mutableStateOf<SearchSection?>(null) }
+    var selectedName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selected = remember(selectedName) {
+        selectedName?.let { name -> SearchSection.entries.firstOrNull { it.name == name } }
+    }
     var results by remember { mutableStateOf<SearchResults?>(null) }
     val state = rememberTransitionListState()
     val loadingState = rememberTransitionListState()
@@ -200,11 +203,12 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
         val session = LibrarySearch(songs.source) { song, term ->
             matchesSong(song, term) || (song.album ?: defaultAlbum).contains(term, true)
         }
-        snapshotFlow { query.value.trim() to selected }.collectLatest { (term, section) ->
+        snapshotFlow { query.value.trim() to selectedName }.collectLatest { (term, sectionName) ->
+            val section = sectionName?.let { name -> SearchSection.entries.firstOrNull { it.name == name } }
             if (term.isEmpty()) {
                 if (results != null) state.requestScrollToItem(0)
                 results = null
-                selected = null
+                selectedName = null
                 return@collectLatest
             }
             if (results != null && (results?.query != term || results?.section != section)) {
@@ -351,7 +355,7 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
                 }
             } else {
                 item("categories") {
-                    SearchFilters(selected) { selected = it }
+                    SearchFilters(selected) { selectedName = it?.name }
                 }
                 if (matches == null) {
                     item("pending") {
@@ -369,7 +373,7 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
                         found = true
                         val more = selected == null && count > PREVIEW_COUNT
                         if (selected == null) item("heading-$section") {
-                            Row(Modifier.then(if (more) Modifier.clickable { selected = section } else Modifier)
+                            Row(Modifier.then(if (more) Modifier.clickable { selectedName = section.name } else Modifier)
                                 .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(stringResource(section.label), fontWeight = FontWeight.Bold, fontSize = 21.sp)
                                 if (more) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)

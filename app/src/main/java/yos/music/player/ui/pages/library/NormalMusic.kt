@@ -240,7 +240,14 @@ fun NormalMusic(
 ) = Box(Modifier.fillMaxSize()) {
     val pageTitle = if (allSongs) stringResource(R.string.page_library_songs)
         else rememberSaveable { LibraryObject.getTargetListWithTitle().first }
-    val listKind = if (allSongs) LibraryListKind.SONGS else rememberSaveable { LibraryObject.getTargetListKind() }
+    val listKindName = if (allSongs) {
+        LibraryListKind.SONGS.name
+    } else {
+        rememberSaveable { LibraryObject.getTargetListKind().name }
+    }
+    val listKind = remember(listKindName) {
+        LibraryListKind.entries.firstOrNull { it.name == listKindName } ?: LibraryListKind.SONGS
+    }
 
     if (listKind == LibraryListKind.PLAYLIST) {
         PlaylistRoute(

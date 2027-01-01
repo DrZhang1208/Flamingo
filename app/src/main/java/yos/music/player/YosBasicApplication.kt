@@ -55,6 +55,20 @@ internal fun android.content.Context.appVersionName(): String =
         packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
     }.getOrDefault("").also { cachedAppVersionName = it }
 
+internal fun shouldDeferRuntimeInitOnCreate(nowMs: Long, lastCrashMs: Long): Boolean =
+    lastCrashMs > 0L && (nowMs - lastCrashMs) in 0L..5_000L
+
+internal fun shouldCompleteRuntimeInitOnUiStart(runtimeInitialized: Boolean): Boolean =
+    !runtimeInitialized
+
+internal fun playbackConnectRetryDelayMs(attempt: Int): Long? = when (attempt) {
+    0 -> 350L
+    1 -> 700L
+    2 -> 1_200L
+    3 -> 2_000L
+    else -> null
+}
+
 class YosBasicApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val loadingCatalog = androidx.compose.runtime.mutableStateOf(false)
@@ -81,8 +95,10 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             crashMarker.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
         }.getOrNull() ?: 0L
         // 若刚刚在 5 秒内发生过未捕获异常，此次进程拉起大概率是为了展示 CrashActivity：
-        // 消费标记并跳过自动恢复播放/远程扫描，避免启动路径的崩溃在 CrashActivity 进程里再次触发无限重启。
-        val recoveringFromCrash = nowMs - lastCrashMs in 0L..5_000L
+        // 消费标记并暂缓自动恢复播放/远程扫描，避免启动路径的崩溃在 CrashActivity 进程里再次触发无限重启；
+        // 当用户从报错页重启或重新打开 MainActivity 时，由 playerUiStarted() 幂等补齐初始化。
+        val deferredForCrash = shouldDeferRuntimeInitOnCreate(nowMs, lastCrashMs)
+        recoveringFromCrash = deferredForCrash
         if (crashMarker.isFile) {
             runCatching { crashMarker.delete() }
         }
@@ -154,41 +170,62 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
 
         // Register every element converter before starting any reader, including downloads.
         MusicLibrary.initPlaybackPersistence(this)
-        val catalogLoad = if (!recoveringFromCrash) {
-            loadingCatalog.value = true
-            appScope.launch {
-                try {
-                    MusicLibrary.preload()
-                    yos.music.player.data.libraries.PlayListLibrary.playList.size
-                    yos.music.player.data.libraries.FavPlayListLibrary.preload()
-                } finally {
-                    loadingCatalog.value = false
-                }
-                SettingsLibrary.preload()
-                yos.music.player.data.libraries.ListenStatsLibrary.preload()
-                kotlinx.coroutines.delay(800L)
-                withContext(Dispatchers.Default) {
-                    runCatching {
-                        yos.music.player.data.libraries.LibraryIndexCache.prewarmForStartup(
-                            songs = MusicLibrary.songs,
-                            songSort = SettingsLibrary.SongSort,
-                            songDesc = SettingsLibrary.EnableDescending,
-                            albumSort = SettingsLibrary.AlbumSortMode,
-                            albumDesc = SettingsLibrary.AlbumSortDescending,
-                            artistSort = SettingsLibrary.ArtistSortMode,
-                            artistDesc = SettingsLibrary.ArtistSortDescending
-                        )
-                    }
-                }
-            }
-        } else null
-        if (!recoveringFromCrash) yos.music.player.data.download.OfflineDownloadManager.init(this)
         MediaViewModelObject.isPlaying.value = false
 
         if (recoveringFromCrash) {
-            // 崩溃展示页仅需 MMKV/主题配置即可渲染，跳过自动播放恢复与远程扫描以防二次崩溃
+            // 崩溃展示页仅需 MMKV/主题配置即可渲染，暂缓自动播放恢复与远程扫描以防二次崩溃
             return
         }
+
+        ensureRuntimeInitialized()
+    }
+
+    // Main-thread only. A service can disappear while this Application survives.
+    @Volatile private var recoveringFromCrash = false
+    private var runtimeInitialized = false
+    private var startupStatus: Deferred<PlayStatus>? = null
+    private var playbackEnabled = false
+    private var connecting = false
+    private var connectRetryAttempt = 0
+    private var pendingRetryRunnable: Runnable? = null
+    private var visibleActivities = 0
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun ensureRuntimeInitialized() {
+        if (!shouldCompleteRuntimeInitOnUiStart(runtimeInitialized)) return
+        runtimeInitialized = true
+        loadingCatalog.value = true
+        val catalogLoad = appScope.launch {
+            try {
+                MusicLibrary.preload()
+                yos.music.player.data.libraries.PlayListLibrary.playList.size
+                yos.music.player.data.libraries.FavPlayListLibrary.preload()
+            } catch (e: Exception) {
+                android.util.Log.e("Flamingo", "Catalog preload failed", e)
+            } finally {
+                withContext(Dispatchers.Main.immediate) {
+                    loadingCatalog.value = false
+                }
+            }
+            SettingsLibrary.preload()
+            yos.music.player.data.libraries.ListenStatsLibrary.preload()
+            kotlinx.coroutines.delay(800L)
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    yos.music.player.data.libraries.LibraryIndexCache.prewarmForStartup(
+                        songs = MusicLibrary.songs,
+                        songSort = SettingsLibrary.SongSort,
+                        songDesc = SettingsLibrary.EnableDescending,
+                        albumSort = SettingsLibrary.AlbumSortMode,
+                        albumDesc = SettingsLibrary.AlbumSortDescending,
+                        artistSort = SettingsLibrary.ArtistSortMode,
+                        artistDesc = SettingsLibrary.ArtistSortDescending
+                    )
+                }
+            }
+        }
+        yos.music.player.data.download.OfflineDownloadManager.init(this)
+        MediaViewModelObject.isPlaying.value = false
 
         // The tiny committed preview is available before Activity's first composition.
         val cachedStatus = yos.music.player.data.playback.PlaybackStartupCache.read()
@@ -206,7 +243,8 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                 prefetchedArtwork = it
                 val width = yos.music.player.ui.widgets.nowPlayingArtworkWidth(this)
                 coil.Coil.imageLoader(this).enqueue(
-                    yos.music.player.ui.widgets.nowPlayingArtworkRequest(this, it, width))
+                    yos.music.player.ui.widgets.nowPlayingArtworkRequest(this, it, width)
+                )
             }
         }
         cachedStatus?.let(::showStartupStatus)
@@ -215,7 +253,8 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             MusicLibrary.loadPlayStatus().also { status ->
                 withContext(Dispatchers.Main) {
                     if (yos.music.player.code.MediaController.livePlayer()?.currentMediaItem == null &&
-                        (musicPlaying.value == null || musicPlaying.value === cachedStatus?.music)) {
+                        (musicPlaying.value == null || musicPlaying.value === cachedStatus?.music)
+                    ) {
                         showStartupStatus(status)
                     }
                 }
@@ -223,20 +262,15 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         }
 
         playbackEnabled = true
-        ensurePlaybackConnection()
+        ensurePlaybackConnection(resetRetries = true)
         appScope.launch { resumeRemoteScans(catalogLoad) }
     }
 
-    // Main-thread only. A service can disappear while this Application survives.
-    private var startupStatus: Deferred<PlayStatus>? = null
-    private var playbackEnabled = false
-    private var connecting = false
-    private var visibleActivities = 0
-    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-
     internal fun playerUiStarted() {
         visibleActivities++
-        ensurePlaybackConnection()
+        recoveringFromCrash = false
+        ensureRuntimeInitialized()
+        ensurePlaybackConnection(resetRetries = true)
     }
 
     internal fun playerUiStopped() {
@@ -251,13 +285,28 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         }
     }
 
-    private fun retryConnection() {
-        mainHandler.postDelayed({
-            if (visibleActivities > 0) ensurePlaybackConnection(retry = false)
-        }, 500)
+    private fun cancelPendingRetry() {
+        pendingRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRetryRunnable = null
     }
 
-    private fun ensurePlaybackConnection(retry: Boolean = true) {
+    private fun retryConnection() {
+        if (visibleActivities <= 0 || pendingRetryRunnable != null) return
+        val delayMs = playbackConnectRetryDelayMs(connectRetryAttempt) ?: return
+        connectRetryAttempt++
+        val runnable = Runnable {
+            pendingRetryRunnable = null
+            if (visibleActivities > 0) ensurePlaybackConnection(resetRetries = false)
+        }
+        pendingRetryRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun ensurePlaybackConnection(resetRetries: Boolean = false) {
+        if (resetRetries) {
+            cancelPendingRetry()
+            connectRetryAttempt = 0
+        }
         if (!playbackEnabled || connecting || mediaControl?.isConnected == true) return
         val token = SessionToken(this, ComponentName(this, YosPlaybackService::class.java))
         val pending = MediaController.Builder(this, token).setListener(controllerListener).buildAsync()
@@ -271,9 +320,11 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                 null
             }
             if (next == null) {
-                if (retry && visibleActivities > 0) retryConnection()
+                if (visibleActivities > 0) retryConnection()
                 return@addListener
             }
+            cancelPendingRetry()
+            connectRetryAttempt = 0
             mediaControl = next
             val owner = YosPlaybackService.instance ?: return@addListener
             owner.syncPlaybackUiState()
