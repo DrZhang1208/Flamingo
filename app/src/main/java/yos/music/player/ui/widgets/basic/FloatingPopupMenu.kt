@@ -3,7 +3,6 @@ package yos.music.player.ui.widgets.basic
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -63,6 +62,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -103,7 +103,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import yos.music.liquidglass.ElasticPressReleaseSpring
 import yos.music.liquidglass.ElasticPressTrackSpring
-import yos.music.liquidglass.FlClashMotionSpecs
 import yos.music.liquidglass.LiquidGlassBackdropState
 import yos.music.liquidglass.LiquidGlassFloatingCard
 import yos.music.liquidglass.LiquidGlassOverlayPortal
@@ -116,7 +115,6 @@ import yos.music.liquidglass.computeElasticEdgePull
 import yos.music.liquidglass.computeElasticHoldBoundsInRoot
 import yos.music.liquidglass.computeElasticPressTransform
 import yos.music.liquidglass.computeFloatingMenuPlacement
-import yos.music.liquidglass.computePopupMotionFrame
 import yos.music.liquidglass.computeTransformedCardBoundsInRoot
 import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.ui.TrackTransition
@@ -528,7 +526,7 @@ private class PopupElasticController {
         wakeChannel.receive()
     }
 
-    private fun wake() {
+    fun wake() {
         wakeChannel.trySend(Unit)
     }
 
@@ -595,8 +593,7 @@ fun FloatingPopupMenu(
     forceDark: Boolean? = null,
     controller: FloatingPopupMenuController? = null
 ) {
-    val systemDark = isFlamingoInDarkMode()
-    val isDark = forceDark ?: systemDark
+    val isDark = forceDark ?: isFlamingoInDarkMode()
     val primaryColor = MaterialTheme.colorScheme.primary
     val portalKey = remember { Any() }
 
@@ -646,10 +643,9 @@ private fun FloatingPopupMenuOverlayContent(
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     val currentRootItems by rememberUpdatedState(rootItems)
 
-    val progress = remember { Animatable(0f) }
-    var dismissing by remember { mutableStateOf(false) }
-    val currentDismissing by rememberUpdatedState(dismissing)
-    TrackTransition { dismissing || progress.isRunning || progress.value != 1f }
+    val motion = remember { PopupMenuMotion { currentOnDismiss() } }
+    val currentAnchor by rememberUpdatedState(anchorBounds)
+    TrackTransition { motion.dismissing || motion.progress != 1f }
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
     var hasMeasured by remember { mutableStateOf(false) }
     var containerOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -668,13 +664,13 @@ private fun FloatingPopupMenuOverlayContent(
     val elasticMaxGrowthPx = with(density) { 16.dp.toPx() }
     val scrimBaseAlpha = if (isDark) 0.16f else 0.06f
 
-    LaunchedEffect(elastic) {
+    // Drive the card, scrim, glass sampling and press feedback from one frame clock.
+    LaunchedEffect(elastic, motion) {
+        val durationScale = coroutineContext[MotionDurationScale]
         while (true) {
-            if (!elastic.hasRunningSprings) {
-                elastic.awaitWake()
-            }
+            if (!elastic.hasRunningSprings && !motion.running) elastic.awaitWake()
             var lastNanos = 0L
-            while (elastic.hasRunningSprings) {
+            while (elastic.hasRunningSprings || motion.running) {
                 withFrameNanos { frameNanos ->
                     val dt = if (lastNanos == 0L) {
                         1f / 120f
@@ -682,7 +678,10 @@ private fun FloatingPopupMenuOverlayContent(
                         ((frameNanos - lastNanos) * 1e-9f).coerceIn(1e-4f, 0.05f)
                     }
                     lastNanos = frameNanos
-                    elastic.stepFrame(dt)
+                    val scale = durationScale?.scaleFactor ?: 1f
+                    val elapsed = if (scale > 0f) dt / scale else 2.5f
+                    elastic.stepFrame(elapsed)
+                    motion.step(elapsed)
                 }
             }
         }
@@ -696,14 +695,14 @@ private fun FloatingPopupMenuOverlayContent(
         submenuStack.lastOrNull()?.items ?: currentRootItems
 
     fun navigateBack() {
-        if (submenuStack.isNotEmpty() && !currentDismissing) {
+        if (submenuStack.isNotEmpty() && !motion.dismissing) {
             Vibrator.click(context)
             submenuStack.removeAt(submenuStack.lastIndex)
         }
     }
 
     fun openSubmenu(title: String, subItems: List<FloatingMenuItem>) {
-        if (!currentDismissing) {
+        if (!motion.dismissing) {
             Vibrator.click(context)
             submenuStack.add(MenuLevel(title = title, items = subItems))
         }
@@ -716,7 +715,7 @@ private fun FloatingPopupMenuOverlayContent(
             scope = scope,
             onHapticTick = { Vibrator.click(context) },
             hitTest = { rootPos ->
-                if (currentDismissing) return@MenuSelectionState MenuNoHitIndex
+                if (motion.dismissing) return@MenuSelectionState MenuNoHitIndex
                 val depth = submenuStack.size
                 val target = levelTargets[depth] ?: return@MenuSelectionState MenuNoHitIndex
                 if (depth > 0) {
@@ -750,7 +749,7 @@ private fun FloatingPopupMenuOverlayContent(
                     (activeItems().getOrNull(index)?.let { it.enabled && it.subItems.isNotEmpty() } == true)
             },
             onToggleOrActivate = { index ->
-                if (currentDismissing) return@MenuSelectionState
+                if (motion.dismissing) return@MenuSelectionState
                 if (index == MenuBackHeaderIndex) {
                     navigateBack()
                     return@MenuSelectionState
@@ -768,28 +767,18 @@ private fun FloatingPopupMenuOverlayContent(
     }
 
     LaunchedEffect(hasMeasured) {
-        if (!hasMeasured) return@LaunchedEffect
-        Vibrator.click(context)
-        progress.animateTo(1f, animationSpec = FlClashMotionSpecs.PopupOpenSpring)
+        if (hasMeasured && motion.show()) {
+            Vibrator.click(context)
+            elastic.wake()
+        }
     }
 
     fun requestDismiss(after: (() -> Unit)? = null) {
-        if (dismissing) return
-        dismissing = true
+        if (!motion.dismiss(after)) return
         selection.reset()
         controller?.cancelCarry()
         elastic.onRelease(immediate = true)
-        scope.launch {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(
-                    durationMillis = FlClashMotionSpecs.PopupDismissDurationMs,
-                    easing = FlClashMotionSpecs.PopupDismissEasing
-                )
-            )
-            currentOnDismiss()
-            after?.invoke()
-        }
+        elastic.wake()
     }
     requestDismissRef[0] = ::requestDismiss
 
@@ -797,8 +786,8 @@ private fun FloatingPopupMenuOverlayContent(
         var carryingElastic = false
         controller?.attach(
             onMove = { rootPos ->
-                if (currentDismissing) return@attach
-                if (!carryingElastic && progress.value >= 0.85f) {
+                if (motion.dismissing) return@attach
+                if (!carryingElastic && motion.progress >= 0.85f) {
                     carryingElastic = true
                     elastic.onPress()
                 }
@@ -817,12 +806,12 @@ private fun FloatingPopupMenuOverlayContent(
             },
             onRelease = { rootPos ->
                 carryingElastic = false
-                elastic.onRelease(immediate = currentDismissing)
+                elastic.onRelease(immediate = motion.dismissing)
                 selection.onRelease(rootPos)
             },
             onCancel = {
                 carryingElastic = false
-                elastic.onRelease(immediate = currentDismissing)
+                elastic.onRelease(immediate = motion.dismissing)
                 selection.onCancel()
             }
         )
@@ -832,7 +821,8 @@ private fun FloatingPopupMenuOverlayContent(
         }
     }
 
-    BackHandler(enabled = !dismissing) {
+    BackHandler {
+        if (motion.dismissing) return@BackHandler
         if (submenuStack.isNotEmpty()) {
             submenuStack.removeAt(submenuStack.lastIndex)
         } else {
@@ -865,9 +855,33 @@ private fun FloatingPopupMenuOverlayContent(
                 }
             }
             .drawBehind {
-                val scrimAlpha = progress.value.coerceIn(0f, 1f) * scrimBaseAlpha
+                val scrimAlpha = motion.progress.coerceIn(0f, 1f) * scrimBaseAlpha
                 if (scrimAlpha > 0.001f) {
                     drawRect(Color.Black.copy(alpha = scrimAlpha))
+                }
+            }
+            // The modal scrim covers the trigger until the last exit frame. Handle
+            // a repeat press here, before the fading menu can disappear on finger-up.
+            .pointerInput(motion) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                    val root = down.position + containerOrigin
+                    if (root !in currentAnchor) return@awaitEachGesture
+                    // On short screens the menu may cover its own trigger. Visible rows win.
+                    val card = preElasticCardCoordsRef[0]
+                    if (!motion.dismissing && card != null && card.isAttached) {
+                        val local = card.fromRoot(root)
+                        if (local.x in 0f..card.size.width.toFloat() &&
+                            local.y in 0f..card.size.height.toFloat()
+                        ) return@awaitEachGesture
+                    }
+                    down.consume()
+                    if (!motion.dismissing) {
+                        requestDismiss()
+                    } else if (motion.reopen()) {
+                        Vibrator.click(context)
+                        elastic.wake()
+                    }
                 }
             }
             .clickable(
@@ -942,7 +956,7 @@ private fun FloatingPopupMenuOverlayContent(
             val rest = restBounds ?: return@remember null
             val bloomOrigin = placement.transformOrigin
             {
-                val (bloomScale, _) = computePopupMotionFrame(progress.value, currentDismissing)
+                val (bloomScale, _) = motion.frame
                 val elasticTransform = computeElasticPressTransform(
                     widthPx = rest.width,
                     heightPx = rest.height,
@@ -971,7 +985,7 @@ private fun FloatingPopupMenuOverlayContent(
                     if (it.width > 0 && it.height > 0) hasMeasured = true
                 }
                 .graphicsLayer {
-                    val (scale, contentAlpha) = computePopupMotionFrame(progress.value, currentDismissing)
+                    val (scale, contentAlpha) = motion.frame
                     scaleX = scale
                     scaleY = scale
                     alpha = if (hasMeasured) contentAlpha else 0f
@@ -985,14 +999,14 @@ private fun FloatingPopupMenuOverlayContent(
                     try {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            if (currentDismissing || controller?.isCarrying == true) return@awaitEachGesture
+                            if (down.isConsumed || motion.dismissing || controller?.isCarrying == true) return@awaitEachGesture
                             val cardCoords = preElasticCardCoordsRef[0]
                             val startRoot = if (cardCoords != null && cardCoords.isAttached) {
                                 cardCoords.localToRoot(down.position)
                             } else {
                                 return@awaitEachGesture
                             }
-                            val pressElastic = progress.value >= 0.85f
+                            val pressElastic = motion.progress >= 0.85f
                             if (pressElastic) {
                                 elastic.onPress()
                             }
@@ -1005,7 +1019,7 @@ private fun FloatingPopupMenuOverlayContent(
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (currentDismissing || (!change.pressed && change.isConsumed)) {
+                                    if (motion.dismissing || (!change.pressed && change.isConsumed)) {
                                         selection.onCancel()
                                         break
                                     }
@@ -1060,7 +1074,7 @@ private fun FloatingPopupMenuOverlayContent(
                             } finally {
                                 selection.onCancel()
                                 if (pressElastic) {
-                                    elastic.onRelease(immediate = currentDismissing)
+                                    elastic.onRelease(immediate = motion.dismissing)
                                 }
                             }
                         }

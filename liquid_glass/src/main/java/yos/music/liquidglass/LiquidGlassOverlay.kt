@@ -491,24 +491,25 @@ fun shouldDismissSheetDrag(
     return dragOffsetPx + throwPx >= dismissExtentPx * 0.5f
 }
 
-/**
- * Pure interpolation helper for FlClash's popup menu open/dismiss animation.
- * - While opening (`dismissing == false`): scales from `0.24f -> 1f` on the
- *   overshooting spring and fades in smoothly across the first ~35% of travel.
- * - While dismissing (`dismissing == true`): shrinks from `1f -> 0.80f` and
- *   fades from `1f -> 0f` cleanly.
- */
-fun computePopupMotionFrame(progress: Float, dismissing: Boolean): Pair<Float, Float> {
-    if (dismissing) {
-        val t = progress.coerceIn(0f, 1f)
-        val scale = FlClashMotionSpecs.PopupDismissScale +
-            (1f - FlClashMotionSpecs.PopupDismissScale) * t
-        return scale to t
-    }
-    // Allow spring overshoot slightly above 1f for authentic iOS 27 bounce.
-    val scale = 0.24f + 0.76f * progress
-    val alpha = (progress * 2.2f).coerceIn(0f, 1f)
-    return scale to alpha
+/** Map a single open/close progress value to the two independent visual factors. */
+fun computePopupMotionFrame(
+    progress: Float,
+    dismissing: Boolean,
+    dismissStartProgress: Float = 1f
+): Pair<Float, Float> {
+    val opened = if (dismissing) dismissStartProgress else progress
+    val visibility = if (dismissing && opened > 0f) progress / opened else 1f
+    return computePopupMotionFrame(opened, visibility)
+}
+
+/** Keep the entrance overshoot independent of the reversible shrink and fade. */
+fun computePopupMotionFrame(opened: Float, visibility: Float): Pair<Float, Float> {
+    val scale = 0.24f + 0.76f * opened
+    val alpha = (opened * 2.2f).coerceIn(0f, 1f)
+    val remaining = visibility.coerceIn(0f, 1f)
+    val shrink = FlClashMotionSpecs.PopupDismissScale +
+        (1f - FlClashMotionSpecs.PopupDismissScale) * remaining
+    return scale * shrink to alpha * remaining
 }
 
 /**
