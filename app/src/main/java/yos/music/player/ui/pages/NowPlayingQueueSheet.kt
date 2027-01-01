@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
@@ -468,6 +469,35 @@ internal fun PlayingList(
     }
 }
 
+@Composable
+internal fun Modifier.queueRowSurface(
+    isPlaying: Boolean,
+    isDragging: Boolean,
+    onClick: () -> Unit
+): Modifier {
+    val selection = remember { YosRoundedCornerShape(14.dp) }
+    val color = when {
+        isDragging -> Color.White.copy(alpha = 0.22f)
+        isPlaying -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Transparent
+    }
+    return this
+        .semantics { selected = isPlaying }
+        .background(color, selection)
+        // A shaped background alone leaves the pressed indication rectangular.
+        .drawWithCache {
+            val outline = selection.createOutline(size, layoutDirection, this)
+            onDrawWithContent {
+                if (outline is Outline.Generic) {
+                    clipPath(outline.path) { this@onDrawWithContent.drawContent() }
+                } else {
+                    drawContent()
+                }
+            }
+        }
+        .songMenuTrigger(onClick = onClick, onLongClick = {})
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LazyItemScope.SmallMusicListItem(
@@ -487,7 +517,6 @@ private fun LazyItemScope.SmallMusicListItem(
         derivedStateOf(structuralEqualityPolicy()) { MediaController.currentQueueIndex.intValue == index }
     }
     val normalColor = Color.White
-    val selection = remember { YosRoundedCornerShape(14.dp) }
     val latestOnDragStart by rememberUpdatedState(onDragStart)
     val latestOnDragDelta by rememberUpdatedState(onDragDelta)
     val latestOnDragEnd by rememberUpdatedState(onDragEnd)
@@ -504,16 +533,7 @@ private fun LazyItemScope.SmallMusicListItem(
                 scaleY = scale
             }
             .padding(horizontal = rememberAdaptive(20))
-            .semantics { selected = isPlaying }
-            .background(
-                when {
-                    isDragging -> Color.White.copy(alpha = 0.22f)
-                    isPlaying -> Color.White.copy(alpha = 0.14f)
-                    else -> Color.Transparent
-                },
-                selection
-            )
-            .songMenuTrigger(onClick = itemClick, onLongClick = {})
+            .queueRowSurface(isPlaying, isDragging, itemClick)
             .padding(horizontal = rememberAdaptive(10)),
         verticalAlignment = Alignment.CenterVertically
     ) {
