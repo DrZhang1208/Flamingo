@@ -27,7 +27,9 @@ import yos.music.player.ui.widgets.basic.Title
 fun Home(navController: NavController) {
     val songs = MusicLibrary.songs
     val favorites = FavPlayListLibrary.favPlayList
-    val stats = if (SettingsLibrary.ListenHistory) rememberListenStatsUiData() else null
+    val historyEnabled = SettingsLibrary.ListenHistory
+    val stats = if (historyEnabled) rememberListenStatsUiData() else null
+    val statsLoading = historyEnabled && stats == null
     LaunchedEffect(stats, LibraryRef(songs), LibraryRef(favorites)) {
         val s = stats ?: return@LaunchedEffect
         delay(400L)
@@ -38,8 +40,8 @@ fun Home(navController: NavController) {
     val recentTitle = stringResource(R.string.listen_stats_recent_songs)
     // A first launch or disabled history can still show playable library artwork.
     // Only read the visible preview, never group or sort the entire catalog here.
-    val preview = remember(LibraryRef(songs), recent.isEmpty()) {
-        if (recent.isEmpty()) songs.take(12) else emptyList()
+    val preview = remember(LibraryRef(songs), recent.isEmpty(), statsLoading) {
+        if (!statsLoading && recent.isEmpty()) songs.take(12) else emptyList()
     }
     Title(title = stringResource(R.string.page_home_title)) {
         if (songs.isEmpty()) {
@@ -54,37 +56,46 @@ fun Home(navController: NavController) {
                 MusicSectionTitle(stringResource(R.string.home_for_you_title))
                 HomeForYouCarousel(navController, songs, stats)
             }
-            if (stats != null && stats.recentAlbums.isNotEmpty()) {
-                item("home_albums") {
-                    MusicSectionTitle(stringResource(R.string.listen_stats_recent_albums)) {
-                        navController.toUI(UI.LocalAlbums)
-                    }
-                    TopAlbumRow(navController, stats.recentAlbums, showPlays = false)
+            if (statsLoading) {
+                item("home_albums_skeleton") {
+                    HomeAlbumRowSkeleton()
                 }
-            }
-            item("home_songs") {
-                MusicSectionTitle(
-                    text = stringResource(
-                        if (recent.isEmpty()) R.string.home_recommend_subtitle
-                        else R.string.listen_stats_recent_songs
-                    ),
-                    onClick = if (recent.isNotEmpty()) {
-                        {
-                            scope.launch {
-                                val tracks = withContext(Dispatchers.Default) {
-                                    val uris = ListenStatsLibrary.getRecentUris(200)
-                                    if (uris.isEmpty()) emptyList() else {
-                                        val byUri = MusicLibrary.indexSongs(MusicLibrary.songs)
-                                        uris.mapNotNull { byUri[Uri.parse(it)] }
-                                    }
-                                }
-                                LibraryObject.setTargetListWithTitle(recentTitle, tracks, LibraryListKind.RECENT_PLAYED)
-                                navController.toUI(UI.NormalMusic)
-                            }
+                item("home_songs_skeleton") {
+                    HomeSongRowsSkeleton()
+                }
+            } else {
+                if (stats != null && stats.recentAlbums.isNotEmpty()) {
+                    item("home_albums") {
+                        MusicSectionTitle(stringResource(R.string.listen_stats_recent_albums)) {
+                            navController.toUI(UI.LocalAlbums)
                         }
-                    } else null
-                )
-                HomeSongsSection(navController, recent.ifEmpty { preview })
+                        TopAlbumRow(navController, stats.recentAlbums, showPlays = false)
+                    }
+                }
+                item("home_songs") {
+                    MusicSectionTitle(
+                        text = stringResource(
+                            if (recent.isEmpty()) R.string.home_recommend_subtitle
+                            else R.string.listen_stats_recent_songs
+                        ),
+                        onClick = if (recent.isNotEmpty()) {
+                            {
+                                scope.launch {
+                                    val tracks = withContext(Dispatchers.Default) {
+                                        val uris = ListenStatsLibrary.getRecentUris(200)
+                                        if (uris.isEmpty()) emptyList() else {
+                                            val byUri = MusicLibrary.indexSongs(MusicLibrary.songs)
+                                            uris.mapNotNull { byUri[Uri.parse(it)] }
+                                        }
+                                    }
+                                    LibraryObject.setTargetListWithTitle(recentTitle, tracks, LibraryListKind.RECENT_PLAYED)
+                                    navController.toUI(UI.NormalMusic)
+                                }
+                            }
+                        } else null
+                    )
+                    HomeSongsSection(navController, recent.ifEmpty { preview })
+                }
             }
         }
         if (stats != null) {

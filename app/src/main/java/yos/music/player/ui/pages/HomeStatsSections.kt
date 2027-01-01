@@ -9,8 +9,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.snapping.SnapPosition
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +47,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -77,6 +76,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.cormor.overscroll.core.overScrollHorizontal
+import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
@@ -109,6 +111,7 @@ import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongMenuIcon
+import yos.music.player.ui.widgets.basic.Title
 
 private val HomeCardShape = YosRoundedCornerShape(16.dp)
 private val ForYouCardShape = YosRoundedCornerShape(18.dp)
@@ -352,6 +355,236 @@ private class ForYouCacheKey(
 
 @Volatile private var forYouCache: Pair<ForYouCacheKey, List<ForYouCardModel>>? = null
 
+private fun computeForYouCards(
+    songs: List<YosMediaItem>,
+    favList: List<YosMediaItem>,
+    stats: ListenStatsUiData?
+): List<ForYouCardModel> {
+    val playCounts = MusicLibrary.getPlayCountSnapshot()
+    val used = HashSet<Uri>()
+    val result = ArrayList<ForYouCardModel>(5)
+
+    // Single O(N) pass to resolve unplayed cover/presence, newest added cover, and fallback covers.
+    var hasUnplayed = false
+    var newestDate = Long.MIN_VALUE
+    var newestCover: Uri? = null
+    val unplayedCandidates = ArrayList<Uri>(8)
+    var firstCover: Uri? = null
+    var lastCover: Uri? = null
+    for (song in songs) {
+        val thumb = song.thumb
+        val plays = song.uri?.toString()?.let { playCounts[it] } ?: 0
+        if (plays == 0) {
+            hasUnplayed = true
+            if (thumb != null && unplayedCandidates.size < 8) unplayedCandidates.add(thumb)
+        }
+        if (thumb != null) {
+            if (firstCover == null) firstCover = thumb
+            lastCover = thumb
+            val date = song.addDate ?: 0L
+            if (date >= newestDate) {
+                newestDate = date
+                newestCover = thumb
+            }
+        }
+    }
+
+    fun takeDistinct(vararg uris: Uri?): Uri? {
+        var fallback: Uri? = null
+        for (u in uris) {
+            if (u == null) continue
+            if (fallback == null) fallback = u
+            if (used.add(u)) return u
+        }
+        return fallback
+    }
+
+    val topSongCover = stats?.topSongsAll?.firstOrNull { it.song.thumb != null }?.song?.thumb
+    result.add(
+        ForYouCardModel(
+            kind = ForYouKind.WANDER,
+            eyebrow = "曲库电台",
+            title = "私人漫游",
+            subtitle = "从你的资料库连续播放",
+            cover = takeDistinct(topSongCover, firstCover)
+        )
+    )
+
+    val favCover = if (favList.isNotEmpty()) pickDistinctCover(favList, used) else null
+    result.add(
+        ForYouCardModel(
+            kind = ForYouKind.FAVORITES,
+            eyebrow = "喜爱歌曲",
+            title = "我的收藏",
+            subtitle = "${favList.size} 首歌曲",
+            cover = favCover
+        )
+    )
+
+    if (hasUnplayed) {
+        val unplayedCover = unplayedCandidates.firstOrNull { used.add(it) } ?: unplayedCandidates.firstOrNull()
+        result.add(
+            ForYouCardModel(
+                kind = ForYouKind.UNPLAYED,
+                eyebrow = "新发现",
+                title = "尚未播放",
+                subtitle = "听听还没放过的歌",
+                cover = unplayedCover
+            )
+        )
+    }
+
+    result.add(
+        ForYouCardModel(
+            kind = ForYouKind.RECENT_ADDED,
+            eyebrow = "来自资料库",
+            title = "最近添加",
+            subtitle = "新加入的单曲与专辑",
+            cover = takeDistinct(newestCover, lastCover, firstCover)
+        )
+    )
+
+    val shuffleCover = songs.asReversed().firstNotNullOfOrNull { s ->
+        s.thumb?.takeIf { used.add(it) }
+    } ?: lastCover ?: firstCover
+    result.add(
+        ForYouCardModel(
+            kind = ForYouKind.SHUFFLE,
+            eyebrow = "全部曲库",
+            title = "随机畅听",
+            subtitle = "${songs.size} 首歌曲",
+            cover = shuffleCover
+        )
+    )
+    return result
+}
+
+internal suspend fun prewarmHomeForYouCards(
+    songs: List<YosMediaItem>,
+    favList: List<YosMediaItem>,
+    stats: ListenStatsUiData?
+) {
+    if (songs.isEmpty()) return
+    val topSongUri = stats?.topSongsAll?.firstOrNull()?.song?.uri
+    val cacheKey = ForYouCacheKey(songs, favList.size, MusicLibrary.playCountVersion, topSongUri)
+    if (forYouCache?.first == cacheKey) return
+    val computed = withContext(Dispatchers.Default) {
+        computeForYouCards(songs, favList, stats)
+    }
+    forYouCache = cacheKey to computed
+}
+
+private val SkeletonBarShape = YosRoundedCornerShape(8.dp)
+private val SkeletonTitleShape = YosRoundedCornerShape(10.dp)
+
+@Composable
+private fun HomeSkeletonBlock(
+    modifier: Modifier,
+    shape: Shape = HomeCardShape
+) {
+    val fill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    Spacer(modifier.background(fill, shape))
+}
+
+@Composable
+private fun HomeForYouRowSkeleton() {
+    val endInset = LocalLandscapeEndInset.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cardSize: Dp = if (maxWidth >= 680.dp) 192.dp else 172.dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp + endInset),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            HomeSkeletonBlock(Modifier.size(cardSize), ForYouCardShape)
+            HomeSkeletonBlock(Modifier.size(cardSize), ForYouCardShape)
+        }
+    }
+}
+
+@Composable
+internal fun HomeAlbumRowSkeleton() {
+    val endInset = LocalLandscapeEndInset.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cardSize: Dp = if (maxWidth >= 680.dp) 152.dp else 136.dp
+        Column {
+            HomeSkeletonBlock(
+                Modifier
+                    .padding(start = 20.dp, end = 20.dp + endInset, top = 24.dp, bottom = 10.dp)
+                    .width(128.dp)
+                    .height(24.dp),
+                SkeletonTitleShape
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp + endInset),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                repeat(3) {
+                    Column(Modifier.width(cardSize)) {
+                        HomeSkeletonBlock(Modifier.size(cardSize), HomeCardShape)
+                        HomeSkeletonBlock(
+                            Modifier.padding(top = 8.dp).fillMaxWidth(0.75f).height(14.dp),
+                            SkeletonBarShape
+                        )
+                        HomeSkeletonBlock(
+                            Modifier.padding(top = 5.dp).fillMaxWidth(0.5f).height(12.dp),
+                            SkeletonBarShape
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HomeSongRowsSkeleton() {
+    val endInset = LocalLandscapeEndInset.current
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp + endInset)) {
+        HomeSkeletonBlock(
+            Modifier.padding(top = 24.dp, bottom = 10.dp).width(96.dp).height(24.dp),
+            SkeletonTitleShape
+        )
+        repeat(4) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HomeSkeletonBlock(Modifier.size(48.dp), YosRoundedCornerShape(10.dp))
+                Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                    HomeSkeletonBlock(Modifier.fillMaxWidth(0.58f).height(15.dp), SkeletonBarShape)
+                    HomeSkeletonBlock(
+                        Modifier.padding(top = 6.dp).fillMaxWidth(0.36f).height(12.dp),
+                        SkeletonBarShape
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HomeLoadingSkeleton() {
+    Title(title = stringResource(R.string.page_home_title)) {
+        item("home_skeleton_for_you") {
+            HomeSkeletonBlock(
+                Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp).width(96.dp).height(24.dp),
+                SkeletonTitleShape
+            )
+            HomeForYouRowSkeleton()
+        }
+        item("home_skeleton_albums") {
+            HomeAlbumRowSkeleton()
+        }
+        item("home_skeleton_songs") {
+            HomeSongRowsSkeleton()
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun HomeForYouCarousel(
@@ -380,103 +613,7 @@ internal fun HomeForYouCarousel(
             return@produceState
         }
         val computed = withContext(Dispatchers.Default) {
-            val playCounts = MusicLibrary.getPlayCountSnapshot()
-            val used = HashSet<Uri>()
-            val result = ArrayList<ForYouCardModel>(5)
-
-            // Single O(N) pass to resolve unplayed cover/presence, newest added cover, and fallback covers.
-            var hasUnplayed = false
-            var newestDate = Long.MIN_VALUE
-            var newestCover: Uri? = null
-            val unplayedCandidates = ArrayList<Uri>(8)
-            var firstCover: Uri? = null
-            var lastCover: Uri? = null
-            for (song in songs) {
-                val thumb = song.thumb
-                val plays = song.uri?.toString()?.let { playCounts[it] } ?: 0
-                if (plays == 0) {
-                    hasUnplayed = true
-                    if (thumb != null && unplayedCandidates.size < 8) unplayedCandidates.add(thumb)
-                }
-                if (thumb != null) {
-                    if (firstCover == null) firstCover = thumb
-                    lastCover = thumb
-                    val date = song.addDate ?: 0L
-                    if (date >= newestDate) {
-                        newestDate = date
-                        newestCover = thumb
-                    }
-                }
-            }
-
-            fun takeDistinct(vararg uris: Uri?): Uri? {
-                var fallback: Uri? = null
-                for (u in uris) {
-                    if (u == null) continue
-                    if (fallback == null) fallback = u
-                    if (used.add(u)) return u
-                }
-                return fallback
-            }
-
-            val topSongCover = stats?.topSongsAll?.firstOrNull { it.song.thumb != null }?.song?.thumb
-            result.add(
-                ForYouCardModel(
-                    kind = ForYouKind.WANDER,
-                    eyebrow = "曲库电台",
-                    title = "私人漫游",
-                    subtitle = "从你的资料库连续播放",
-                    cover = takeDistinct(topSongCover, firstCover)
-                )
-            )
-
-            val favCover = if (favList.isNotEmpty()) pickDistinctCover(favList, used) else null
-            result.add(
-                ForYouCardModel(
-                    kind = ForYouKind.FAVORITES,
-                    eyebrow = "喜爱歌曲",
-                    title = "我的收藏",
-                    subtitle = "${favList.size} 首歌曲",
-                    cover = favCover
-                )
-            )
-
-            if (hasUnplayed) {
-                val unplayedCover = unplayedCandidates.firstOrNull { used.add(it) } ?: unplayedCandidates.firstOrNull()
-                result.add(
-                    ForYouCardModel(
-                        kind = ForYouKind.UNPLAYED,
-                        eyebrow = "新发现",
-                        title = "尚未播放",
-                        subtitle = "听听还没放过的歌",
-                        cover = unplayedCover
-                    )
-                )
-            }
-
-            result.add(
-                ForYouCardModel(
-                    kind = ForYouKind.RECENT_ADDED,
-                    eyebrow = "来自资料库",
-                    title = "最近添加",
-                    subtitle = "新加入的单曲与专辑",
-                    cover = takeDistinct(newestCover, lastCover, firstCover)
-                )
-            )
-
-            val shuffleCover = songs.asReversed().firstNotNullOfOrNull { s ->
-                s.thumb?.takeIf { used.add(it) }
-            } ?: lastCover ?: firstCover
-            result.add(
-                ForYouCardModel(
-                    kind = ForYouKind.SHUFFLE,
-                    eyebrow = "全部曲库",
-                    title = "随机畅听",
-                    subtitle = "${songs.size} 首歌曲",
-                    cover = shuffleCover
-                )
-            )
-            result
+            computeForYouCards(songs, favList, stats)
         }
         forYouCache = cacheKey to computed
         value = computed
@@ -565,16 +702,23 @@ internal fun HomeForYouCarousel(
         }
     }
 
-    if (cards.isEmpty()) return
+    if (cards.isEmpty()) {
+        HomeForYouRowSkeleton()
+        return
+    }
     val endInset = LocalLandscapeEndInset.current
     val listState = rememberTransitionListState(nestedCount = 3)
+    val overscroll = rememberOverscrollController()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val cardSize: Dp = if (maxWidth >= 680.dp) 192.dp else 172.dp
         LazyRow(
             state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            flingBehavior = rememberSnapFlingBehavior(listState, SnapPosition.Start)
+            flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { listState }
         ) {
             itemsIndexed(cards, key = { _, card -> card.kind.name }, contentType = { _, _ -> "for_you_card" }) { _, card ->
                 val isStationPlaying = when (card.kind) {
@@ -606,36 +750,54 @@ private fun ForYouCard(
         modifier = Modifier
             .size(size)
             .musicPress(onCardClick)
-            .clip(ForYouCardShape)
-            .background(
-                if (card.kind == ForYouKind.FAVORITES) ForYouFavoriteFallbackBrush
-                else ForYouDefaultFallbackBrush
-            )
     ) {
         if (card.cover != null) {
             ShadowImageWithCache(
                 dataLambda = { card.cover },
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                cornerRadius = 0.dp,
+                cornerRadius = 18.dp,
                 shadowAlpha = 0f,
                 imageQuality = ImageQuality.HIGH
             )
-        } else if (card.kind == ForYouKind.FAVORITES) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(bottom = 42.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Star,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.90f),
-                    modifier = Modifier.size(62.dp)
-                )
+        } else {
+            val fallbackBrush = if (card.kind == ForYouKind.FAVORITES) ForYouFavoriteFallbackBrush
+            else ForYouDefaultFallbackBrush
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val outline = ForYouCardShape.createOutline(this@drawWithCache.size, layoutDirection, this)
+                        onDrawBehind {
+                            drawOutline(outline = outline, brush = fallbackBrush)
+                        }
+                    }
+            )
+            if (card.kind == ForYouKind.FAVORITES) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(bottom = 42.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(62.dp)
+                    )
+                }
             }
         }
 
-        Box(Modifier.fillMaxSize().background(ForYouBottomScrim))
+        Spacer(
+            Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val outline = ForYouCardShape.createOutline(this@drawWithCache.size, layoutDirection, this)
+                    onDrawBehind {
+                        drawOutline(outline = outline, brush = ForYouBottomScrim)
+                    }
+                }
+        )
 
         Row(
             modifier = Modifier
@@ -698,8 +860,7 @@ internal fun HomeListenStatsCard(navController: NavController, stats: ListenStat
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current, top = 24.dp, bottom = 10.dp)
             .musicPress { navController.toUI(UI.ListenStats) }
-            .clip(HomeCardShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surfaceVariant, HomeCardShape)
             .padding(16.dp)
     ) {
         Row(
@@ -744,6 +905,7 @@ internal fun HomeSongsSection(navController: NavController, songs: List<YosMedia
     val scope = rememberCoroutineScope()
     val columns = remember(songs) { songs.chunked(3) }
     val listState = rememberTransitionListState(nestedCount = 3)
+    val overscroll = rememberOverscrollController()
     val endInset = LocalLandscapeEndInset.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Measure the actual content pane, including when a rail or cutout
@@ -754,9 +916,12 @@ internal fun HomeSongsSection(navController: NavController, songs: List<YosMedia
         val columnWidth = (available - 20.dp * (visible - 1) - peek).coerceAtLeast(1.dp) / visible
         LazyRow(
             state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
-            flingBehavior = rememberSnapFlingBehavior(listState, SnapPosition.Start)
+            flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { listState }
         ) {
             itemsIndexed(columns, key = { i, _ -> i }, contentType = { _, _ -> "recent_column" }) { i, column ->
                 Column(Modifier.width(columnWidth).heightIn(min = 66.dp * minOf(3, songs.size))) {

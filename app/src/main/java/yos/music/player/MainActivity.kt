@@ -86,6 +86,7 @@ import yos.music.player.ui.LocalTransitionWork
 import yos.music.player.ui.TrackTransition
 import yos.music.player.ui.TransitionWork
 import yos.music.player.ui.UI
+import yos.music.player.ui.pages.HomeLoadingSkeleton
 import yos.music.player.ui.pages.NowPlayingPage.Album
 import yos.music.player.ui.pages.settings.performance.userinterface.ScreenCornerSetDialog
 import yos.music.player.ui.theme.LocalLandscapeEndInset
@@ -111,7 +112,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
+        val splashStartMs = android.os.SystemClock.uptimeMillis()
+        val app = application as YosBasicApplication
+        splashScreen.setKeepOnScreenCondition {
+            shouldKeepSplashScreenOn(
+                loadingCatalog = app.loadingCatalog.value,
+                homePreloadReady = app.homePreloadReady,
+                elapsedMs = android.os.SystemClock.uptimeMillis() - splashStartMs
+            )
+        }
         enableEdgeToEdge()
         enableHighRefreshRate()
         setContent {
@@ -456,22 +466,21 @@ class MainActivity : ComponentActivity() {
                                 CompositionLocalProvider(
                                     LocalLandscapeEndInset provides landscapeContentEndInset
                                 ) content@{
-                                    if ((application as YosBasicApplication).loadingCatalog.value) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator()
-                                        }
-                                        return@content
+                                    val catalogReady = !(application as YosBasicApplication).loadingCatalog.value
+                                    if (!catalogReady) {
+                                        HomeLoadingSkeleton()
+                                    } else {
+                                        AppNavHost(
+                                            dock = dock,
+                                            navController = navController,
+                                            tabState = tabState,
+                                            hazeState = hazeState,
+                                            glassBackdropState = glassBackdropState,
+                                            isLandscapeNow = isLandscapeNow,
+                                            landscapeRailInset = landscapeRailInset,
+                                            onLabelChange = { nowLabel.value = it }
+                                        )
                                     }
-                                    AppNavHost(
-                                        dock = dock,
-                                        navController = navController,
-                                        tabState = tabState,
-                                        hazeState = hazeState,
-                                        glassBackdropState = glassBackdropState,
-                                        isLandscapeNow = isLandscapeNow,
-                                        landscapeRailInset = landscapeRailInset,
-                                        onLabelChange = { nowLabel.value = it }
-                                    )
 
                                     MainNavigationChrome(
                                         dock = dock,

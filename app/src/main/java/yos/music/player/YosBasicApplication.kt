@@ -3,6 +3,7 @@ package yos.music.player
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -69,9 +70,17 @@ internal fun playbackConnectRetryDelayMs(attempt: Int): Long? = when (attempt) {
     else -> null
 }
 
+internal fun shouldKeepSplashScreenOn(
+    loadingCatalog: Boolean,
+    homePreloadReady: Boolean,
+    elapsedMs: Long,
+    maxHoldMs: Long = 450L
+): Boolean = elapsedMs < maxHoldMs && (loadingCatalog || !homePreloadReady)
+
 class YosBasicApplication : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val loadingCatalog = androidx.compose.runtime.mutableStateOf(false)
+    @Volatile internal var homePreloadReady = false
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
@@ -191,24 +200,55 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
     private var visibleActivities = 0
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    /**
+     * Materialize all singleton Compose Snapshot StateObjects on the main thread
+     * before any background preload runs. Creating a mutableStateOf/mutableIntStateOf
+     * for the first time on Dispatchers.IO while Compose holds an active composition
+     * snapshot throws IllegalStateException ("Reading a state that was created after
+     * the snapshot was taken...").
+     */
+    private fun initializeSnapshotStateHolders() {
+        yos.music.player.data.libraries.ListenStatsLibrary.version
+        SettingsLibrary.CustomTheme
+        MediaViewModelObject.isPlaying.value = false
+        yos.music.player.code.MediaController.wanderMode.value
+        yos.music.player.data.objects.LibraryObject.refreshTrigger.value
+        yos.music.player.code.SleepTimerManager.isActive.value
+        yos.music.player.data.libraries.PlayListLibrary.playList.size
+        yos.music.player.data.libraries.FavPlayListLibrary.preload()
+        Snapshot.sendApplyNotifications()
+    }
+
     private fun ensureRuntimeInitialized() {
         if (!shouldCompleteRuntimeInitOnUiStart(runtimeInitialized)) return
         runtimeInitialized = true
+        initializeSnapshotStateHolders()
         loadingCatalog.value = true
         val catalogLoad = appScope.launch {
             try {
                 MusicLibrary.preload()
-                yos.music.player.data.libraries.PlayListLibrary.playList.size
-                yos.music.player.data.libraries.FavPlayListLibrary.preload()
+                SettingsLibrary.preload()
+                yos.music.player.data.libraries.ListenStatsLibrary.preload()
+                val songs = MusicLibrary.songs
+                val stats = if (SettingsLibrary.ListenHistory) {
+                    yos.music.player.ui.pages.prewarmListenStatsUiData()
+                } else null
+                if (songs.isNotEmpty()) {
+                    yos.music.player.ui.pages.prewarmHomeForYouCards(
+                        songs = songs,
+                        favList = yos.music.player.data.libraries.FavPlayListLibrary.favPlayList,
+                        stats = stats
+                    )
+                }
             } catch (e: Exception) {
                 android.util.Log.e("Flamingo", "Catalog preload failed", e)
             } finally {
                 withContext(Dispatchers.Main.immediate) {
+                    Snapshot.sendApplyNotifications()
+                    homePreloadReady = true
                     loadingCatalog.value = false
                 }
             }
-            SettingsLibrary.preload()
-            yos.music.player.data.libraries.ListenStatsLibrary.preload()
             kotlinx.coroutines.delay(800L)
             withContext(Dispatchers.Default) {
                 runCatching {

@@ -1,10 +1,10 @@
 package yos.music.player.ui.pages
 
+import android.os.Build
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.snapping.SnapPosition
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,29 +35,40 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.cormor.overscroll.core.overScrollHorizontal
+import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,6 +99,7 @@ import yos.music.player.ui.widgets.basic.NowPlayingAudioBars
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.Title
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val FeaturedStationCardShape = YosRoundedCornerShape(22.dp)
 private val FeaturedCoverShape = YosRoundedCornerShape(16.dp)
@@ -229,11 +241,74 @@ private val DecadePalettes: List<MeshPalette> = listOf(
     )
 )
 
-private fun Modifier.meshGradientBackground(
+private data class RadioArtworkCacheKey(
+    val tag: String,
+    val widthPx: Int,
+    val heightPx: Int,
+    val layoutDirection: LayoutDirection
+)
+
+// Cache baked static radio card bitmaps (max 16 MB) so scrolling performs a single drawImage blit
+// instead of double superellipse clipPath + 4 layered gradient shaders per card per frame.
+private val RadioArtworkBitmapCache = object : LruCache<RadioArtworkCacheKey, ImageBitmap>(16 * 1024) {
+    override fun sizeOf(key: RadioArtworkCacheKey, value: ImageBitmap): Int =
+        (value.width * value.height * 4 / 1024).coerceAtLeast(1)
+}
+
+private fun getOrBakeRadioArtwork(
+    tag: String,
+    size: Size,
+    density: Density,
+    layoutDirection: LayoutDirection,
+    drawContent: DrawScope.() -> Unit
+): ImageBitmap {
+    val wPx = size.width.roundToInt().coerceAtLeast(1)
+    val hPx = size.height.roundToInt().coerceAtLeast(1)
+    val key = RadioArtworkCacheKey(tag, wPx, hPx, layoutDirection)
+    synchronized(RadioArtworkBitmapCache) {
+        RadioArtworkBitmapCache.get(key)?.let { return it }
+    }
+    val bitmap = ImageBitmap(wPx, hPx, ImageBitmapConfig.Argb8888)
+    val canvas = Canvas(bitmap)
+    CanvasDrawScope().draw(
+        density = density,
+        layoutDirection = layoutDirection,
+        canvas = canvas,
+        size = Size(wPx.toFloat(), hPx.toFloat()),
+        block = drawContent
+    )
+    synchronized(RadioArtworkBitmapCache) {
+        RadioArtworkBitmapCache.put(key, bitmap)
+    }
+    return bitmap
+}
+
+private fun Modifier.cachedRadioArtwork(
+    tag: String,
+    drawContent: DrawScope.() -> Unit
+): Modifier = drawWithCache {
+    if (size.width < 1f || size.height < 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val bitmap = getOrBakeRadioArtwork(
+        tag = tag,
+        size = size,
+        density = this,
+        layoutDirection = layoutDirection,
+        drawContent = drawContent
+    )
+    val dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+    onDrawBehind {
+        drawImage(image = bitmap, dstSize = dstSize)
+    }
+}
+
+private fun DrawScope.drawMeshGradientCard(
     shape: Shape,
     palette: MeshPalette,
-    subtleRim: Boolean = true
-): Modifier = drawWithCache {
+    subtleRim: Boolean = true,
+    overlay: (DrawScope.() -> Unit)? = null
+) {
     val w = size.width
     val h = size.height
     val outline = shape.createOutline(size, layoutDirection, this)
@@ -269,33 +344,32 @@ private fun Modifier.meshGradientBackground(
         )
     } else null
 
-    onDrawBehind {
-        if (outlinePath != null) {
-            clipPath(outlinePath) {
-                drawRect(base)
-                drawRect(orb1)
-                drawRect(orb2)
-                if (orb3 != null) drawRect(orb3)
-                if (rimBrush != null && rimStroke != null) {
-                    drawPath(outlinePath, brush = rimBrush, style = rimStroke)
-                }
-            }
-        } else {
-            drawOutline(outline = outline, brush = base)
-            drawOutline(outline = outline, brush = orb1)
-            drawOutline(outline = outline, brush = orb2)
-            if (orb3 != null) drawOutline(outline = outline, brush = orb3)
+    if (outlinePath != null) {
+        clipPath(outlinePath) {
+            drawRect(base)
+            drawRect(orb1)
+            drawRect(orb2)
+            if (orb3 != null) drawRect(orb3)
+            overlay?.invoke(this)
             if (rimBrush != null && rimStroke != null) {
-                drawOutline(outline = outline, brush = rimBrush, style = rimStroke)
+                drawPath(outlinePath, brush = rimBrush, style = rimStroke)
             }
+        }
+    } else {
+        drawOutline(outline = outline, brush = base)
+        drawOutline(outline = outline, brush = orb1)
+        drawOutline(outline = outline, brush = orb2)
+        if (orb3 != null) drawOutline(outline = outline, brush = orb3)
+        overlay?.invoke(this)
+        if (rimBrush != null && rimStroke != null) {
+            drawOutline(outline = outline, brush = rimBrush, style = rimStroke)
         }
     }
 }
 
-private fun Modifier.genreGraphicOverlay(shape: Shape, motifIndex: Int): Modifier = drawWithCache {
+private fun DrawScope.drawGenreMotif(motifIndex: Int) {
     val w = size.width
     val h = size.height
-    val outlinePath = (shape.createOutline(size, layoutDirection, this) as? Outline.Generic)?.path
     val motif = ((motifIndex % 4) + 4) % 4
     when (motif) {
         0 -> {
@@ -305,15 +379,10 @@ private fun Modifier.genreGraphicOverlay(shape: Shape, motifIndex: Int): Modifie
             val r3 = w * 0.41f
             val strokeThin = Stroke(width = 2.dp.toPx())
             val strokeMid = Stroke(width = 3.dp.toPx())
-            onDrawBehind {
-                val drawMotif = {
-                    drawCircle(Color.White.copy(alpha = 0.18f), radius = w * 0.06f, center = center)
-                    drawCircle(Color.White.copy(alpha = 0.16f), radius = r1, center = center, style = strokeMid)
-                    drawCircle(Color.White.copy(alpha = 0.12f), radius = r2, center = center, style = strokeThin)
-                    drawCircle(Color.White.copy(alpha = 0.08f), radius = r3, center = center, style = strokeThin)
-                }
-                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
-            }
+            drawCircle(Color.White.copy(alpha = 0.18f), radius = w * 0.06f, center = center)
+            drawCircle(Color.White.copy(alpha = 0.16f), radius = r1, center = center, style = strokeMid)
+            drawCircle(Color.White.copy(alpha = 0.12f), radius = r2, center = center, style = strokeThin)
+            drawCircle(Color.White.copy(alpha = 0.08f), radius = r3, center = center, style = strokeThin)
         }
         1 -> {
             val barW = 7.dp.toPx()
@@ -323,19 +392,14 @@ private fun Modifier.genreGraphicOverlay(shape: Shape, motifIndex: Int): Modifie
             val alphas = floatArrayOf(0.12f, 0.18f, 0.22f, 0.16f, 0.12f)
             val baseline = h * 0.56f
             val cr = CornerRadius(barW * 0.5f)
-            onDrawBehind {
-                val drawMotif = {
-                    for (i in heights.indices) {
-                        val bh = h * heights[i]
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = alphas[i]),
-                            topLeft = Offset(startX + i * (barW + gap), baseline - bh),
-                            size = Size(barW, bh),
-                            cornerRadius = cr
-                        )
-                    }
-                }
-                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
+            for (i in heights.indices) {
+                val bh = h * heights[i]
+                drawRoundRect(
+                    color = Color.White.copy(alpha = alphas[i]),
+                    topLeft = Offset(startX + i * (barW + gap), baseline - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = cr
+                )
             }
         }
         2 -> {
@@ -343,21 +407,17 @@ private fun Modifier.genreGraphicOverlay(shape: Shape, motifIndex: Int): Modifie
             val stroke1 = Stroke(width = 12.dp.toPx())
             val stroke2 = Stroke(width = 4.dp.toPx())
             val stroke3 = Stroke(width = 2.dp.toPx())
-            onDrawBehind {
-                val drawMotif = {
-                    drawCircle(Color.White.copy(alpha = 0.11f), radius = w * 0.22f, center = center, style = stroke1)
-                    drawCircle(Color.White.copy(alpha = 0.16f), radius = w * 0.35f, center = center, style = stroke2)
-                    drawCircle(Color.White.copy(alpha = 0.10f), radius = w * 0.46f, center = center, style = stroke3)
-                }
-                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
-            }
+            drawCircle(Color.White.copy(alpha = 0.11f), radius = w * 0.22f, center = center, style = stroke1)
+            drawCircle(Color.White.copy(alpha = 0.16f), radius = w * 0.35f, center = center, style = stroke2)
+            drawCircle(Color.White.copy(alpha = 0.10f), radius = w * 0.46f, center = center, style = stroke3)
         }
         else -> {
             val stroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-            val paths = List(3) { i ->
+            val alphas = floatArrayOf(0.20f, 0.15f, 0.10f)
+            for (i in alphas.indices) {
                 val yBase = h * (0.20f + i * 0.11f)
                 val amp = h * (0.09f - i * 0.015f)
-                Path().apply {
+                val path = Path().apply {
                     moveTo(w * 0.28f, yBase)
                     cubicTo(
                         w * 0.48f, yBase - amp * 1.4f,
@@ -365,18 +425,27 @@ private fun Modifier.genreGraphicOverlay(shape: Shape, motifIndex: Int): Modifie
                         w * 1.04f, yBase - amp * 0.6f
                     )
                 }
-            }
-            val alphas = floatArrayOf(0.20f, 0.15f, 0.10f)
-            onDrawBehind {
-                val drawMotif = {
-                    for (i in paths.indices) {
-                        drawPath(paths[i], color = Color.White.copy(alpha = alphas[i]), style = stroke)
-                    }
-                }
-                if (outlinePath != null) clipPath(outlinePath) { drawMotif() } else drawMotif()
+                drawPath(path, color = Color.White.copy(alpha = alphas[i]), style = stroke)
             }
         }
     }
+}
+
+private fun DrawScope.drawDecadeWatermark(watermark: String) {
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(20, 255, 255, 255)
+        textSize = 64.sp.toPx()
+        textAlign = android.graphics.Paint.Align.RIGHT
+        typeface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 900, false)
+        } else {
+            android.graphics.Typeface.DEFAULT_BOLD
+        }
+    }
+    val fm = paint.fontMetrics
+    val x = size.width - 10.dp.toPx()
+    val y = -fm.top - 4.dp.toPx()
+    drawContext.canvas.nativeCanvas.drawText(watermark, x, y, paint)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -491,11 +560,15 @@ fun RadioPage(navController: NavController) {
                     } else {
                         val cardWidth = (available - 18.dp).coerceIn(256.dp, 336.dp)
                         val rowState = rememberTransitionListState(nestedCount = 2)
+                        val rowOverscroll = rememberOverscrollController()
                         LazyRow(
                             state = rowState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .overScrollHorizontal(controller = rowOverscroll, nestedScrollToParent = false),
                             contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start)
+                            flingBehavior = rememberOverscrollFlingBehavior(controller = rowOverscroll) { rowState }
                         ) {
                             item("featured_wander") {
                                 FeaturedStationCard(
@@ -532,11 +605,15 @@ fun RadioPage(navController: NavController) {
                         navController.toUI(UI.LocalArtists)
                     }
                     val rowState = rememberTransitionListState(nestedCount = 3)
+                    val rowOverscroll = rememberOverscrollController()
                     LazyRow(
                         state = rowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .overScrollHorizontal(controller = rowOverscroll, nestedScrollToParent = false),
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start)
+                        flingBehavior = rememberOverscrollFlingBehavior(controller = rowOverscroll) { rowState }
                     ) {
                         itemsIndexed(
                             resolvedCatalog.artists,
@@ -560,11 +637,15 @@ fun RadioPage(navController: NavController) {
                 item("radio_genres") {
                     MusicSectionTitle("类型电台")
                     val rowState = rememberTransitionListState(nestedCount = 3)
+                    val rowOverscroll = rememberOverscrollController()
                     LazyRow(
                         state = rowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .overScrollHorizontal(controller = rowOverscroll, nestedScrollToParent = false),
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start)
+                        flingBehavior = rememberOverscrollFlingBehavior(controller = rowOverscroll) { rowState }
                     ) {
                         itemsIndexed(
                             resolvedCatalog.genres,
@@ -573,9 +654,11 @@ fun RadioPage(navController: NavController) {
                         ) { index, entry ->
                             val station = RadioStation.Genre(entry.name, entry.count)
                             val isActive = activeStation?.id == station.id
+                            val paletteIndex = index % GenrePalettes.size
                             GenreRadioCard(
                                 entry = entry,
-                                palette = GenrePalettes[index % GenrePalettes.size],
+                                paletteIndex = paletteIndex,
+                                palette = GenrePalettes[paletteIndex],
                                 motifIndex = index,
                                 isActive = isActive,
                                 isPlaying = isActive && isActivelyPlaying,
@@ -590,11 +673,15 @@ fun RadioPage(navController: NavController) {
                 item("radio_decades") {
                     MusicSectionTitle("年代电台")
                     val rowState = rememberTransitionListState(nestedCount = 3)
+                    val rowOverscroll = rememberOverscrollController()
                     LazyRow(
                         state = rowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .overScrollHorizontal(controller = rowOverscroll, nestedScrollToParent = false),
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start)
+                        flingBehavior = rememberOverscrollFlingBehavior(controller = rowOverscroll) { rowState }
                     ) {
                         itemsIndexed(
                             resolvedCatalog.decades,
@@ -603,9 +690,11 @@ fun RadioPage(navController: NavController) {
                         ) { index, entry ->
                             val station = RadioStation.Decade(entry.startYear, entry.count)
                             val isActive = activeStation?.id == station.id
+                            val paletteIndex = index % DecadePalettes.size
                             DecadeRadioCard(
                                 entry = entry,
-                                palette = DecadePalettes[index % DecadePalettes.size],
+                                paletteIndex = paletteIndex,
+                                palette = DecadePalettes[paletteIndex],
                                 isActive = isActive,
                                 isPlaying = isActive && isActivelyPlaying,
                                 onClick = { triggerStation(station) }
@@ -637,7 +726,9 @@ private fun FeaturedStationCard(
         modifier = modifier
             .height(170.dp)
             .musicPress(onClick)
-            .meshGradientBackground(FeaturedStationCardShape, cardPalette, subtleRim = true)
+            .cachedRadioArtwork("featured_card_${artworkKind.name}") {
+                drawMeshGradientCard(FeaturedStationCardShape, cardPalette, subtleRim = true)
+            }
             .padding(18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -707,40 +798,35 @@ private fun FeaturedStationArtwork(kind: FeaturedArtworkKind) {
     Box(
         modifier = Modifier
             .size(134.dp)
-            .meshGradientBackground(FeaturedCoverShape, palette, subtleRim = true)
-            .drawWithCache {
-                val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                val minDim = min(size.width, size.height)
-                val outlinePath = (FeaturedCoverShape.createOutline(size, layoutDirection, this) as? Outline.Generic)?.path
-                val glow = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.24f), Color.Transparent),
-                    center = center,
-                    radius = minDim * 0.44f
-                )
-                val stroke = Stroke(width = 1.5.dp.toPx())
-                onDrawBehind {
-                    val drawRings = {
-                        drawCircle(brush = glow, radius = minDim * 0.44f, center = center)
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.22f),
-                            radius = minDim * 0.24f,
-                            center = center,
-                            style = stroke
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.13f),
-                            radius = minDim * 0.36f,
-                            center = center,
-                            style = stroke
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.07f),
-                            radius = minDim * 0.48f,
-                            center = center,
-                            style = stroke
-                        )
-                    }
-                    if (outlinePath != null) clipPath(outlinePath) { drawRings() } else drawRings()
+            .cachedRadioArtwork("featured_art_${kind.name}") {
+                drawMeshGradientCard(FeaturedCoverShape, palette, subtleRim = true) {
+                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                    val minDim = min(size.width, size.height)
+                    val glow = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.24f), Color.Transparent),
+                        center = center,
+                        radius = minDim * 0.44f
+                    )
+                    val stroke = Stroke(width = 1.5.dp.toPx())
+                    drawCircle(brush = glow, radius = minDim * 0.44f, center = center)
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.22f),
+                        radius = minDim * 0.24f,
+                        center = center,
+                        style = stroke
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.13f),
+                        radius = minDim * 0.36f,
+                        center = center,
+                        style = stroke
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.07f),
+                        radius = minDim * 0.48f,
+                        center = center,
+                        style = stroke
+                    )
                 }
             },
         contentAlignment = Alignment.Center
@@ -793,11 +879,9 @@ private fun ArtistRadioCard(
         Spacer(
             Modifier
                 .matchParentSize()
-                .drawWithCache {
+                .cachedRadioArtwork("artist_bottom_scrim") {
                     val outline = RadioTileShape.createOutline(size, layoutDirection, this)
-                    onDrawBehind {
-                        drawOutline(outline = outline, brush = ArtistBottomScrim)
-                    }
+                    drawOutline(outline = outline, brush = ArtistBottomScrim)
                 }
         )
         if (isActive) {
@@ -857,18 +941,23 @@ private fun ArtistRadioCard(
 @Composable
 private fun GenreRadioCard(
     entry: RadioGenreEntry,
+    paletteIndex: Int,
     palette: MeshPalette,
     motifIndex: Int,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
+    val motif = ((motifIndex % 4) + 4) % 4
     Box(
         modifier = Modifier
             .size(156.dp)
             .musicPress(onClick)
-            .meshGradientBackground(RadioTileShape, palette, subtleRim = true)
-            .genreGraphicOverlay(RadioTileShape, motifIndex)
+            .cachedRadioArtwork("genre_${paletteIndex}_$motif") {
+                drawMeshGradientCard(RadioTileShape, palette, subtleRim = true) {
+                    drawGenreMotif(motif)
+                }
+            }
             .padding(14.dp)
     ) {
         Row(
@@ -921,6 +1010,7 @@ private fun GenreRadioCard(
 @Composable
 private fun DecadeRadioCard(
     entry: RadioDecadeEntry,
+    paletteIndex: Int,
     palette: MeshPalette,
     isActive: Boolean,
     isPlaying: Boolean,
@@ -934,42 +1024,31 @@ private fun DecadeRadioCard(
             .width(156.dp)
             .height(110.dp)
             .musicPress(onClick)
-            .clip(RadioTileShape)
-            .meshGradientBackground(RadioTileShape, palette, subtleRim = true)
+            .cachedRadioArtwork("decade_${paletteIndex}_$watermark") {
+                drawMeshGradientCard(RadioTileShape, palette, subtleRim = true) {
+                    drawDecadeWatermark(watermark)
+                }
+            }
+            .padding(14.dp)
     ) {
         Text(
-            text = watermark,
-            color = Color.White.copy(alpha = 0.08f),
-            fontSize = 64.sp,
-            fontWeight = FontWeight.Black,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = 10.dp)
+            text = "${entry.startYear}s",
+            color = Color.White,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.align(Alignment.TopStart)
         )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp)
+        Row(
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${entry.startYear}s",
-                color = Color.White,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.align(Alignment.TopStart)
+                text = if (isActive) (if (isPlaying) "播放中" else "已暂停") else "${entry.count} 首歌曲",
+                color = Color.White.copy(alpha = 0.80f),
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
             )
-            Row(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isActive) (if (isPlaying) "播放中" else "已暂停") else "${entry.count} 首歌曲",
-                    color = Color.White.copy(alpha = 0.80f),
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                RadioPlayButton(isPlaying = isPlaying, size = 32.dp)
-            }
+            RadioPlayButton(isPlaying = isPlaying, size = 32.dp)
         }
     }
 }

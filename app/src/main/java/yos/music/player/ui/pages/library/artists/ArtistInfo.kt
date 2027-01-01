@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cormor.overscroll.core.overScrollHorizontal
 import com.cormor.overscroll.core.overScrollVertical
 import com.cormor.overscroll.core.rememberOverscrollController
 import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
@@ -520,7 +521,14 @@ fun ArtistInfo(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                             )
+                            val albumsRowState = rememberTransitionListState(nestedCount = 3)
+                            val albumsOverscroll = rememberOverscrollController()
                             LazyRow(
+                                state = albumsRowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .overScrollHorizontal(controller = albumsOverscroll, nestedScrollToParent = false),
+                                flingBehavior = rememberOverscrollFlingBehavior(controller = albumsOverscroll) { albumsRowState },
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {

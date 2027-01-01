@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +74,9 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.cormor.overscroll.core.overScrollHorizontal
+import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,6 +117,7 @@ import kotlin.math.abs
 
 private val ReplayBannerShape = YosRoundedCornerShape(22.dp)
 private val ReplayRankCoverShape = YosRoundedCornerShape(8.dp)
+private val TopRadioCardShape = YosRoundedCornerShape(14.dp)
 private val TopRadioFallbackBrush = Brush.linearGradient(
     colors = listOf(Color(0xFF424A63), Color(0xFF1F2536)),
     start = Offset.Zero,
@@ -500,8 +505,14 @@ private fun ReplayPeriodChipStrip(
             if (showWeekChip) add("week" to "近 7 天")
         }
     }
+    val rowState = rememberTransitionListState(nestedCount = 4)
+    val overscroll = rememberOverscrollController()
     LazyRow(
-        modifier = Modifier.fillMaxWidth(),
+        state = rowState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false),
+        flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { rowState },
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp + LocalLandscapeEndInset.current,
@@ -520,9 +531,8 @@ private fun ReplayPeriodChipStrip(
             }
             Box(
                 modifier = Modifier
-                    .clip(SmoothPillShape)
-                    .background(bg)
-                    .clickable { onSelect(key) }
+                    .musicPress { onSelect(key) }
+                    .background(bg, SmoothPillShape)
                     .padding(horizontal = 15.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -880,19 +890,20 @@ private fun TopRadioRow(radios: List<ReplayRadioEntry>, onPlay: (ReplayRadioEntr
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = (maxWidth - 40.dp - endInset).coerceAtLeast(1.dp)
         val card = ((available - 28.dp) * 0.44f).coerceIn(112.dp, 164.dp)
+        val rowState = rememberTransitionListState(nestedCount = 3)
+        val overscroll = rememberOverscrollController()
         LazyRow(
-            state = rememberTransitionListState(nestedCount = 3),
+            state = rowState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false),
+            flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { rowState },
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             itemsIndexed(radios, key = { _, entry -> "top_radio_${entry.stationId}" }) { _, entry ->
                 Column(Modifier.width(card).musicPress { onPlay(entry) }) {
-                    Box(
-                        modifier = Modifier
-                            .size(card)
-                            .clip(YosRoundedCornerShape(14.dp))
-                            .background(TopRadioFallbackBrush)
-                    ) {
+                    Box(modifier = Modifier.size(card)) {
                         if (entry.cover != null) {
                             ShadowImageWithCache(
                                 dataLambda = { entry.cover },
@@ -902,8 +913,27 @@ private fun TopRadioRow(radios: List<ReplayRadioEntry>, onPlay: (ReplayRadioEntr
                                 shadowAlpha = 0f,
                                 imageQuality = ImageQuality.HIGH
                             )
-                            Box(Modifier.fillMaxSize().background(TopRadioBottomScrim))
+                            Spacer(
+                                Modifier
+                                    .fillMaxSize()
+                                    .drawWithCache {
+                                        val outline = TopRadioCardShape.createOutline(size, layoutDirection, this)
+                                        onDrawBehind {
+                                            drawOutline(outline = outline, brush = TopRadioBottomScrim)
+                                        }
+                                    }
+                            )
                         } else {
+                            Spacer(
+                                Modifier
+                                    .fillMaxSize()
+                                    .drawWithCache {
+                                        val outline = TopRadioCardShape.createOutline(size, layoutDirection, this)
+                                        onDrawBehind {
+                                            drawOutline(outline = outline, brush = TopRadioFallbackBrush)
+                                        }
+                                    }
+                            )
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_tab_radio),
@@ -999,8 +1029,14 @@ internal fun TopArtistRow(navController: NavController, artists: List<TopArtistE
     val scope = rememberCoroutineScope()
     val playing = MediaController.musicPlaying.value?.artists
     val active = remember(playing) { MediaController.musicPlaying.value?.artistsList.orEmpty() }
+    val rowState = rememberTransitionListState(nestedCount = 4)
+    val overscroll = rememberOverscrollController()
     LazyRow(
-        state = rememberTransitionListState(nestedCount = 4),
+        state = rowState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false),
+        flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { rowState },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp + LocalLandscapeEndInset.current),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -1029,8 +1065,14 @@ internal fun TopAlbumRow(navController: NavController, albums: List<TopAlbumEntr
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = (maxWidth - 40.dp - endInset).coerceAtLeast(1.dp)
         val card = ((available - 28.dp) * 0.44f).coerceIn(112.dp, 164.dp)
+        val rowState = rememberTransitionListState(nestedCount = 3)
+        val overscroll = rememberOverscrollController()
         LazyRow(
-            state = rememberTransitionListState(nestedCount = 3),
+            state = rowState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false),
+            flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { rowState },
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp + endInset),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {

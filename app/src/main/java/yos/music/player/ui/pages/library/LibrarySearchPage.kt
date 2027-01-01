@@ -58,6 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.cormor.overscroll.core.overScrollHorizontal
+import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.filled.Star
 import kotlinx.coroutines.Dispatchers
@@ -303,8 +306,16 @@ internal fun LibrarySearchPage(navController: NavController, query: State<String
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
+                        val recentScrollState = rememberScrollState()
+                        val recentOverscroll = rememberOverscrollController()
                         Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            Modifier
+                                .fillMaxWidth()
+                                .overScrollHorizontal(controller = recentOverscroll, nestedScrollToParent = false)
+                                .horizontalScroll(
+                                    state = recentScrollState,
+                                    flingBehavior = rememberOverscrollFlingBehavior(controller = recentOverscroll) { recentScrollState }
+                                )
                                 .padding(start = 20.dp, end = 20.dp + endInset, bottom = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -436,8 +447,19 @@ private fun BrowseCard(section: SearchSection, label: String, cover: Uri?, modif
 
 @Composable
 private fun SearchFilters(current: SearchSection?, select: (SearchSection?) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val scrollState = rememberScrollState()
+    val overscroll = rememberOverscrollController()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .overScrollHorizontal(controller = overscroll, nestedScrollToParent = false)
+            .horizontalScroll(
+                state = scrollState,
+                flingBehavior = rememberOverscrollFlingBehavior(controller = overscroll) { scrollState }
+            )
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         for (section in listOf(null) + searchSections) {
             val active = section == current
             val colors = MaterialTheme.colorScheme

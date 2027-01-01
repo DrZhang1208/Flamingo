@@ -572,6 +572,25 @@ internal object ReplayPeriodStatsCache {
     }
 }
 
+internal suspend fun prewarmListenStatsUiData(): ListenStatsUiData? {
+    val key = currentStatsKey()
+    listenStatsCache?.takeIf { it.key == key }?.let { return it.data }
+    return listenStatsComputeMutex.withLock {
+        val hit = listenStatsCache
+        if (hit?.key == key) return@withLock hit.data
+        val computed = withContext(Dispatchers.Default) {
+            runCatching { computeListenStatsUiData(key.songs) }
+        }.getOrElse {
+            android.util.Log.e("Flamingo", "听歌统计预热失败", it)
+            return@withLock null
+        }
+        if (key == currentStatsKey()) {
+            listenStatsCache = ListenStatsSnapshot(key, computed)
+        }
+        computed
+    }
+}
+
 @Composable
 fun rememberListenStatsUiData(): ListenStatsUiData? {
     val key = currentStatsKey()

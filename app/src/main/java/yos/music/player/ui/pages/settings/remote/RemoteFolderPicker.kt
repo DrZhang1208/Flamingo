@@ -46,6 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.cormor.overscroll.core.overScrollHorizontal
+import com.cormor.overscroll.core.rememberOverscrollController
+import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -218,13 +221,18 @@ fun RemoteFolderPicker(navController: NavController, serverId: String?, onBack: 
                 val accent = MaterialTheme.colorScheme.primary
                 val isDark = yos.music.player.ui.theme.isFlamingoInDarkMode()
                 val breadcrumbScroll = rememberScrollState()
+                val breadcrumbOverscroll = rememberOverscrollController()
                 LaunchedEffect(currentPath) {
                     breadcrumbScroll.animateScrollTo(breadcrumbScroll.maxValue)
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(breadcrumbScroll)
+                        .overScrollHorizontal(controller = breadcrumbOverscroll, nestedScrollToParent = false)
+                        .horizontalScroll(
+                            state = breadcrumbScroll,
+                            flingBehavior = rememberOverscrollFlingBehavior(controller = breadcrumbOverscroll) { breadcrumbScroll }
+                        )
                         .padding(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
