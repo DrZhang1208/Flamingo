@@ -128,11 +128,7 @@ private fun QueueLoopIcon(painter: Painter, activeProgress: State<Float>) {
                     is Outline.Generic -> drawPath(
                         outline.path, color = Color.White.copy(alpha = 0.9f * progress)
                     )
-                    is Outline.Rounded -> drawRoundRect(
-                        color = Color.White.copy(alpha = 0.9f * progress),
-                        cornerRadius = outline.roundRect.topLeftCornerRadius
-                    )
-                    is Outline.Rectangle -> drawRect(
+                    else -> drawRect(
                         color = Color.White.copy(alpha = 0.9f * progress)
                     )
                 }

@@ -23,9 +23,8 @@ internal class DialogShadowShape(
         val outline = surfaceShape.createOutline(surfaceSize, layoutDirection, density)
         return Outline.Generic(Path().apply {
             when (outline) {
-                is Outline.Rectangle -> addRect(outline.rect)
-                is Outline.Rounded -> addRoundRect(outline.roundRect)
                 is Outline.Generic -> addPath(outline.path)
+                else -> addRect(outline.bounds)
             }
             // Material positions its clipped Surface inside the outer shadow layer.
             translate(Offset(padding, padding + sheetOffset))

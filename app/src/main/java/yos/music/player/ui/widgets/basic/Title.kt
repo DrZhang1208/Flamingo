@@ -270,7 +270,7 @@ private fun BaseTitleGrid(
             compositingStrategy = LayerCompositingStrategy.Offscreen
         )
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val topCaptureHeight = statusBarTop + 128.dp
+        val topCaptureHeight = statusBarTop + TitleBackdropExtraHeight
         val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
         val overscrollController = rememberOverscrollController()
@@ -411,7 +411,7 @@ private fun BaseTitleList(
             compositingStrategy = LayerCompositingStrategy.Offscreen
         )
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val topCaptureHeight = statusBarTop + 128.dp
+        val topCaptureHeight = statusBarTop + TitleBackdropExtraHeight
         val useLegacyHaze = glassMode == LiquidGlassRenderMode.LEGACY_BLUR
 
         TitleBackdropStage(
@@ -625,11 +625,10 @@ private fun Modifier.titleContentSource(
     )
 }
 
-// Soft, continuous progressive blur tuning for the floating top bar:
-// ULTRA samples at half or quarter resolution depending on the maximum blur
-// radius in pixels. STANDARD uses a uniform blur and a gradual veil.
 private val TitleProgressiveBlurExtraHeight = 92.dp
 private const val TitleProgressiveBlurMaxDp = 11f
+// Capture real rows below the bar for the 3σ blur, with room for texel rounding.
+private val TitleBackdropExtraHeight = TitleProgressiveBlurExtraHeight + (3 * TitleProgressiveBlurMaxDp).dp + 3.dp
 private const val TitleProgressiveBlurCurveExponent = 1.35f
 private const val TitleProgressiveBlurVeilAlphaLight = 0.54f
 private const val TitleProgressiveBlurVeilAlphaDark = 0.48f

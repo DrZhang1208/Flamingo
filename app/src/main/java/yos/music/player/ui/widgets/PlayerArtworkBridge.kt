@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import yos.music.liquidglass.addSuperellipseRoundRect
 import yos.music.player.ui.theme.YosRoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -25,13 +26,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
@@ -240,12 +240,9 @@ internal fun PlayerArtworkBridgeOverlay(
                     )
                     when (outline) {
                         is Outline.Generic -> clipPath(outline.path) { with(artwork) { draw(size) } }
-                        is Outline.Rounded -> clipPath(outlineCache.roundedPathFor(outline)) {
-                            with(artwork) { draw(size) }
-                        }
                         // 矩形分支免 Path 分配，直接 clipRect
-                        is Outline.Rectangle -> clipRect(
-                            outline.rect.left, outline.rect.top, outline.rect.right, outline.rect.bottom
+                        else -> clipRect(
+                            outline.bounds.left, outline.bounds.top, outline.bounds.right, outline.bounds.bottom
                         ) { with(artwork) { draw(size) } }
                     }
                 }
@@ -259,8 +256,6 @@ private class ArtworkClipOutlineCache {
     private var cachedRadiusKey: Int = Int.MIN_VALUE
     private var cachedDir: LayoutDirection? = null
     private var cachedOutline: Outline? = null
-    private var cachedRoundedOutline: Outline.Rounded? = null
-    private val reusableRoundedPath = Path()
     private val reusableFastPath = Path()
     private var fastPathSize: Size = Size.Unspecified
     private var fastPathRadiusKey: Int = Int.MIN_VALUE
@@ -269,8 +264,9 @@ private class ArtworkClipOutlineCache {
         val radiusKey = (radiusPx * 4f).toInt()
         if (fastPathSize != size || fastPathRadiusKey != radiusKey) {
             reusableFastPath.reset()
-            reusableFastPath.addRoundRect(
-                RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx, radiusPx))
+            reusableFastPath.addSuperellipseRoundRect(
+                Rect(0f, 0f, size.width, size.height),
+                radiusPx
             )
             fastPathSize = size
             fastPathRadiusKey = radiusKey
@@ -304,15 +300,6 @@ private class ArtworkClipOutlineCache {
         cachedOutline = built
         return built
     }
-
-    fun roundedPathFor(outline: Outline.Rounded): Path {
-        if (cachedRoundedOutline !== outline) {
-            reusableRoundedPath.reset()
-            reusableRoundedPath.addRoundRect(outline.roundRect)
-            cachedRoundedOutline = outline
-        }
-        return reusableRoundedPath
-    }
 }
 
 /** Draw in the cover's local surface before its clipped image, never in a sibling
@@ -337,8 +324,10 @@ private object ArtworkShadowMask {
             fun lobe(blur: Float, offset: Float, alpha: Int) {
                 paint.color = android.graphics.Color.argb(alpha, 0, 0, 0)
                 paint.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
-                canvas.drawRoundRect(android.graphics.RectF(PAD, PAD + offset,
-                    PAD + SIDE, PAD + SIDE + offset), 10f, 10f, paint)
+                val smoothPath = Path().apply {
+                    addSuperellipseRoundRect(Rect(PAD, PAD + offset, PAD + SIDE, PAD + SIDE + offset), 10f)
+                }.asAndroidPath()
+                canvas.drawPath(smoothPath, paint)
             }
             lobe(18f, 14f, 50)
             lobe(7f, 8f, 24)

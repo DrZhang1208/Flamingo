@@ -467,31 +467,47 @@ half4 main(float2 fragCoord) {
 }
 """
 
-/**
- * Single-tap feather & atmospheric veil shader paired with a 1/4-resolution
- * hardware [android.graphics.RenderEffect.createBlurEffect] for floating top
- * bars. Replaces the previous 4-pass full-res 33-tap AGSL chain (132 fetches +
- * 64 exp() per pixel) with 1 texel fetch at 1/16th pixel count while keeping a
- * seamless, zero-seam progressive fade and strict bounds clipping.
- *
- * - uParams.x = progress (0..1)
- * - uParams.y = direction (0.0 = max blur at y=0, 1.0 = max blur at y=height)
- * - uParams.z = curveExponent
- */
+// uSizePx is the visible strip in texture space. Only sampling sees the extra
+// border. The vertical curve and the kernel limits stay anchored to the pane.
+private const val PROGRESSIVE_COORDINATES = """
+uniform float2 uSizePx;
+uniform float uPaddingPx;
+uniform float3 uParams; // sigma or progress, direction, exponent
+
+float progressAt(float y) {
+    float t = clamp((y - uPaddingPx) / max(uSizePx.y, 1.0), 0.0, 1.0);
+    return uParams.y < 0.5 ? 1.0 - t : t;
+}
+
+float2 stripCoords(float2 p) {
+    float2 extent = ceil(uSizePx) + 2.0 * uPaddingPx;
+    return clamp(p, float2(0.5), extent - float2(0.5));
+}
+
+// The last two passes only need an extra texel for bilinear upscaling.
+bool outsidePane(float p, float extent) {
+    return p < uPaddingPx - 1.0 || p > uPaddingPx + extent + 1.0;
+}
+"""
+
+// Keep coverage independent of the filter input. Partly transparent samples
+// must not reveal sharp content underneath a fully blurred row.
+private const val PROGRESSIVE_COLOR = """
+uniform float4 uVeil;
+
+float3 stripColor(float4 blurred) {
+    return blurred.a > 1e-4 ? blurred.rgb / blurred.a : uVeil.rgb;
+}
+"""
+
+/** Full-resolution hardware blur followed by a vertical mask and tint. */
 const val LIQUID_GLASS_PROGRESSIVE_VEIL_SHADER = """
 uniform shader uBlurred;
-uniform float2 uSizePx;
-uniform float3 uParams;
-uniform float4 uVeil; // straight RGB + maxAlpha
+$PROGRESSIVE_COORDINATES
+$PROGRESSIVE_COLOR
 
 half4 main(float2 fragCoord) {
-    if (fragCoord.x < 0.0 || fragCoord.y < 0.0 || fragCoord.x > uSizePx.x || fragCoord.y > uSizePx.y) {
-        return half4(0.0);
-    }
-    float h = max(uSizePx.y, 1.0);
-    float rawT = uParams.y < 0.5
-        ? clamp(1.0 - fragCoord.y / h, 0.0, 1.0)
-        : clamp(fragCoord.y / h, 0.0, 1.0);
+    float rawT = progressAt(fragCoord.y);
     float curved = pow(rawT, max(uParams.z, 0.25));
     float progress = clamp(uParams.x, 0.0, 1.0);
     float blurMask = smoothstep(0.0, 1.0, curved) * progress;
@@ -499,10 +515,8 @@ half4 main(float2 fragCoord) {
         return half4(0.0);
     }
 
-    float2 clamped = clamp(fragCoord, float2(0.5), max(uSizePx - float2(0.5), float2(0.5)));
-    float4 blurred = float4(uBlurred.eval(clamped));
-    float baseAlpha = clamp(blurred.a, 0.0, 1.0);
-    float3 rgb = blurred.rgb + uVeil.rgb * (1.0 - baseAlpha);
+    float4 blurred = float4(uBlurred.eval(stripCoords(fragCoord)));
+    float3 rgb = stripColor(blurred);
 
     float veilEase = smoothstep(0.0, 1.0, rawT);
     float veilCover = clamp(uVeil.a * veilEase * veilEase * progress, 0.0, 1.0);
@@ -517,26 +531,19 @@ half4 main(float2 fragCoord) {
  * Half-resolution Stage 1 (Nyquist band-limiting prefilter, 1D Horizontal & Vertical)
  * for true variable-radius progressive content blur in [LiquidGlassQuality.ULTRA].
  *
- * Early-outs to 1 tap where blur sigma is small (trailing half of the bar), and
- * limits tap count to 15 taps/pass at 0.5x resolution (~1/4 pixels) so total GPU
- * cost drops ~7x compared to full-resolution 33-tap passes while preventing any
- * grid / dot-matrix aliasing on crisp text.
+ * Samples once at small sigma and otherwise uses 17 taps per axis.
  */
 const val LIQUID_GLASS_PROGRESSIVE_PREFILTER_H_SHADER = """
 uniform shader uContent;
-uniform float2 uSizePx;
-uniform float3 uParams;
+$PROGRESSIVE_COORDINATES
 
 float4 sampleClamped(float2 p) {
-    float2 c = clamp(p, float2(0.5), max(uSizePx - float2(0.5), float2(0.5)));
+    float2 c = stripCoords(p);
     return float4(uContent.eval(c));
 }
 
 half4 main(float2 fragCoord) {
-    float h = max(uSizePx.y, 1.0);
-    float rawT = uParams.y < 0.5
-        ? clamp(1.0 - fragCoord.y / h, 0.0, 1.0)
-        : clamp(fragCoord.y / h, 0.0, 1.0);
+    float rawT = progressAt(fragCoord.y);
     float curved = pow(rawT, max(uParams.z, 0.25));
     float blurT = smoothstep(0.0, 1.0, curved);
     float sigma = uParams.x * blurT;
@@ -548,8 +555,8 @@ half4 main(float2 fragCoord) {
         return half4(sampleClamped(fragCoord));
     }
 
-    float fineRadius = min(fineSigma * 2.05, 10.0);
-    float stepPx = fineRadius / 4.0;
+    float fineRadius = min(fineSigma * 2.15, 16.0);
+    float stepPx = fineRadius / 8.0;
     float invTwoSigmaSq = 0.5 / max(fineSigma * fineSigma, 1e-3);
     // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
     float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
@@ -558,7 +565,7 @@ half4 main(float2 fragCoord) {
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= 8; i++) {
         float offset = float(i) * stepPx;
         w *= ratio;
         ratio *= ratioStep;
@@ -572,32 +579,28 @@ half4 main(float2 fragCoord) {
 
 const val LIQUID_GLASS_PROGRESSIVE_PREFILTER_V_SHADER = """
 uniform shader uPreH;
-uniform float2 uSizePx;
-uniform float3 uParams;
+$PROGRESSIVE_COORDINATES
 
 float4 sampleClamped(float2 p) {
-    float2 c = clamp(p, float2(0.5), max(uSizePx - float2(0.5), float2(0.5)));
+    float2 c = stripCoords(p);
     return float4(uPreH.eval(c));
 }
 
 half4 main(float2 fragCoord) {
-    float h = max(uSizePx.y, 1.0);
-    float rawT = uParams.y < 0.5
-        ? clamp(1.0 - fragCoord.y / h, 0.0, 1.0)
-        : clamp(fragCoord.y / h, 0.0, 1.0);
+    float rawT = progressAt(fragCoord.y);
     float curved = pow(rawT, max(uParams.z, 0.25));
     float blurT = smoothstep(0.0, 1.0, curved);
     float sigma = uParams.x * blurT;
 
-    float coarseRadius = min(sigma * 2.20, h * 0.65);
+    float coarseRadius = min(sigma * 2.20, uSizePx.y * 0.65);
     float coarseStep = coarseRadius / 8.0;
     float fineSigma = coarseStep * 0.90;
     if (fineSigma <= 0.48) {
         return half4(sampleClamped(fragCoord));
     }
 
-    float fineRadius = min(fineSigma * 2.05, 10.0);
-    float stepPx = fineRadius / 4.0;
+    float fineRadius = min(fineSigma * 2.15, 16.0);
+    float stepPx = fineRadius / 8.0;
     float invTwoSigmaSq = 0.5 / max(fineSigma * fineSigma, 1e-3);
     // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
     float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
@@ -606,7 +609,7 @@ half4 main(float2 fragCoord) {
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= 8; i++) {
         float offset = float(i) * stepPx;
         w *= ratio;
         ratio *= ratioStep;
@@ -624,19 +627,17 @@ half4 main(float2 fragCoord) {
  */
 const val LIQUID_GLASS_PROGRESSIVE_BLUR_H_SHADER = """
 uniform shader uContent;
-uniform float2 uSizePx;
-uniform float3 uParams;
+$PROGRESSIVE_COORDINATES
 
 float4 sampleClamped(float2 p) {
-    float2 c = clamp(p, float2(0.5), max(uSizePx - float2(0.5), float2(0.5)));
+    float2 c = stripCoords(p);
     return float4(uContent.eval(c));
 }
 
 half4 main(float2 fragCoord) {
-    float h = max(uSizePx.y, 1.0);
-    float rawT = uParams.y < 0.5
-        ? clamp(1.0 - fragCoord.y / h, 0.0, 1.0)
-        : clamp(fragCoord.y / h, 0.0, 1.0);
+    // The vertical pass uses the same X for every tap.
+    if (outsidePane(fragCoord.x, uSizePx.x)) return half4(0.0);
+    float rawT = progressAt(fragCoord.y);
     float curved = pow(rawT, max(uParams.z, 0.25));
     float blurT = smoothstep(0.0, 1.0, curved);
     float sigma = uParams.x * blurT;
@@ -644,8 +645,8 @@ half4 main(float2 fragCoord) {
         return half4(sampleClamped(fragCoord));
     }
 
-    float radius = min(sigma * 2.00, uSizePx.x * 0.45);
-    float stepPx = radius / 6.0;
+    float radius = min(sigma * 2.20, uSizePx.x * 0.45);
+    float stepPx = radius / 8.0;
     float invTwoSigmaSq = 0.5 / max(sigma * sigma, 1e-3);
     // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
     float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
@@ -654,7 +655,7 @@ half4 main(float2 fragCoord) {
 
     float4 sum = sampleClamped(fragCoord);
     float total = 1.0;
-    for (int i = 1; i <= 6; i++) {
+    for (int i = 1; i <= 8; i++) {
         float offset = float(i) * stepPx;
         w *= ratio;
         ratio *= ratioStep;
@@ -674,23 +675,17 @@ half4 main(float2 fragCoord) {
  */
 const val LIQUID_GLASS_PROGRESSIVE_BLUR_V_SHADER = """
 uniform shader uPassH;
-uniform float2 uSizePx;
-uniform float3 uParams;
-uniform float4 uVeil; // straight RGB + maxAlpha
+$PROGRESSIVE_COORDINATES
+$PROGRESSIVE_COLOR
 
 float4 sampleClamped(float2 p) {
-    float2 c = clamp(p, float2(0.5), max(uSizePx - float2(0.5), float2(0.5)));
+    float2 c = stripCoords(p);
     return float4(uPassH.eval(c));
 }
 
 half4 main(float2 fragCoord) {
-    if (fragCoord.x < 0.0 || fragCoord.y < 0.0 || fragCoord.x > uSizePx.x || fragCoord.y > uSizePx.y) {
-        return half4(0.0);
-    }
-    float h = max(uSizePx.y, 1.0);
-    float rawT = uParams.y < 0.5
-        ? clamp(1.0 - fragCoord.y / h, 0.0, 1.0)
-        : clamp(fragCoord.y / h, 0.0, 1.0);
+    if (outsidePane(fragCoord.x, uSizePx.x) || outsidePane(fragCoord.y, uSizePx.y)) return half4(0.0);
+    float rawT = progressAt(fragCoord.y);
     if (rawT <= 0.002) {
         return half4(0.0);
     }
@@ -702,8 +697,8 @@ half4 main(float2 fragCoord) {
     if (sigma <= 0.35) {
         blurred = sampleClamped(fragCoord);
     } else {
-        float radius = min(sigma * 2.00, h * 0.65);
-        float stepPx = radius / 6.0;
+        float radius = min(sigma * 2.20, uSizePx.y * 0.65);
+        float stepPx = radius / 8.0;
         float invTwoSigmaSq = 0.5 / max(sigma * sigma, 1e-3);
         // Gaussian weight w(i) = r^(i*i). Consecutive ratios are r, r^3, r^5, ...
         float ratio = exp(-(stepPx * stepPx) * invTwoSigmaSq);
@@ -712,7 +707,7 @@ half4 main(float2 fragCoord) {
 
         float4 sum = sampleClamped(fragCoord);
         float total = 1.0;
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 8; i++) {
             float offset = float(i) * stepPx;
             w *= ratio;
             ratio *= ratioStep;
@@ -723,15 +718,13 @@ half4 main(float2 fragCoord) {
         blurred = sum / max(total, 1e-4);
     }
 
-    float baseAlpha = clamp(blurred.a, 0.0, 1.0);
-    float3 rgb = blurred.rgb + uVeil.rgb * (1.0 - baseAlpha);
+    float3 rgb = stripColor(blurred);
 
     float veilEase = smoothstep(0.0, 1.0, rawT);
     float veilCover = clamp(uVeil.a * veilEase * veilEase * veilEase, 0.0, 1.0);
     float3 outRgb = mix(rgb, uVeil.rgb, veilCover);
 
-    float edgeMask = smoothstep(0.0, 0.28, rawT);
-    float outAlpha = clamp(max(baseAlpha, veilCover) * edgeMask, 0.0, 1.0);
+    float outAlpha = smoothstep(0.0, 0.28, rawT);
     return half4(half3(outRgb * outAlpha), half(outAlpha));
 }
 """

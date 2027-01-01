@@ -192,10 +192,6 @@ private class RoundedMaskBrush(private val shape: Shape, private val density: De
         }
         when (val outline = shape.createOutline(Size(w.toFloat(), h.toFloat()), LayoutDirection.Ltr, density)) {
             is Outline.Generic -> canvas.drawPath(outline.path.asAndroidPath(), paint)
-            is Outline.Rounded -> {
-                val r = outline.roundRect
-                canvas.drawRoundRect(r.left, r.top, r.right, r.bottom, r.topLeftCornerRadius.x, r.topLeftCornerRadius.y, paint)
-            }
             else -> canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         }
         return android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)

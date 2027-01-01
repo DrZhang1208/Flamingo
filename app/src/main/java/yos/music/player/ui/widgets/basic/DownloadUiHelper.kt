@@ -25,16 +25,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.filled.ArrowDownCircle
 import io.github.alexzhirkevich.cupertino.icons.filled.Star
+import yos.music.liquidglass.addSuperellipseRoundRect
 import yos.music.player.data.download.DownloadRecord
 import yos.music.player.data.download.DownloadStatus
 import yos.music.player.data.download.EnqueueOutcome
@@ -246,21 +246,20 @@ fun NowPlayingAudioBars(
             delay(42L)
         }
     }
+    val barPath = remember { Path() }
     Canvas(barModifier) {
         val count = AudioBarDurationsMs.size
         val barW = 2.dp.toPx()
         val gap = (size.width - barW * count) / (count - 1).coerceAtLeast(1)
-        val corner = CornerRadius(barW / 2f, barW / 2f)
+        val radiusPx = barW / 2f
         if (!shouldAnimate) {
             val h = size.height * 0.24f
             val y = (size.height - h) / 2f
             for (i in 0 until count) {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(i * (barW + gap), y),
-                    size = Size(barW, h),
-                    cornerRadius = corner
-                )
+                val x = i * (barW + gap)
+                barPath.reset()
+                barPath.addSuperellipseRoundRect(Rect(x, y, x + barW, y + h), radiusPx)
+                drawPath(barPath, color = color)
             }
             return@Canvas
         }
@@ -276,12 +275,11 @@ fun NowPlayingAudioBars(
                 AudioBarMaxFractions[i] - (AudioBarMaxFractions[i] - AudioBarMinFractions[i]) * eased
             }
             val h = size.height * frac
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(i * (barW + gap), (size.height - h) / 2f),
-                size = Size(barW, h),
-                cornerRadius = corner
-            )
+            val x = i * (barW + gap)
+            val y = (size.height - h) / 2f
+            barPath.reset()
+            barPath.addSuperellipseRoundRect(Rect(x, y, x + barW, y + h), radiusPx)
+            drawPath(barPath, color = color)
         }
     }
 }

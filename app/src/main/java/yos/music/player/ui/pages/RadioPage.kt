@@ -36,8 +36,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas
@@ -73,6 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.liquidglass.SmoothPillShape
+import yos.music.liquidglass.addSuperellipseRoundRect
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.utils.others.Vibrator
@@ -391,15 +392,15 @@ private fun DrawScope.drawGenreMotif(motifIndex: Int) {
             val heights = floatArrayOf(0.20f, 0.34f, 0.46f, 0.28f, 0.18f)
             val alphas = floatArrayOf(0.12f, 0.18f, 0.22f, 0.16f, 0.12f)
             val baseline = h * 0.56f
-            val cr = CornerRadius(barW * 0.5f)
+            val radiusPx = barW * 0.5f
+            val barPath = Path()
             for (i in heights.indices) {
                 val bh = h * heights[i]
-                drawRoundRect(
-                    color = Color.White.copy(alpha = alphas[i]),
-                    topLeft = Offset(startX + i * (barW + gap), baseline - bh),
-                    size = Size(barW, bh),
-                    cornerRadius = cr
-                )
+                val left = startX + i * (barW + gap)
+                val top = baseline - bh
+                barPath.reset()
+                barPath.addSuperellipseRoundRect(Rect(left, top, left + barW, baseline), radiusPx)
+                drawPath(path = barPath, color = Color.White.copy(alpha = alphas[i]))
             }
         }
         2 -> {

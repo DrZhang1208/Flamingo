@@ -9,10 +9,8 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -56,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -1762,19 +1761,9 @@ private fun resolveCornerRadiiDp(shape: Shape, size: Size, density: Density): Co
             bottomLeft = shape.bottomStart.toPx(size, density) * inv
         ).clampedTo(widthDp, heightDp)
     }
-    return when (val outline = shape.createOutline(size, LayoutDirection.Ltr, density)) {
-        is Outline.Rounded -> {
-            val rr = outline.roundRect
-            val inv = 1f / density.density
-            CornerRadiiDp(
-                topLeft = rr.topLeftCornerRadius.x * inv,
-                topRight = rr.topRightCornerRadius.x * inv,
-                bottomRight = rr.bottomRightCornerRadius.x * inv,
-                bottomLeft = rr.bottomLeftCornerRadius.x * inv
-            ).clampedTo(widthDp, heightDp)
-        }
+    return when (shape.createOutline(size, LayoutDirection.Ltr, density)) {
         is Outline.Rectangle -> CornerRadiiDp(0f, 0f, 0f, 0f)
-        is Outline.Generic -> {
+        else -> {
             val pill = min(widthDp, heightDp) * 0.5f
             CornerRadiiDp(pill, pill, pill, pill)
         }
@@ -1808,9 +1797,11 @@ enum class LiquidGlassBlurDirection {
  * Progressive optical content blur for floating top bars / headers (inspired by
  * iOS 26 / prism_ui FloatingHeader, replacing solid rectangular bar masks).
  *
- * - Android 13+ (API 33+): True 2-pass separable variable-radius 1D Gaussian blur
- *   via chained AGSL RuntimeShaders (`sigma(y)` smoothly decaying from [maxBlurDp]
- *   to `0dp` with zero double-vision ghosting and zero hard edge).
+ * The filter samples an expanded backdrop, reflecting only beyond its recorded
+ * edges. The gradient and final crop remain anchored to the composable.
+ *
+ * - Android 13+ (API 33+): Half-resolution variable-radius Gaussian blur in
+ *   ULTRA, or a full-resolution hardware blur with a vertical mask in STANDARD.
  * - Android 12 (API 31–32): Hardware RenderEffect blur feathered via BlendMode.DstIn
  *   ease-in-out vertical alpha mask.
  * - Android <12 or when disabled: Multi-stop ease-in-out atmospheric veil gradient.
@@ -1912,8 +1903,7 @@ private class LiquidGlassProgressiveBlurNode(
     private var panePositionInRoot: Offset = Offset.Zero
     private var paneBoundsInRoot: Rect = Rect.Zero
     private var stripLayer: GraphicsLayer? = null
-    private var mipLayer: GraphicsLayer? = null
-    private var maskLayer: GraphicsLayer? = null
+    private var outputLayer: GraphicsLayer? = null
     private var attachedGraphicsContext: GraphicsContext? = null
 
     private var ringVeil: Any? = null
@@ -1921,12 +1911,11 @@ private class LiquidGlassProgressiveBlurNode(
     private var ringPreV: Any? = null
     private var ringH: Any? = null
     private var ringV: Any? = null
-    private var cachedEffectKey: Any? = null
+    private var cachedEffectKey: ProgressiveBlurCacheKey? = null
     private var cachedRenderEffect: ComposeRenderEffect? = null
     private var lastSourceDrawVersion: Long = -1L
-    private var lastRecordedKey: Any? = null
+    private var lastRecordedKey: ProgressiveBlurCacheKey? = null
     private var lastStripTransform: BackdropSliceTransform? = null
-    private var lastStripSnappedOffset: Offset = Offset.Zero
 
     private val onSourceDrawn: () -> Unit = {
         lastRecordedKey = null
@@ -2087,27 +2076,17 @@ private class LiquidGlassProgressiveBlurNode(
 
     private fun ensureStripLayer(): GraphicsLayer {
         stripLayer?.let { return it }
-        // Bake stripLayer + its RenderEffect into a single flat offscreen texture so
-        // downstream top-bar glass buttons sampling a parent liquidGlassSource reuse
-        // the already-blurred strip once without re-evaluating the shader per button
-        // or shifting fragCoord inside clipped button slices.
         return ensureGraphicsContext().createGraphicsLayer().apply {
             compositingStrategy = CompositingStrategy.Offscreen
+            clip = true
         }.also { stripLayer = it }
     }
 
-    private fun ensureMaskLayer(): GraphicsLayer {
-        maskLayer?.let { return it }
+    private fun ensureOutputLayer(): GraphicsLayer {
+        outputLayer?.let { return it }
         return ensureGraphicsContext().createGraphicsLayer().apply {
             compositingStrategy = CompositingStrategy.Offscreen
-        }.also { maskLayer = it }
-    }
-
-    private fun ensureMipLayer(): GraphicsLayer {
-        mipLayer?.let { return it }
-        return ensureGraphicsContext().createGraphicsLayer().apply {
-            compositingStrategy = CompositingStrategy.Offscreen
-        }.also { mipLayer = it }
+        }.also { outputLayer = it }
     }
 
     private fun releaseLayers() {
@@ -2119,12 +2098,8 @@ private class LiquidGlassProgressiveBlurNode(
             stripLayer = null
             ctx?.releaseGraphicsLayer(layer)
         }
-        mipLayer?.let { layer ->
-            mipLayer = null
-            ctx?.releaseGraphicsLayer(layer)
-        }
-        maskLayer?.let { layer ->
-            maskLayer = null
+        outputLayer?.let { layer ->
+            outputLayer = null
             ctx?.releaseGraphicsLayer(layer)
         }
         if (!isAttached) {
@@ -2132,81 +2107,47 @@ private class LiquidGlassProgressiveBlurNode(
         }
     }
 
-    // Match the guard pixel and rounding of recordStripPyramid at each level.
-    private fun stripExtent(px: Int, divisor: Int): Int = when (divisor) {
-        4 -> ((px + 2) / 2 + 1) / 2
-        2 -> (px + 2) / 2
-        else -> px
-    }
-
-    private fun DrawScope.recordStripPyramid(
-        target: GraphicsLayer,
-        source: LiquidGlassBackdropState,
-        fullW: Int,
-        fullH: Int,
-        divisor: Int,
-        transform: BackdropSliceTransform
-    ): Offset {
-        if (divisor <= 1) {
-            recordStrip(target, source, fullW, fullH, transform = transform)
-            return Offset.Zero
-        }
-        val snappedX = ceil(transform.offsetX)
-        val snappedY = ceil(transform.offsetY)
-        val snappedTransform = BackdropSliceTransform(
-            offsetX = snappedX,
-            offsetY = snappedY,
-            invScaleX = transform.invScaleX,
-            invScaleY = transform.invScaleY
-        )
-        val w1 = ((fullW + 2) / 2).coerceAtLeast(1)
-        val h1 = ((fullH + 2) / 2).coerceAtLeast(1)
-        if (divisor <= 2) {
-            recordStrip(target, source, w1, h1, captureScaleX = 0.5f, captureScaleY = 0.5f, transform = snappedTransform)
-            return Offset(transform.offsetX - snappedX, transform.offsetY - snappedY)
-        }
-        val mid = ensureMipLayer()
-        mid.clip = true
-        mid.renderEffect = null
-        mid.alpha = 1f
-        recordStrip(mid, source, w1, h1, captureScaleX = 0.5f, captureScaleY = 0.5f, transform = snappedTransform)
-        val w2 = ((w1 + 1) / 2).coerceAtLeast(1)
-        val h2 = ((h1 + 1) / 2).coerceAtLeast(1)
-        recordLayerSafely(target, IntSize(w2, h2)) {
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                canvas.scale(0.5f, 0.5f)
-                drawLayer(mid)
-                canvas.restore()
-            }
-        }
-        return Offset(transform.offsetX - snappedX, transform.offsetY - snappedY)
-    }
-
+    /**
+     * Expand the source before filtering. Tile zero covers the entire recorded backdrop,
+     * including real pixels beyond the pane. Only tiles crossing an actual source edge
+     * are reflected. The two axis flips also cover the corners without overdrawing them.
+     */
     private fun DrawScope.recordStrip(
-        layer: GraphicsLayer,
-        source: LiquidGlassBackdropState,
-        targetW: Int,
-        targetH: Int,
-        captureScaleX: Float = 1f,
-        captureScaleY: Float = 1f,
-        transform: BackdropSliceTransform = computeStripTransform(size, source)
+        target: GraphicsLayer,
+        source: GraphicsLayer,
+        key: ProgressiveBlurCacheKey,
+        transform: BackdropSliceTransform,
+        origin: Offset
     ) {
-        recordLayerSafely(layer, IntSize(targetW, targetH)) {
-            if (veilColor != Color.Unspecified && veilColor.alpha > 0f) {
-                drawRect(color = veilColor)
-            }
+        val scaleX = transform.invScaleX / key.divisor
+        val scaleY = transform.invScaleY / key.divisor
+        // A height-limited recording can be much shorter than the source composable.
+        val tileWidth = source.size.width * scaleX
+        val tileHeight = source.size.height * scaleY
+        val left = key.padding + origin.x / key.divisor
+        val top = key.padding + origin.y / key.divisor
+        val columns = floor(-left / tileWidth).toInt() until
+            ceil((key.layerSize.width - left) / tileWidth).toInt()
+        val rows = floor(-top / tileHeight).toInt() until
+            ceil((key.layerSize.height - top) / tileHeight).toInt()
+
+        recordLayerSafely(target, key.layerSize) {
+            if (veilColor != Color.Unspecified && veilColor.alpha > 0f) drawRect(veilColor)
             drawIntoCanvas { canvas ->
-                canvas.save()
-                if (captureScaleX != 1f || captureScaleY != 1f) {
-                    canvas.scale(captureScaleX, captureScaleY)
+                for (row in rows) {
+                    val flipY = row and 1
+                    val y = top + (row + flipY) * tileHeight
+                    for (column in columns) {
+                        val flipX = column and 1
+                        val x = left + (column + flipX) * tileWidth
+                        canvas.save()
+                        canvas.translate(x, y)
+                        canvas.scale(if (flipX == 0) scaleX else -scaleX, if (flipY == 0) scaleY else -scaleY)
+                        canvas.clipRect(0f, 0f, source.size.width.toFloat(), source.size.height.toFloat())
+                        drawLayer(source)
+                        canvas.restore()
+                    }
                 }
-                canvas.translate(transform.offsetX, transform.offsetY)
-                if (kotlin.math.abs(transform.invScaleX - 1f) > 1e-5f || kotlin.math.abs(transform.invScaleY - 1f) > 1e-5f) {
-                    canvas.scale(transform.invScaleX, transform.invScaleY)
-                }
-                drawLayer(source.graphicsLayer)
-                canvas.restore()
             }
         }
     }
@@ -2219,276 +2160,154 @@ private class LiquidGlassProgressiveBlurNode(
         }
 
         val config = currentValueOf(LocalLiquidGlassConfig)
-        val enabled = enabledOverride ?: config.enabled
         val source = backdrop
-        val canSampleBackdrop = enabled &&
-            source != null &&
-            source.hasRecordedContent &&
-            !source.isRecording &&
-            source.sourceSize.width > 0 &&
-            source.sourceSize.height > 0
-
-        if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (config.quality == LiquidGlassQuality.ULTRA) {
-                drawApi33ProgressiveContentBlur(source, p)
-            } else {
-                drawApi33ProgressiveVeilBlur(source, p)
-            }
-        } else if (canSampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            drawApi31ProgressiveBlurFallback(source, p)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (enabledOverride ?: config.enabled) &&
+            source != null && source.hasRecordedContent && !source.isRecording &&
+            source.graphicsLayer.size.width > 0 && source.graphicsLayer.size.height > 0
+        ) {
+            drawProgressiveBlur(source, p, config.quality)
         } else {
             drawVeilOnlyFallback(p)
         }
-
         drawContent()
     }
 
-    /**
-     * [LiquidGlassQuality.ULTRA]: True variable-radius progressive content blur
-     * (`sigma(y)` smoothly decaying to 0 along Y) running at 1/2 or 1/4 scale
-     * with exact 2x box-filter stages covering all source pixels
-     * with compact Nyquist prefilter + separable Gaussian passes.
-     */
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun ContentDrawScope.drawApi33ProgressiveContentBlur(
-        source: LiquidGlassBackdropState,
-        effectiveProgress: Float
-    ) {
-        val w = ceil(size.width).toInt().coerceAtLeast(1)
-        val h = ceil(size.height).toInt().coerceAtLeast(1)
-        // Match the mip threshold used by the other glass filters. Use the
-        // maximum sigma so the strip does not resize during a scroll.
-        val divisor = computeBlurDownscaleDivisor(maxBlurDp * density, maxDivisor = 4)
-            .coerceAtLeast(2)
-        val sw = stripExtent(w, divisor)
-        val sh = stripExtent(h, divisor)
-
-        val layer = ensureStripLayer()
-        layer.clip = true
-        val stripTransform = computeStripTransform(size, source)
-        val snappedX = ceil(stripTransform.offsetX)
-        val snappedY = ceil(stripTransform.offsetY)
-        val remX = stripTransform.offsetX - snappedX
-        val remY = stripTransform.offsetY - snappedY
-
-        val quantizedProgress = kotlin.math.round(effectiveProgress * 24f).toInt().coerceIn(0, 24)
-        val key = ProgressiveBlurCacheKey(
-            w = sw,
-            h = sh,
-            maxBlurDp = maxBlurDp,
-            density = density,
-            quantizedProgress = quantizedProgress,
-            veilColor = veilColor,
-            veilMaxAlpha = veilMaxAlpha,
-            curveExponent = curveExponent,
-            direction = direction,
-            quality = LiquidGlassQuality.ULTRA
-        )
-
-        val effect = if (key == cachedEffectKey && cachedRenderEffect != null) {
-            cachedRenderEffect!!
-        } else {
-            val qp = quantizedProgress / 24f
-            val maxSigmaPx = (maxBlurDp * density * qp / divisor).coerceAtLeast(0f)
-            val effectiveVeilAlpha = if (veilColor != Color.Unspecified) {
-                (veilMaxAlpha * qp).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            val dirFlag = if (direction == LiquidGlassBlurDirection.TOP_TO_BOTTOM) 0f else 1f
-            val vc = if (veilColor != Color.Unspecified) veilColor else Color.Transparent
-
-            val shH = ((ringH as? RuntimeShaderRing)
-                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_BLUR_H_SHADER).also { ringH = it }).next()
-            val shV = ((ringV as? RuntimeShaderRing)
-                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_BLUR_V_SHADER).also { ringV = it }).next()
-
-            shH.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-            shH.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
-
-            shV.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-            shV.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
-            shV.setFloatUniform("uVeil", vc.red, vc.green, vc.blue, effectiveVeilAlpha)
-
-            val effectH = RenderEffect.createRuntimeShaderEffect(shH, "uContent")
-            // Skip prefilter when 4x4 box mipmap already band-limits text or sigma is small.
-            val passH = if (divisor >= 4 || maxSigmaPx <= 12f || maxSigmaPx * 2.20f / 8f * 0.90f <= 0.48f) {
-                effectH
-            } else {
-                val shPreH = ((ringPreH as? RuntimeShaderRing)
-                    ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_H_SHADER).also { ringPreH = it }).next()
-                val shPreV = ((ringPreV as? RuntimeShaderRing)
-                    ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_V_SHADER).also { ringPreV = it }).next()
-                shPreH.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-                shPreH.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
-                shPreV.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-                shPreV.setFloatUniform("uParams", maxSigmaPx, dirFlag, curveExponent)
-                val prefiltered = RenderEffect.createChainEffect(
-                    RenderEffect.createRuntimeShaderEffect(shPreV, "uPreH"),
-                    RenderEffect.createRuntimeShaderEffect(shPreH, "uContent")
-                )
-                RenderEffect.createChainEffect(effectH, prefiltered)
-            }
-            val effectV = RenderEffect.createRuntimeShaderEffect(shV, "uPassH")
-            RenderEffect.createChainEffect(effectV, passH).asComposeRenderEffect().also {
-                cachedEffectKey = key
-                cachedRenderEffect = it
-            }
-        }
-
-        val canReuseStrip = lastRecordedKey == key &&
-            lastSourceDrawVersion == source.sourceDrawVersion &&
-            layer.renderEffect === effect &&
-            layer.size.width == sw &&
-            layer.size.height == sh &&
-            lastStripSnappedOffset.x == snappedX &&
-            lastStripSnappedOffset.y == snappedY &&
-            lastStripTransform?.approximatelyEquals(stripTransform) == true
-        if (!canReuseStrip) {
-            recordStripPyramid(layer, source, w, h, divisor, stripTransform)
-            layer.renderEffect = effect
-            lastRecordedKey = key
-            lastSourceDrawVersion = source.sourceDrawVersion
-            lastStripTransform = stripTransform
-            lastStripSnappedOffset = Offset(snappedX, snappedY)
-        }
-        clipRect(0f, 0f, size.width, size.height) {
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                if (remX != 0f || remY != 0f) {
-                    canvas.translate(remX, remY)
-                }
-                canvas.scale(divisor.toFloat(), divisor.toFloat())
-                drawLayer(layer)
-                canvas.restore()
-            }
-        }
-    }
-
-    /**
-     * [LiquidGlassQuality.STANDARD]: Anti-aliased 2x/4x pyramid hardware blur
-     * feathered by a 1-tap vertical veil mask shader for maximum efficiency.
-     */
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun ContentDrawScope.drawApi33ProgressiveVeilBlur(
-        source: LiquidGlassBackdropState,
-        effectiveProgress: Float
-    ) {
-        val w = ceil(size.width).toInt().coerceAtLeast(1)
-        val h = ceil(size.height).toInt().coerceAtLeast(1)
-        val divisor = computeBlurDownscaleDivisor(maxBlurDp * density, maxDivisor = 4)
-        val sw = stripExtent(w, divisor)
-        val sh = stripExtent(h, divisor)
-
-        val layer = ensureStripLayer()
-        layer.clip = true
-        val stripTransform = computeStripTransform(size, source)
-        val snappedX = if (divisor > 1) ceil(stripTransform.offsetX) else 0f
-        val snappedY = if (divisor > 1) ceil(stripTransform.offsetY) else 0f
-        val remX = if (divisor > 1) stripTransform.offsetX - snappedX else 0f
-        val remY = if (divisor > 1) stripTransform.offsetY - snappedY else 0f
-
-        val quantizedProgress = kotlin.math.round(effectiveProgress * 24f).toInt().coerceIn(0, 24)
-        val key = ProgressiveBlurCacheKey(
-            w = sw,
-            h = sh,
-            maxBlurDp = maxBlurDp,
-            density = density,
-            quantizedProgress = quantizedProgress,
-            veilColor = veilColor,
-            veilMaxAlpha = veilMaxAlpha,
-            curveExponent = curveExponent,
-            direction = direction,
-            quality = LiquidGlassQuality.STANDARD
-        )
-
-        val effect = if (key == cachedEffectKey && cachedRenderEffect != null) {
-            cachedRenderEffect!!
-        } else {
-            val qp = quantizedProgress / 24f
-            val dirFlag = if (direction == LiquidGlassBlurDirection.TOP_TO_BOTTOM) 0f else 1f
-            val effectiveVeilAlpha = if (veilColor != Color.Unspecified) {
-                veilMaxAlpha.coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            val blurSigma = (maxBlurDp * density * (0.3f + 0.7f * qp) / divisor.toFloat()).coerceAtLeast(0.5f)
-            val blurEffect = RenderEffect.createBlurEffect(blurSigma, blurSigma, Shader.TileMode.CLAMP)
-
-            val shVeil = ((ringVeil as? RuntimeShaderRing)
-                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_VEIL_SHADER).also { ringVeil = it }).next()
-            val vc = if (veilColor != Color.Unspecified) veilColor else Color.Transparent
-            shVeil.setFloatUniform("uSizePx", sw.toFloat(), sh.toFloat())
-            shVeil.setFloatUniform("uParams", qp, dirFlag, curveExponent)
-            shVeil.setFloatUniform("uVeil", vc.red, vc.green, vc.blue, effectiveVeilAlpha)
-
-            val veilEffect = RenderEffect.createRuntimeShaderEffect(shVeil, "uBlurred")
-            RenderEffect.createChainEffect(veilEffect, blurEffect).asComposeRenderEffect().also {
-                cachedEffectKey = key
-                cachedRenderEffect = it
-            }
-        }
-
-        val canReuseStrip = lastRecordedKey == key &&
-            lastSourceDrawVersion == source.sourceDrawVersion &&
-            layer.renderEffect === effect &&
-            layer.size.width == sw &&
-            layer.size.height == sh &&
-            lastStripSnappedOffset.x == snappedX &&
-            lastStripSnappedOffset.y == snappedY &&
-            lastStripTransform?.approximatelyEquals(stripTransform) == true
-        if (!canReuseStrip) {
-            recordStripPyramid(layer, source, w, h, divisor = divisor, transform = stripTransform)
-            layer.renderEffect = effect
-            lastRecordedKey = key
-            lastSourceDrawVersion = source.sourceDrawVersion
-            lastStripTransform = stripTransform
-            lastStripSnappedOffset = Offset(snappedX, snappedY)
-        }
-        clipRect(0f, 0f, size.width, size.height) {
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                if (remX != 0f || remY != 0f) {
-                    canvas.translate(remX, remY)
-                }
-                if (divisor > 1) {
-                    val scale = divisor.toFloat()
-                    canvas.scale(scale, scale)
-                }
-                drawLayer(layer)
-                canvas.restore()
-            }
-        }
-    }
-
     @RequiresApi(Build.VERSION_CODES.S)
-    private fun ContentDrawScope.drawApi31ProgressiveBlurFallback(
+    private fun ContentDrawScope.drawProgressiveBlur(
         source: LiquidGlassBackdropState,
-        effectiveProgress: Float
+        p: Float,
+        quality: LiquidGlassQuality
     ) {
-        val w = ceil(size.width).toInt().coerceAtLeast(1)
-        val h = ceil(size.height).toInt().coerceAtLeast(1)
-        val divisor = computeBlurDownscaleDivisor(maxBlurDp * density, maxDivisor = 4)
-        val sw = when {
-            divisor >= 4 -> ((((w + 2) / 2).coerceAtLeast(1) + 1) / 2).coerceAtLeast(1)
-            divisor >= 2 -> ((w + 2) / 2).coerceAtLeast(1)
-            else -> w
+        val agsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val key = ProgressiveBlurCacheKey(
+            w = ceil(size.width).toInt(),
+            h = ceil(size.height).toInt(),
+            maxBlurDp = maxBlurDp,
+            density = density,
+            progress = if (agsl) kotlin.math.round(p * 24f) / 24f else p,
+            veilColor = veilColor,
+            veilMaxAlpha = veilMaxAlpha,
+            curveExponent = curveExponent,
+            direction = direction,
+            quality = if (agsl) quality else LiquidGlassQuality.STANDARD
+        )
+        val layer = ensureStripLayer()
+        val transform = computeStripTransform(size, source)
+        // Align half-resolution texels with 2x2 source pixels. Restore the subpixel
+        // displacement when compositing, outside the filter.
+        val offset = Offset(transform.offsetX, transform.offsetY)
+        val origin = if (key.divisor == 2) Offset(ceil(offset.x), ceil(offset.y)) else offset
+        val needsRecording = lastRecordedKey != key || lastSourceDrawVersion != source.sourceDrawVersion ||
+            lastStripTransform != transform || layer.size != key.layerSize
+        if (needsRecording) {
+            recordStrip(layer, source.graphicsLayer, key, transform, origin)
+            lastRecordedKey = key
+            lastSourceDrawVersion = source.sourceDrawVersion
+            lastStripTransform = transform
         }
-        val sh = when {
-            divisor >= 4 -> ((((h + 2) / 2).coerceAtLeast(1) + 1) / 2).coerceAtLeast(1)
-            divisor >= 2 -> ((h + 2) / 2).coerceAtLeast(1)
-            else -> h
+        // Android 12 can keep the previous filtered pixels when the input layer
+        // is re-recorded with the same native blur effect. Rebind it on changes.
+        if (cachedEffectKey != key || cachedRenderEffect == null || (!agsl && needsRecording)) {
+            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (quality == LiquidGlassQuality.ULTRA) contentBlurEffect(key) else veilBlurEffect(key)
+            } else {
+                val radius = (maxBlurDp * density * p).coerceAtLeast(0.5f)
+                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.MIRROR)
+            }
+            cachedRenderEffect = effect.asComposeRenderEffect()
+            cachedEffectKey = key
         }
-        val blurPx = (maxBlurDp * density * effectiveProgress / divisor.toFloat()).coerceAtLeast(0.5f)
-        val stripTransform = computeStripTransform(size, source)
+        if (layer.renderEffect !== cachedRenderEffect) layer.renderEffect = cachedRenderEffect
 
-        val blurred = ensureStripLayer()
-        blurred.clip = true
-        val rem = recordStripPyramid(blurred, source, w, h, divisor = divisor, transform = stripTransform)
-        blurred.renderEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
-            .asComposeRenderEffect()
+        val inset = (key.padding * key.divisor).toFloat()
+        if (!agsl) {
+            drawMaskedStrip(layer, key, inset)
+            drawVeilOnlyFallback(p, maxScale = 0.55f)
+            return
+        }
+        // RuntimeShader effects don't declare their sampling radius to HWUI. If
+        // drawn directly under the pane's clip, intermediate passes only receive
+        // the visible pixels. Resolve the whole chain before applying that clip.
+        val filtered = if (quality == LiquidGlassQuality.ULTRA) {
+            ensureOutputLayer().also { output ->
+                if (needsRecording || output.size != key.layerSize) {
+                    recordLayerSafely(output, key.layerSize) { drawLayer(layer) }
+                }
+            }
+        } else layer
+        clipRect(0f, 0f, size.width, size.height) {
+            drawIntoCanvas { canvas ->
+                canvas.save()
+                canvas.translate(offset.x - origin.x - inset, offset.y - origin.y - inset)
+                if (key.divisor == 2) canvas.scale(2f, 2f)
+                drawLayer(filtered)
+                canvas.restore()
+            }
+        }
+    }
 
-        val composite = ensureMaskLayer()
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun RuntimeShader.configureStrip(key: ProgressiveBlurCacheKey, strength: Float) {
+        val scale = 1f / key.divisor
+        setFloatUniform("uSizePx", key.w * scale, key.h * scale)
+        setFloatUniform("uPaddingPx", key.padding.toFloat())
+        val dir = if (direction == LiquidGlassBlurDirection.TOP_TO_BOTTOM) 0f else 1f
+        setFloatUniform("uParams", strength, dir, curveExponent)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun RuntimeShader.configureVeil(progress: Float) {
+        val color = if (veilColor != Color.Unspecified) veilColor else Color.Transparent
+        val alpha = if (veilColor != Color.Unspecified) (veilMaxAlpha * progress).coerceIn(0f, 1f) else 0f
+        setFloatUniform("uVeil", color.red, color.green, color.blue, alpha)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun contentBlurEffect(key: ProgressiveBlurCacheKey): RenderEffect {
+        val sigma = (maxBlurDp * key.density * key.progress / key.divisor).coerceAtLeast(0f)
+        val shH = ((ringH as? RuntimeShaderRing)
+            ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_BLUR_H_SHADER).also { ringH = it }).next()
+        val shV = ((ringV as? RuntimeShaderRing)
+            ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_BLUR_V_SHADER).also { ringV = it }).next()
+        shH.configureStrip(key, sigma)
+        shV.configureStrip(key, sigma)
+        shV.configureVeil(key.progress)
+
+        val effectH = RenderEffect.createRuntimeShaderEffect(shH, "uContent")
+        // Skip prefiltering only when every row is below the shader's cutoff.
+        val passH = if (sigma * 2.20f / 8f * 0.90f <= 0.48f) {
+            effectH
+        } else {
+            val preH = ((ringPreH as? RuntimeShaderRing)
+                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_H_SHADER).also { ringPreH = it }).next()
+            val preV = ((ringPreV as? RuntimeShaderRing)
+                ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_PREFILTER_V_SHADER).also { ringPreV = it }).next()
+            preH.configureStrip(key, sigma)
+            preV.configureStrip(key, sigma)
+            val prefiltered = RenderEffect.createChainEffect(
+                RenderEffect.createRuntimeShaderEffect(preV, "uPreH"),
+                RenderEffect.createRuntimeShaderEffect(preH, "uContent")
+            )
+            RenderEffect.createChainEffect(effectH, prefiltered)
+        }
+        return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shV, "uPassH"), passH)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun veilBlurEffect(key: ProgressiveBlurCacheKey): RenderEffect {
+        val radius = (maxBlurDp * key.density * (0.3f + 0.7f * key.progress)).coerceAtLeast(0.5f)
+        val blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.MIRROR)
+        val shader = ((ringVeil as? RuntimeShaderRing)
+            ?: RuntimeShaderRing(LIQUID_GLASS_PROGRESSIVE_VEIL_SHADER).also { ringVeil = it }).next()
+        shader.configureStrip(key, key.progress)
+        shader.configureVeil(1f)
+        return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "uBlurred"), blur)
+    }
+
+    // Android 12 has no RuntimeShader. Crop the filtered input into the original
+    // pane before applying its vertical DstIn mask.
+    private fun DrawScope.drawMaskedStrip(blurred: GraphicsLayer, key: ProgressiveBlurCacheKey, inset: Float) {
+        val composite = ensureOutputLayer()
         composite.clip = true
         val topDown = direction == LiquidGlassBlurDirection.TOP_TO_BOTTOM
         val maskBrush = Brush.verticalGradient(
@@ -2497,25 +2316,11 @@ private class LiquidGlassProgressiveBlurNode(
             0.78f to Color.White.copy(alpha = if (topDown) 0.25f else 0.75f),
             1.0f to Color.White.copy(alpha = if (topDown) 0f else 1f)
         )
-        recordLayerSafely(composite, IntSize(sw, sh)) {
-            drawLayer(blurred)
+        recordLayerSafely(composite, IntSize(key.w, key.h)) {
+            translate(-inset, -inset) { drawLayer(blurred) }
             drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
         }
-        clipRect(0f, 0f, size.width, size.height) {
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                if (rem.x != 0f || rem.y != 0f) {
-                    canvas.translate(rem.x, rem.y)
-                }
-                if (divisor > 1) {
-                    val scale = divisor.toFloat()
-                    canvas.scale(scale, scale)
-                }
-                drawLayer(composite)
-                canvas.restore()
-            }
-        }
-        drawVeilOnlyFallback(effectiveProgress, maxScale = 0.55f)
+        drawLayer(composite)
     }
 
     private fun DrawScope.drawVeilOnlyFallback(effectiveProgress: Float, maxScale: Float = 0.9f) {
@@ -2549,13 +2354,23 @@ private data class ProgressiveBlurCacheKey(
     val h: Int,
     val maxBlurDp: Float,
     val density: Float,
-    val quantizedProgress: Int,
+    val progress: Float,
     val veilColor: Color,
     val veilMaxAlpha: Float,
     val curveExponent: Float,
     val direction: LiquidGlassBlurDirection,
     val quality: LiquidGlassQuality
-)
+) {
+    val divisor = if (quality == LiquidGlassQuality.ULTRA) 2 else 1
+
+    // The main 2.2σ kernel and its prefilter fit inside 3σ. Size for maximum
+    // strength to keep the same render targets throughout a scroll.
+    val padding = ceil(3f * maxBlurDp * density / divisor).toInt().coerceAtLeast(1)
+    val layerSize = IntSize(
+        (w + divisor - 1) / divisor + 2 * padding,
+        (h + divisor - 1) / divisor + 2 * padding
+    )
+}
 
 /**
  * Draws [shadows] strictly outside [shape] so translucent glass panes are never darkened internally.
@@ -4152,7 +3967,6 @@ private class MorphingLiquidGlassNode(
 
     private var cachedPathRect: Rect = Rect.Zero
     private var cachedPathRadiusPx: Float = -1f
-    private var cachedPathWasSuperellipse: Boolean = false
     private val reusablePath = Path()
 
     private val onSourceDrawn: () -> Unit = {
@@ -4313,17 +4127,11 @@ private class MorphingLiquidGlassNode(
             return
         }
 
-        val needSuperellipse = glassAlpha > 0.002f
-        if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx || cachedPathWasSuperellipse != needSuperellipse) {
+        if (cachedPathRect != rect || cachedPathRadiusPx != radiusPx) {
             reusablePath.reset()
-            if (needSuperellipse) {
-                reusablePath.addSuperellipseRoundRect(rect, radiusPx)
-            } else {
-                reusablePath.addRoundRect(RoundRect(rect, CornerRadius(radiusPx, radiusPx)))
-            }
+            reusablePath.addSuperellipseRoundRect(rect, radiusPx)
             cachedPathRect = rect
             cachedPathRadiusPx = radiusPx
-            cachedPathWasSuperellipse = needSuperellipse
         }
         val shapePath = reusablePath
 

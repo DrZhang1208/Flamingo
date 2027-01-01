@@ -18,9 +18,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.outlined.CalendarBadgePlus
 import io.github.alexzhirkevich.cupertino.icons.outlined.Flame
+import yos.music.liquidglass.addSuperellipseRoundRect
 import yos.music.player.R
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import java.text.SimpleDateFormat
@@ -96,6 +96,7 @@ private fun ListeningBars(
     if (progress != null) LaunchedEffect(progress) { progress.animateTo(1f, tween(360)) }
     val accent = MaterialTheme.colorScheme.primary
     val neutral = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    val barPath = remember { Path() }
     Canvas(Modifier.fillMaxWidth().height(barHeight)) {
         val cell = size.width / values.size
         val width = minOf(cell * 0.65f, barWidth.toPx())
@@ -109,8 +110,14 @@ private fun ListeningBars(
                 emphasize(index) -> accent
                 else -> accent.copy(alpha = 0.43f)
             }
-            drawRoundRect(color, Offset(cell * (slot + 0.5f) - width / 2, size.height - height),
-                Size(width, height), CornerRadius(minOf(height, width) * 0.36f))
+            val left = cell * (slot + 0.5f) - width / 2f
+            val top = size.height - height
+            barPath.reset()
+            barPath.addSuperellipseRoundRect(
+                Rect(left, top, left + width, size.height),
+                minOf(height, width) * 0.36f
+            )
+            drawPath(barPath, color)
         }
     }
 }

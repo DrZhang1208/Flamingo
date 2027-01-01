@@ -91,7 +91,6 @@ import yos.music.player.ui.pages.NowPlayingPage.Album
 import yos.music.player.ui.pages.settings.performance.userinterface.ScreenCornerSetDialog
 import yos.music.player.ui.theme.LocalLandscapeEndInset
 import yos.music.player.ui.theme.YosMusicTheme
-import yos.music.player.ui.theme.YosRoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.isLandscape
 import yos.music.player.ui.theme.rememberAdaptive
@@ -247,6 +246,10 @@ class MainActivity : ComponentActivity() {
                     // 显示控制区域
                     val sheetState = remember(sheetProgress, parentHeight, screenCorner) {
                         PlayerSheetState(sheetProgress, parentHeight, screenCorner)
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isLandscape && !isInMultiWindowMode) {
+                        PlayerSheetStatusBar(drawingView, sheetState)
                     }
 
                     val showNowPlaying = remember("MainActivity_showNowPlaying") {
@@ -415,49 +418,42 @@ class MainActivity : ComponentActivity() {
                             visibleRoutes.value.size > 1
                     }
                     YosWrapper {
-                        val mainCardShape = remember(screenCorner) {
-                            YosRoundedCornerShape(screenCorner.dp)
-                        }
-                        val mainCardCornered = remember(sheetState) {
-                            derivedStateOf { sheetState.thisShowCorner && !sheetState.RTCorner }
-                        }
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    // 缩放与离屏合成必须在同一层：若缩放层包在离屏层外，
-                                    // 离屏纹理会按缩放后的尺寸逐帧重新光栅化并整屏上传
-                                    // （trace 实测 1138x2520→1264x2800 每帧变化）。
-                                    // 合入本层后记录尺寸恒为布局尺寸，缩放退化为
-                                    // 纯 GPU 变换，渲染结果逐像素不变。
-                                    val thisMainContainerCardScale = sheetState.mainContainerCardScale
-                                    scaleX = thisMainContainerCardScale
-                                    scaleY = thisMainContainerCardScale
-
-                                    // 仅传统 haze 模式或播放页展开过渡期需要整屏 Offscreen：
-                                    // 传统 haze 在收起结束帧切回时底栏模糊会闪一帧；液态玻璃模式
-                                    // 静止时使用 Auto 避免每帧拷贝整屏离屏纹理。
-                                    val useLegacyHaze = glassMode == yos.music.liquidglass.LiquidGlassRenderMode.LEGACY_BLUR
-                                    // 弹簧起始帧准备纹理。按下时不额外合成整屏，取消点击也无需重绘。
-                                    compositingStrategy = if (useLegacyHaze || sheetProgress.isRunning || sheetState.progress > 0f) {
-                                        CompositingStrategy.Offscreen
-                                    } else {
-                                        CompositingStrategy.Auto
-                                    }
-
-                                    if (!sheetState.barShowCorner) {
-                                        alpha = 0f
-                                    }
-                                }
-                                // 圆角和缩放保持分层，避免部分设备合层后丢失裁剪。
-                                // 保持图层常驻，展开时只更新裁剪属性，无需重组导航容器。
-                                .graphicsLayer {
-                                    shape = mainCardShape
-                                    clip = mainCardCornered.value
-                                },
-                            color = MaterialTheme.colorScheme.background,
-                            contentColor = MaterialTheme.colorScheme.onBackground
+                                .playerSheetBackdrop(sheetState)
                         ) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        // 缩放与离屏合成必须在同一层：若缩放层包在离屏层外，
+                                        // 离屏纹理会按缩放后的尺寸逐帧重新光栅化并整屏上传
+                                        // （trace 实测 1138x2520→1264x2800 每帧变化）。
+                                        // 合入本层后记录尺寸恒为布局尺寸，缩放退化为
+                                        // 纯 GPU 变换，渲染结果逐像素不变。
+                                        val thisMainContainerCardScale = sheetState.mainContainerCardScale
+                                        scaleX = thisMainContainerCardScale
+                                        scaleY = thisMainContainerCardScale
+
+                                        // 仅传统 haze 模式或播放页展开过渡期需要整屏 Offscreen：
+                                        // 传统 haze 在收起结束帧切回时底栏模糊会闪一帧；液态玻璃模式
+                                        // 静止时使用 Auto 避免每帧拷贝整屏离屏纹理。
+                                        val useLegacyHaze = glassMode == yos.music.liquidglass.LiquidGlassRenderMode.LEGACY_BLUR
+                                        // 弹簧起始帧准备纹理。按下时不额外合成整屏，取消点击也无需重绘。
+                                        compositingStrategy = if (useLegacyHaze || sheetProgress.isRunning || sheetState.progress > 0f) {
+                                            CompositingStrategy.Offscreen
+                                        } else {
+                                            CompositingStrategy.Auto
+                                        }
+
+                                        if (!sheetState.barShowCorner) {
+                                            alpha = 0f
+                                        }
+                                    },
+                                color = MaterialTheme.colorScheme.background,
+                                contentColor = MaterialTheme.colorScheme.onBackground
+                            ) {
                             // 主界面本体
                             SharedTransitionLayout {
                                 TrackTransition { isTransitionActive }
@@ -499,6 +495,7 @@ class MainActivity : ComponentActivity() {
                                 } // CompositionLocalProvider 横屏右缘安全边距
                             }
                         }
+                        } // Box 播放页展开时纯黑底层
 
                         // 弹窗
                         YosWrapper {

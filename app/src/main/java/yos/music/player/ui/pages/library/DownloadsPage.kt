@@ -40,10 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -60,6 +59,7 @@ import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import yos.music.liquidglass.SmoothPillShape
+import yos.music.liquidglass.addSuperellipseRoundRect
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.utils.others.Vibrator
@@ -528,20 +528,24 @@ private fun DownloadQueueRow(
                 )
                 if (record.status == DownloadStatus.DOWNLOADING || record.status == DownloadStatus.QUEUED) {
                     val frac = record.progressFraction.coerceIn(0f, 1f)
+                    val barPath = remember { Path() }
                     Spacer(Modifier.height(6.dp))
                     Spacer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp)
                             .drawBehind {
-                                val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                                drawRoundRect(color = trackBg, cornerRadius = radius)
+                                val radiusPx = size.height / 2f
+                                barPath.reset()
+                                barPath.addSuperellipseRoundRect(Rect(0f, 0f, size.width, size.height), radiusPx)
+                                drawPath(barPath, color = trackBg)
                                 if (frac > 0f) {
-                                    drawRoundRect(
-                                        color = accent,
-                                        size = Size(size.width * frac, size.height),
-                                        cornerRadius = radius
+                                    barPath.reset()
+                                    barPath.addSuperellipseRoundRect(
+                                        Rect(0f, 0f, size.width * frac, size.height),
+                                        radiusPx
                                     )
+                                    drawPath(barPath, color = accent)
                                 }
                             }
                     )
